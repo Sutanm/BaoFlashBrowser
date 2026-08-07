@@ -33,6 +33,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'userscripts:for-tab', 'userscripts:invoke-command',
   'userscripts:check-updates', 'userscripts:apply-update',
   'userscripts:background-status', 'userscripts:background-restart',
+  'userscripts:export-source',
 ]);
 
 const ALLOWED_SEND_CHANNELS = new Set([
@@ -172,6 +173,7 @@ const electronAPI = {
     applyUpdate: (id: string) => safeInvoke('userscripts:apply-update', { id }),
     backgroundStatus: () => safeInvoke('userscripts:background-status', {}),
     backgroundRestart: () => safeInvoke('userscripts:background-restart', {}),
+    exportSource: (id: string) => safeInvoke('userscripts:export-source', { id }),
     onChanged: (callback: () => void) => {
       const listener = () => callback();
       ipcRenderer.on('userscripts:changed', listener);

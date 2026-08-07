@@ -4,7 +4,7 @@
 // two-phase install flow with preview confirmation.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Pencil, Upload, Link as LinkIcon, ClipboardPaste, RefreshCw } from 'lucide-react';
+import { Plus, Trash2, Pencil, Upload, Link as LinkIcon, ClipboardPaste, RefreshCw, Download } from 'lucide-react';
 import type { InstalledUserscript, ParsedUserscriptMetadata } from '@shared/userscript-types';
 import { useI18nContext } from '@renderer/i18n/i18n-react';
 import UserscriptEditor from './UserscriptEditor';
@@ -253,6 +253,13 @@ export default function UserscriptsPage(): React.JSX.Element {
     await refresh();
     showNotice(LL.userscript.deleteSuccess({ name: script.metadata.name }));
   }, [refresh, showNotice, LL]);
+
+  const exportScript = useCallback(async (script: InstalledUserscript): Promise<void> => {
+    const result = (await window.electronAPI.userscripts.exportSource(script.id)) as { ok: boolean; path?: string; error?: string };
+    showNotice(result.ok && result.path
+      ? LL.userscript.exported({ path: result.path })
+      : LL.userscript.exportFailed({ error: result.error ?? 'unknown' }));
+  }, [showNotice, LL]);
 
   // ---- Manual update check (@updateURL) --------------------------------------
   const checkForUpdates = useCallback(async (): Promise<void> => {
@@ -547,6 +554,14 @@ export default function UserscriptsPage(): React.JSX.Element {
                     style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 6px', color: 'var(--text-secondary)' }}
                   >
                     <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    title={LL.userscript.export()}
+                    onClick={() => void exportScript(script)}
+                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 6px', color: 'var(--text-secondary)' }}
+                  >
+                    <Download className="w-4 h-4" />
                   </button>
                   <button
                     type="button"

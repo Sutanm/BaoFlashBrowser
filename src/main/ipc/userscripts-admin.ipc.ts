@@ -9,6 +9,7 @@ import { createValidatedHandler } from '../utils/ipc-wrapper';
 import log from 'electron-log';
 import { tabManager } from '../modules/tabs';
 import { mergeSidebarCommands, resolveCommandRoute } from '../modules/userscripts/userscript-sidebar';
+import { defaultExportFileName } from '../modules/userscripts/userscript-export';
 import {
   installUserscript,
   listUserscripts,
@@ -182,4 +183,27 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
   // Manual update check / apply (@updateURL). Serialized in the service.
   createValidatedHandler('userscripts:check-updates', z.object({}).optional(), async () => checkUpdates());
   createValidatedHandler('userscripts:apply-update', z.object({ id: z.string() }), async (payload) => applyUpdate(payload.id));
+
+  // Export a script as .user.js via the save dialog.
+  createValidatedHandler('userscripts:export-source', z.object({ id: z.string() }), async (payload) => {
+    const source = getUserscriptSource(payload.id);
+    if (source === undefined) return { ok: false, error: 'not-found' };
+    const script = listUserscripts().find((s) => s.id === payload.id);
+    const win = getWindow();
+    const options: Electron.SaveDialogOptions = {
+      title: '导出脚本',
+      defaultPath: defaultExportFileName(script?.metadata.name ?? payload.id),
+      filters: [{ name: 'Userscript', extensions: ['user.js', 'js'] }],
+    };
+    const result = win && !win.isDestroyed()
+      ? await dialog.showSaveDialog(win, options)
+      : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return { ok: false, error: 'cancelled' };
+    try {
+      await (await import('fs')).promises.writeFile(result.filePath, source, 'utf8');
+      return { ok: true, path: result.filePath };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
 }

@@ -1160,6 +1160,20 @@ type RootTranslation = {
 			 */
 			rateLimit: string
 		}
+		/**
+		 * 导​出
+		 */
+		'export': string
+		/**
+		 * 已​导​出​到​ ​{​p​a​t​h​}
+		 * @param {unknown} path
+		 */
+		exported: RequiredParams<'path'>
+		/**
+		 * 导​出​失​败​:​{​e​r​r​o​r​}
+		 * @param {unknown} error
+		 */
+		exportFailed: RequiredParams<'error'>
 		background: {
 			/**
 			 * 后​台
@@ -2320,6 +2334,18 @@ export type TranslationFunctions = {
 			 */
 			rateLimit: () => LocalizedString
 		}
+		/**
+		 * 导出
+		 */
+		'export': () => LocalizedString
+		/**
+		 * 已导出到 {path}
+		 */
+		exported: (arg: { path: unknown }) => LocalizedString
+		/**
+		 * 导出失败:{error}
+		 */
+		exportFailed: (arg: { error: unknown }) => LocalizedString
 		background: {
 			/**
 			 * 后台

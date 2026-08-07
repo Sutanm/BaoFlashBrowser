@@ -217,6 +217,7 @@ declare global {
         applyUpdate(id: string): Promise<{ ok: boolean; error?: string }>;
         backgroundStatus(): Promise<{ running: boolean; crashedCount: number; stopped: boolean }>;
         backgroundRestart(): Promise<{ ok: boolean }>;
+        exportSource(id: string): Promise<{ ok: boolean; path?: string; error?: string }>;
         onChanged(callback: () => void): () => void;
       };
     };

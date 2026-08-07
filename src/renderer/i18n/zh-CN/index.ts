@@ -344,6 +344,9 @@ const zhCN: BaseTranslation = {
       failed: '更新失败:{error}',
       rateLimit: '更新服务繁忙,请稍后再试',
     },
+    export: '导出',
+    exported: '已导出到 {path}',
+    exportFailed: '导出失败:{error}',
     background: {
       badge: '后台',
       stopped: '后台运行时已停止(连续崩溃 {count} 次)',

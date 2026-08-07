@@ -322,6 +322,9 @@ const en: Translation = {
       failed: 'Update failed: {error}',
       rateLimit: 'Update service is busy, try again later',
     },
+    export: 'Export',
+    exported: 'Exported to {path}',
+    exportFailed: 'Export failed: {error}',
     background: {
       badge: 'BG',
       stopped: 'Background runtime stopped ({count} consecutive crashes)',
