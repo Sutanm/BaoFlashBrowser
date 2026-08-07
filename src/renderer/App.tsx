@@ -232,7 +232,7 @@ const AppInner: React.FC = () => {
       />
 
       {/* Content area: sidebar icon strip + drawer panel + main content */}
-      <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0, position: 'relative' }}>
+      <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0, minWidth: 0, position: 'relative' }}>
         <DrawerSidebar
           collapsed={sidebarCollapsed}
           currentUrl={activeTab?.url || ''}
@@ -254,13 +254,13 @@ const AppInner: React.FC = () => {
           downloadCount={activeDownloadCount}
         />
 
-        <div style={{ display: isOnNewTab ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column' }}>
+        <div style={{ display: isOnNewTab ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
           <NewTabPage onNavigate={handleNavigate} bookmarks={favorites} />
         </div>
-        <div style={{ display: isOnUserscripts ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column' }}>
+        <div style={{ display: isOnUserscripts ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
           <UserscriptsPage />
         </div>
-        <div style={{ display: isCrashed ? 'flex' : 'none', flex: '1 1 0%', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: isCrashed ? 'flex' : 'none', flex: '1 1 0%', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16, minWidth: 0 }}>
           <div style={{ fontSize: 22, fontWeight: 600 }}>{LL.error.pageCrashed()}</div>
           <button
             type="button"

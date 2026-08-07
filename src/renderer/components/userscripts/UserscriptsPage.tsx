@@ -240,7 +240,7 @@ export default function UserscriptsPage(): React.JSX.Element {
   // ---- Editor view ----------------------------------------------------------
   if (section === 'editor' && editor) {
     return (
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 20, background: 'var(--bg-primary)', color: 'var(--text-primary)', minHeight: 0 }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 20, background: 'var(--bg-primary)', color: 'var(--text-primary)', minHeight: 0, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, flexShrink: 0 }}>
           <button type="button" style={{ padding: '4px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }} onClick={() => requestSection('installed', null)}>
             ← 返回列表

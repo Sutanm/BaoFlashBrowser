@@ -12,6 +12,13 @@
      (~100); tune if the layout changes. */
   height: calc(100vh - 200px);
   min-height: 300px;
+  /* Keep the editor inside its flex column: CodeMirror's long lines would
+     otherwise blow out the container to full window width (flex items refuse
+     to shrink below their content by default — min-width:auto). Without this
+     the large built-in Fixer (425KB, 1.4KB lines) overflows the page edge. */
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
