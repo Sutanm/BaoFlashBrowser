@@ -56,10 +56,9 @@ export function parseUserscriptMetadata(source: string): ParsedUserscriptMetadat
       if (separator > 0) {
         resources.push({ name: value.slice(0, separator), url: value.slice(separator + 1).trim() });
       }
-    } else if (key === 'noframes') {
-      noframes = true;
-    } else if (key === 'background') {
-      background = true;
+    } else if (FLAG_KEYS.has(key)) {
+      if (key === 'noframes') noframes = true;
+      else if (key === 'background') background = true;
     }
   }
 
