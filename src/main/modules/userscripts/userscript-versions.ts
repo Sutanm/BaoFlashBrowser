@@ -1,6 +1,8 @@
 // Version comparison and @updateURL host validation for the manual update
 // flow. Pure module (no Electron imports) so it unit-tests in plain Vitest.
 
+import { connectAllows } from './userscript-request';
+
 export function compareVersions(a: string, b: string): -1 | 0 | 1 {
   const pa = String(a ?? '').split('.').map((n) => parseInt(n, 10) || 0);
   const pb = String(b ?? '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -51,4 +53,12 @@ export function updateHostAllowed(connect: string[], match: string[], updateUrl:
     if (host === targetHost || targetHost.endsWith('.' + host)) return true;
   }
   return false;
+}
+
+// GM_cookie domain gate: the target cookie host must be allowed by @connect
+// (same-origin can never match for data: pages, mirroring background/xhr
+// semantics). Pure wrapper over connectAllows.
+export function cookieHostAllowed(connect: string[], pageUrl: string, host: string): boolean {
+  if (!host) return false;
+  return connectAllows(connect, pageUrl, 'https://' + host + '/');
 }

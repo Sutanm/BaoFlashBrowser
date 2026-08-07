@@ -8,7 +8,7 @@ import { clipboard, ipcMain, Notification } from 'electron';
 import log from 'electron-log';
 import { z } from 'zod';
 import { registerValidatedListener, createValidatedHandler } from '../utils/ipc-wrapper';
-import { getUserscriptManager, getRequestService, getDownloadService, getBackgroundRuntime } from '../modules/userscripts';
+import { getUserscriptManager, getRequestService, getDownloadService, getBackgroundRuntime, getCookieService } from '../modules/userscripts';
 import { createLogRateLimiter } from './userscript-log-rate';
 import type { UserscriptReport } from '../../shared/userscript-types';
 
@@ -22,6 +22,7 @@ export function registerUserscriptsIPC(): void {
   const manager = () => getUserscriptManager();
   const requests = () => getRequestService();
   const downloads = () => getDownloadService();
+  const cookies = () => getCookieService();
 
   // Script logging: sinks into electron-log so it lands in userData/logs/main.log.
   // Never log credentials: message text is script-provided and may contain
@@ -239,5 +240,33 @@ export function registerUserscriptsIPC(): void {
 
   registerValidatedListener('userscript:xhr-abort', z.object({ localId: z.number() }), (event, payload) => {
     requests()?.abort(event.sender.id, payload.localId);
+  });
+
+  // GM_cookie READ-ONLY (list/get). Host gating = @connect list of the script.
+  ipcMain.handle('userscript:cookie-list', async (event, raw: unknown) => {
+    const parsed = z.object({
+      scriptId: z.string(), pageUrl: z.string(),
+      url: z.string().optional(), domain: z.string().optional(), name: z.string().optional(),
+    }).safeParse(raw);
+    const active = manager();
+    const service = cookies();
+    if (!active || !service || !parsed.success) return { ok: false, error: 'not-ready' };
+    const metadata = active.getScriptMetadata(parsed.data.scriptId);
+    if (!metadata) return { ok: false, error: 'invalid-arguments' };
+    return service.list(event.sender.id, parsed.data.scriptId, parsed.data.pageUrl, metadata.metadata.connect,
+      { url: parsed.data.url, domain: parsed.data.domain, name: parsed.data.name });
+  });
+
+  ipcMain.handle('userscript:cookie-get', async (event, raw: unknown) => {
+    const parsed = z.object({
+      scriptId: z.string(), pageUrl: z.string(), url: z.string(), name: z.string(),
+    }).safeParse(raw);
+    const active = manager();
+    const service = cookies();
+    if (!active || !service || !parsed.success) return { ok: false, error: 'not-ready' };
+    const metadata = active.getScriptMetadata(parsed.data.scriptId);
+    if (!metadata) return { ok: false, error: 'invalid-arguments' };
+    return service.get(event.sender.id, parsed.data.scriptId, parsed.data.pageUrl, metadata.metadata.connect,
+      { url: parsed.data.url, name: parsed.data.name });
   });
 }

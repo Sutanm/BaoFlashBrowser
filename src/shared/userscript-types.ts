@@ -123,3 +123,15 @@ export interface UserscriptUpdateInfo {
   latestVersion: string;
   updateUrl: string;
 }
+
+/** Read-only cookie view exposed via GM_cookie (list/get only, no set/delete). */
+export interface GmCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  secure: boolean;
+  httpOnly: boolean;
+  expirationDate?: number;
+  session: boolean;
+}

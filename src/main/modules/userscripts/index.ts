@@ -11,6 +11,7 @@ import { ValueStore } from './userscript-store';
 import { RequireCache } from './userscript-require-cache';
 import { GmRequestService } from './userscript-request-service';
 import { GmDownloadService } from './userscript-download-service';
+import { GmCookieService } from './userscript-cookie-service';
 import { ScriptStore, scriptIdFor } from './script-store';
 import { parseUserscriptMetadata } from './userscript-parser';
 import { compareVersions, updateHostAllowed } from './userscript-versions';
@@ -67,6 +68,7 @@ export { ensureBundledScripts };
 let manager: UserscriptManager | null = null;
 let requests: GmRequestService | null = null;
 let downloads: GmDownloadService | null = null;
+let cookies: GmCookieService | null = null;
 let scriptStore: ScriptStore | null = null;
 let backgroundRuntime: BackgroundRuntime | null = null;
 
@@ -133,6 +135,7 @@ export function initUserscriptManager(): UserscriptManager {
     maxConcurrentPerScript: 4,
   });
   scriptStore = new ScriptStore();
+  cookies = new GmCookieService();
   manager = new UserscriptManager(new ValueStore(), {
     requireCache,
     sendToWc: (wcId, channel, payload) => {
@@ -184,6 +187,10 @@ export function getRequestService(): GmRequestService | null {
 
 export function getDownloadService(): GmDownloadService | null {
   return downloads;
+}
+
+export function getCookieService(): GmCookieService | null {
+  return cookies;
 }
 
 // ---------------------------------------------------------------------------

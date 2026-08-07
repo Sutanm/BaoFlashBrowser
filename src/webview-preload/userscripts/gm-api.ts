@@ -2,7 +2,7 @@
 // execution scope; nothing is placed on the page global.
 // Mirrors the planned src/webview-preload/userscripts/gm-api.ts.
 
-import type { GMSerializable, SnapshotScript } from '../../shared/userscript-types';
+import type { GMSerializable, GmCookie, SnapshotScript } from '../../shared/userscript-types';
 import { isSerializableValue } from '../../main/modules/userscripts/userscript-values';
 import type { GmRequestDetails, GmRequestResult } from '../../main/modules/userscripts/userscript-request-service';
 
@@ -42,6 +42,10 @@ export interface GmApi {
   setClipboard(text: string, info?: unknown): void;
   notification(details: string | { text?: string; title?: string; onclick?: () => void }): void;
   log(message: string, level?: 'info' | 'warn' | 'error'): void;
+  cookie: {
+    list(details: { url?: string; domain?: string; name?: string }, ondone: (cookies: GmCookie[]) => void): void;
+    get(details: { url: string; name: string }, ondone: (cookie: GmCookie | null) => void): void;
+  };
   info: Record<string, unknown>;
   handleMenuInvoke(commandId: number): boolean;
   handleValueChanged(key: string, oldValue: unknown, newValue: unknown): void;
@@ -138,6 +142,33 @@ export function createGmApi(context: GmApiContext): GmApi {
       level: level ?? 'info',
       message: String(message ?? '').slice(0, 4000),
     });
+  };
+
+  // --- GM_cookie (READ-ONLY: list/get only; host gated by @connect) ----------
+  const cookie = {
+    list: (details: { url?: string; domain?: string; name?: string }, ondone: (cookies: GmCookie[]) => void): void => {
+      void bridge.invoke('userscript:cookie-list', {
+        scriptId: script.id,
+        pageUrl: String(window.location.href || ''),
+        url: details?.url,
+        domain: details?.domain,
+        name: details?.name,
+      }).then((raw) => {
+        const result = raw as { ok: boolean; cookies?: GmCookie[] };
+        ondone(Array.isArray(result?.cookies) ? result.cookies : []);
+      });
+    },
+    get: (details: { url: string; name: string }, ondone: (cookie: GmCookie | null) => void): void => {
+      void bridge.invoke('userscript:cookie-get', {
+        scriptId: script.id,
+        pageUrl: String(window.location.href || ''),
+        url: details?.url,
+        name: details?.name,
+      }).then((raw) => {
+        const result = raw as { ok: boolean; cookie?: GmCookie | null };
+        ondone(result?.cookie ?? null);
+      });
+    },
   };
 
   // --- GM_download ------------------------------------------------------------
@@ -400,6 +431,7 @@ export function createGmApi(context: GmApiContext): GmApi {
     setClipboard,
     notification: notify,
     log,
+    cookie,
     info: {
       // Which Flash engine this tab runs: 'ppapi' (native Flash) or 'ruffle'.
       // Scripts can branch behavior (e.g. skip/adapt DOM patches that only make
@@ -449,6 +481,7 @@ export function createGmApi(context: GmApiContext): GmApi {
       GM_setClipboard: setClipboard,
       GM_notification: notify,
       GM_log: (m: unknown, l?: unknown) => log(String(m ?? ''), (['info', 'warn', 'error'] as const).includes(l as 'info') ? (l as 'info' | 'warn' | 'error') : undefined),
+      GM_cookie: cookie,
     },
   };
 }
