@@ -157,6 +157,7 @@ const electronAPI = {
   userscripts: {
     list: () => safeInvoke('userscripts:list', {}),
     getSource: (id: string) => safeInvoke('userscripts:get-source', { id }),
+    parseSource: (source: string) => safeInvoke('userscripts:parse-source', { source }),
     installSource: (source: string, enabled?: boolean) => safeInvoke('userscripts:install-source', { source, enabled }),
     installFile: () => safeInvoke('userscripts:install-file', {}),
     installUrl: (url: string) => safeInvoke('userscripts:install-url', { url }),
