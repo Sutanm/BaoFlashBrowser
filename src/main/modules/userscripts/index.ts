@@ -232,7 +232,10 @@ export function installUserscript(source: string, options?: { enabled?: boolean;
 export function uninstallUserscript(id: string): boolean {
   if (!scriptStore) return false;
   const removed = scriptStore.remove(id);
-  if (removed) reloadManagerScripts();
+  if (removed) {
+    manager?.clearScriptValues(id);
+    reloadManagerScripts();
+  }
   return removed;
 }
 

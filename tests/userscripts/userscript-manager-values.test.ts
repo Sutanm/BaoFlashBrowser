@@ -116,4 +116,13 @@ describe('userscript-manager value listeners', () => {
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.oldValue).toBe(1);
   });
+
+  it('clearScriptValues removes the whole script bucket', () => {
+    const manager = makeManager();
+    manager.setValue(7, 'gone', 'k', 'v');
+    manager.setValue(7, 'stay', 'k', 'v');
+    manager.clearScriptValues('gone');
+    expect(manager.getValuesFor(7, 'gone')).toEqual({});
+    expect(manager.getValuesFor(7, 'stay').k).toBe('v');
+  });
 });

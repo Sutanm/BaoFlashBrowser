@@ -383,6 +383,13 @@ export class UserscriptManager {
     return this.persistValues?.file;
   }
 
+  // 卸载脚本时清理其全部 GM 值(含持久化文件残留)
+  clearScriptValues(scriptId: string): void {
+    this.values.deleteScript(scriptId);
+    this.scriptByteCounts.delete(scriptId);
+    if (this.persistValues) this.flushValues();
+  }
+
   loadValues(file: string): void {
     this.values.load(file);
   }
