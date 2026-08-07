@@ -122,10 +122,10 @@ export function initUserscriptManager(): UserscriptManager {
     session: persist,
     allowedLoopbackHosts: ['127.0.0.1', 'localhost'],
     maxRedirects: 5,
-    maxResponseBytes: 32 * 1024,
-    defaultTimeoutMs: 3000,
-    maxConcurrentPerScript: 2,
-    maxConcurrentGlobal: 8,
+    maxResponseBytes: 2 * 1024 * 1024,
+    defaultTimeoutMs: 15000,
+    maxConcurrentPerScript: 4,
+    maxConcurrentGlobal: 16,
   });
   const downloadDir = path.join(app.getPath('userData'), 'userscript-downloads');
   mkdirSync(downloadDir, { recursive: true });
@@ -133,8 +133,8 @@ export function initUserscriptManager(): UserscriptManager {
     downloadDir,
     session: persist,
     allowedLoopbackHosts: ['127.0.0.1'],
-    maxBytes: 8 * 1024,
-    maxConcurrentPerScript: 2,
+    maxBytes: 8 * 1024 * 1024,
+    maxConcurrentPerScript: 4,
   });
   scriptStore = new ScriptStore();
   manager = new UserscriptManager(new ValueStore(), {
