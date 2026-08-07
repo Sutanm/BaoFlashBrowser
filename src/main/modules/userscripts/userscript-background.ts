@@ -4,7 +4,11 @@
 // crashes stop the runtime until the user restarts it.
 
 import { BrowserWindow } from 'electron';
+import { createCrashTracker } from './userscript-crash-tracker';
 import type { UserscriptManager } from './userscript-manager';
+
+// backoffDelayMs 从纯模块 re-export(旧测试兼容)
+export { backoffDelayMs } from './userscript-crash-tracker';
 
 export interface BackgroundRuntimeStatus {
   running: boolean;
@@ -20,31 +24,25 @@ export interface BackgroundRuntime {
   getWcId(): number | null;
 }
 
-// Pure backoff schedule, unit-testable without Electron:
-// attempt 1..4 → 1000/2000/4000/8000 ms; >=5 → 60s cap.
-export function backoffDelayMs(attempt: number): number {
-  if (!Number.isFinite(attempt) || attempt <= 0) return 1000;
-  if (attempt >= 5) return 60_000;
-  return 1000 * 2 ** (attempt - 1);
-}
-
 export interface BackgroundRuntimeOptions {
   preloadPath: string;
   manager: UserscriptManager;
   partition?: string;
 }
 
-const STOP_AFTER_CRASHES = 5;
+// 单窗口阶段统一 key(Task 9 窗口池按 scriptId 记账)
+const BG_KEY = '__background__';
 
 export function createBackgroundRuntime(options: BackgroundRuntimeOptions): BackgroundRuntime {
   let window: BrowserWindow | null = null;
-  let crashedCount = 0;
   let stopped = false;
   let generation = 0;
   let backoffTimer: ReturnType<typeof setTimeout> | null = null;
+  const tracker = createCrashTracker();
 
   const start = (): void => {
     if (window && !window.isDestroyed()) return; // idempotent
+    tracker.reset(BG_KEY); // 手动重启清零崩溃计数(P0 修复)
     stopped = false;
     generation += 1; // each rebuild gets a fresh generation (P1-7)
     const win = new BrowserWindow({
@@ -65,8 +63,8 @@ export function createBackgroundRuntime(options: BackgroundRuntimeOptions): Back
     const wcId = win.webContents.id;
     options.manager.registerView(wcId, { mode: 'ppapi', generation, token: 'background', kind: 'background' });
     win.webContents.on('render-process-gone', () => {
-      crashedCount += 1;
-      if (crashedCount >= STOP_AFTER_CRASHES) {
+      const record = tracker.record(BG_KEY);
+      if (record.shouldStop) {
         stop();
         stopped = true;
         return;
@@ -74,7 +72,7 @@ export function createBackgroundRuntime(options: BackgroundRuntimeOptions): Back
       backoffTimer = setTimeout(() => {
         backoffTimer = null;
         start();
-      }, backoffDelayMs(crashedCount));
+      }, record.nextDelayMs);
     });
     void win.loadURL('data:text/html;charset=utf-8,');
   };
@@ -101,7 +99,7 @@ export function createBackgroundRuntime(options: BackgroundRuntimeOptions): Back
     },
     getStatus: () => ({
       running: Boolean(window && !window.isDestroyed()),
-      crashedCount,
+      crashedCount: tracker.crashedCount(BG_KEY),
       stopped,
     }),
     getWcId: () => (window && !window.isDestroyed() ? window.webContents.id : null),
