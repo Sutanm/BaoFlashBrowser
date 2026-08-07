@@ -34,6 +34,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'userscripts:check-updates', 'userscripts:apply-update',
   'userscripts:background-status', 'userscripts:background-restart',
   'userscripts:export-source',
+  'userscripts:list-values', 'userscripts:set-value-admin', 'userscripts:delete-value-admin',
 ]);
 
 const ALLOWED_SEND_CHANNELS = new Set([
@@ -174,6 +175,9 @@ const electronAPI = {
     backgroundStatus: () => safeInvoke('userscripts:background-status', {}),
     backgroundRestart: (id?: string) => safeInvoke('userscripts:background-restart', id ? { id } : {}),
     exportSource: (id: string) => safeInvoke('userscripts:export-source', { id }),
+    listValues: (id: string) => safeInvoke('userscripts:list-values', { id }),
+    setValueAdmin: (id: string, key: string, value: unknown) => safeInvoke('userscripts:set-value-admin', { id, key, value }),
+    deleteValueAdmin: (id: string, key: string) => safeInvoke('userscripts:delete-value-admin', { id, key }),
     onChanged: (callback: () => void) => {
       const listener = () => callback();
       ipcRenderer.on('userscripts:changed', listener);

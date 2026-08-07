@@ -325,6 +325,18 @@ const en: Translation = {
     export: 'Export',
     exported: 'Exported to {path}',
     exportFailed: 'Export failed: {error}',
+    values: {
+      open: 'View / Edit Values',
+      title: 'Script Values',
+      empty: 'This script has no GM values yet.',
+      loadFailed: 'Failed to load values',
+      edit: 'Edit',
+      delete: 'Delete',
+      save: 'Save',
+      cancel: 'Cancel',
+      invalid: 'Value must be valid JSON',
+      saveFailed: 'Save failed (size limit or invalid value)',
+    },
     background: {
       badge: 'BG',
       stoppedScripts: 'Background scripts stopped: {scripts}',

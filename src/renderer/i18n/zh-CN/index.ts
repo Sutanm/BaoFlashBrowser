@@ -347,6 +347,18 @@ const zhCN: BaseTranslation = {
     export: '导出',
     exported: '已导出到 {path}',
     exportFailed: '导出失败:{error}',
+    values: {
+      open: '查看/编辑值',
+      title: '脚本值',
+      empty: '该脚本暂无 GM 值。',
+      loadFailed: '读取值失败',
+      edit: '编辑',
+      delete: '删除',
+      save: '保存',
+      cancel: '取消',
+      invalid: '值必须是合法 JSON',
+      saveFailed: '保存失败(超出大小上限或非法值)',
+    },
     background: {
       badge: '后台',
       stoppedScripts: '后台脚本已停止:{scripts}',

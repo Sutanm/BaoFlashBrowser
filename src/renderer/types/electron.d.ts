@@ -221,6 +221,9 @@ declare global {
         }>;
         backgroundRestart(id?: string): Promise<{ ok: boolean }>;
         exportSource(id: string): Promise<{ ok: boolean; path?: string; error?: string }>;
+        listValues(id: string): Promise<{ values: Record<string, unknown> }>;
+        setValueAdmin(id: string, key: string, value: unknown): Promise<{ ok: boolean }>;
+        deleteValueAdmin(id: string, key: string): Promise<{ ok: boolean }>;
         onChanged(callback: () => void): () => void;
       };
     };

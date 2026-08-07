@@ -412,6 +412,40 @@ export class UserscriptManager {
     return result;
   }
 
+  // --- 管理侧值访问(无 view 依赖;经管理页 UI 使用) -------------------------
+  listScriptValues(scriptId: string): Record<string, GMSerializable> {
+    const result: Record<string, GMSerializable> = {};
+    for (const key of this.values.list(scriptId)) {
+      const value = this.values.get(scriptId, key);
+      if (value !== undefined) result[key] = value;
+    }
+    return result;
+  }
+
+  getScriptValue(scriptId: string, key: string): GMSerializable | undefined {
+    return this.values.get(scriptId, key);
+  }
+
+  setScriptValue(scriptId: string, key: string, value: GMSerializable): boolean {
+    if (!key) return false;
+    const oldValue = this.values.get(scriptId, key);
+    try {
+      this.values.set(scriptId, key, value);
+    } catch {
+      return false;
+    }
+    this.noteValueWrite(scriptId, key, oldValue, value);
+    return true;
+  }
+
+  deleteScriptValue(scriptId: string, key: string): boolean {
+    if (!key) return false;
+    const oldValue = this.values.get(scriptId, key);
+    this.values.delete(scriptId, key);
+    this.noteValueWrite(scriptId, key, oldValue, undefined);
+    return true;
+  }
+
   addValueListener(wcId: number, scriptId: string, key: string, listenerId: number): boolean {
     if (!this.views.has(wcId) || !this.scripts.has(scriptId) || !key) return false;
     let byScript = this.valueListeners.get(wcId);

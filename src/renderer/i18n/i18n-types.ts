@@ -1174,6 +1174,48 @@ type RootTranslation = {
 		 * @param {unknown} error
 		 */
 		exportFailed: RequiredParams<'error'>
+		values: {
+			/**
+			 * 查​看​/​编​辑​值
+			 */
+			open: string
+			/**
+			 * 脚​本​值
+			 */
+			title: string
+			/**
+			 * 该​脚​本​暂​无​ ​G​M​ ​值​。
+			 */
+			empty: string
+			/**
+			 * 读​取​值​失​败
+			 */
+			loadFailed: string
+			/**
+			 * 编​辑
+			 */
+			edit: string
+			/**
+			 * 删​除
+			 */
+			'delete': string
+			/**
+			 * 保​存
+			 */
+			save: string
+			/**
+			 * 取​消
+			 */
+			cancel: string
+			/**
+			 * 值​必​须​是​合​法​ ​J​S​O​N
+			 */
+			invalid: string
+			/**
+			 * 保​存​失​败​(​超​出​大​小​上​限​或​非​法​值​)
+			 */
+			saveFailed: string
+		}
 		background: {
 			/**
 			 * 后​台
@@ -2354,6 +2396,48 @@ export type TranslationFunctions = {
 		 * 导出失败:{error}
 		 */
 		exportFailed: (arg: { error: unknown }) => LocalizedString
+		values: {
+			/**
+			 * 查看/编辑值
+			 */
+			open: () => LocalizedString
+			/**
+			 * 脚本值
+			 */
+			title: () => LocalizedString
+			/**
+			 * 该脚本暂无 GM 值。
+			 */
+			empty: () => LocalizedString
+			/**
+			 * 读取值失败
+			 */
+			loadFailed: () => LocalizedString
+			/**
+			 * 编辑
+			 */
+			edit: () => LocalizedString
+			/**
+			 * 删除
+			 */
+			'delete': () => LocalizedString
+			/**
+			 * 保存
+			 */
+			save: () => LocalizedString
+			/**
+			 * 取消
+			 */
+			cancel: () => LocalizedString
+			/**
+			 * 值必须是合法 JSON
+			 */
+			invalid: () => LocalizedString
+			/**
+			 * 保存失败(超出大小上限或非法值)
+			 */
+			saveFailed: () => LocalizedString
+		}
 		background: {
 			/**
 			 * 后台

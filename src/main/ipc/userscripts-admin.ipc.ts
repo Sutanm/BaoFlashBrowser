@@ -208,4 +208,19 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
+
+  // GM value management (admin page: view/edit/delete a script's values).
+  createValidatedHandler('userscripts:list-values', z.object({ id: z.string() }), async (payload) => ({
+    values: getUserscriptManager()?.listScriptValues(payload.id) ?? {},
+  }));
+  createValidatedHandler('userscripts:set-value-admin',
+    z.object({ id: z.string(), key: z.string().min(1), value: z.unknown() }),
+    async (payload) => ({
+      ok: getUserscriptManager()?.setScriptValue(payload.id, payload.key, payload.value as import('../../shared/userscript-types').GMSerializable) ?? false,
+    }));
+  createValidatedHandler('userscripts:delete-value-admin',
+    z.object({ id: z.string(), key: z.string().min(1) }),
+    async (payload) => ({
+      ok: getUserscriptManager()?.deleteScriptValue(payload.id, payload.key) ?? false,
+    }));
 }

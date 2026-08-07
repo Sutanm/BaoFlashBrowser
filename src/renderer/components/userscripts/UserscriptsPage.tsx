@@ -4,7 +4,7 @@
 // two-phase install flow with preview confirmation.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Pencil, Upload, Link as LinkIcon, ClipboardPaste, RefreshCw, Download } from 'lucide-react';
+import { Plus, Trash2, Pencil, Upload, Link as LinkIcon, ClipboardPaste, RefreshCw, Download, Database } from 'lucide-react';
 import type { InstalledUserscript, ParsedUserscriptMetadata } from '@shared/userscript-types';
 import { useI18nContext } from '@renderer/i18n/i18n-react';
 import UserscriptEditor from './UserscriptEditor';
@@ -24,6 +24,14 @@ interface InstallPreview {
   from: string;
   error: string | null;
   metadata: ParsedUserscriptMetadata | null;
+}
+
+interface ValuesPanelState {
+  scriptId: string;
+  values: Record<string, unknown>;
+  dirty: string | null;   // 正在编辑的 key
+  draft: string;          // 编辑草稿(JSON)
+  error: string | null;
 }
 
 function useFilters(): Array<{ id: Filter; label: string }> {
@@ -272,6 +280,47 @@ export default function UserscriptsPage(): React.JSX.Element {
       : LL.userscript.exportFailed({ error: result.error ?? 'unknown' }));
   }, [showNotice, LL]);
 
+  // ---- GM 值管理 -----------------------------------------------------------
+  const [valuesPanel, setValuesPanel] = useState<ValuesPanelState | null>(null);
+
+  const openValuesPanel = useCallback(async (script: InstalledUserscript): Promise<void> => {
+    try {
+      const result = (await window.electronAPI.userscripts.listValues(script.id)) as { values: Record<string, unknown> };
+      setValuesPanel({ scriptId: script.id, values: result.values ?? {}, dirty: null, draft: '', error: null });
+    } catch {
+      setValuesPanel({ scriptId: script.id, values: {}, dirty: null, draft: '', error: LL.userscript.values.loadFailed() });
+    }
+  }, [LL]);
+
+  const refreshValues = useCallback(async (scriptId: string): Promise<void> => {
+    const result = (await window.electronAPI.userscripts.listValues(scriptId)) as { values: Record<string, unknown> };
+    setValuesPanel((previous) => (previous ? { ...previous, values: result.values ?? {}, error: null } : previous));
+  }, []);
+
+  const saveValue = useCallback(async (key: string): Promise<void> => {
+    if (!valuesPanel) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(valuesPanel.draft);
+    } catch {
+      setValuesPanel({ ...valuesPanel, error: LL.userscript.values.invalid() });
+      return;
+    }
+    const result = (await window.electronAPI.userscripts.setValueAdmin(valuesPanel.scriptId, key, parsed)) as { ok: boolean };
+    if (!result.ok) {
+      setValuesPanel({ ...valuesPanel, error: LL.userscript.values.saveFailed() });
+      return;
+    }
+    setValuesPanel({ ...valuesPanel, dirty: null, draft: '', error: null });
+    await refreshValues(valuesPanel.scriptId);
+  }, [valuesPanel, refreshValues, LL]);
+
+  const deleteValue = useCallback(async (key: string): Promise<void> => {
+    if (!valuesPanel) return;
+    await window.electronAPI.userscripts.deleteValueAdmin(valuesPanel.scriptId, key);
+    await refreshValues(valuesPanel.scriptId);
+  }, [valuesPanel, refreshValues]);
+
   // ---- Manual update check (@updateURL) --------------------------------------
   const checkForUpdates = useCallback(async (): Promise<void> => {
     setChecking(true);
@@ -423,6 +472,69 @@ export default function UserscriptsPage(): React.JSX.Element {
             >
               {LL.userscript.background.restart()}
             </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* GM values panel */}
+      {valuesPanel ? (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}>
+          <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', borderRadius: 12, padding: 16, width: 540, maxHeight: '70vh', overflow: 'auto', color: 'var(--text-primary)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 10 }}>
+              <span style={{ fontSize: 16, fontWeight: 700, flex: 1 }}>{LL.userscript.values.title()}</span>
+              <button type="button" onClick={() => setValuesPanel(null)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', fontSize: 16 }}>×</button>
+            </div>
+            {valuesPanel.error ? <p style={{ color: '#e5484d', fontSize: 12, marginBottom: 8 }}>{valuesPanel.error}</p> : null}
+            {Object.keys(valuesPanel.values).length === 0 ? (
+              <p style={{ opacity: 0.5, fontSize: 13 }}>{LL.userscript.values.empty()}</p>
+            ) : (
+              Object.entries(valuesPanel.values).map(([key, value]) => (
+                <div key={key} style={{ border: '1px solid var(--border-light)', borderRadius: 8, padding: 8, marginBottom: 8 }}>
+                  {valuesPanel.dirty === key ? (
+                    <>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{key}</div>
+                      <textarea
+                        value={valuesPanel.draft}
+                        onChange={(e) => setValuesPanel({ ...valuesPanel, draft: e.target.value })}
+                        spellCheck={false}
+                        style={{ width: '100%', height: 60, padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-primary)', fontFamily: 'Consolas, monospace', fontSize: 12 }}
+                      />
+                      <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                        <button type="button" onClick={() => void saveValue(key)} style={{ padding: '3px 10px', borderRadius: 6, background: 'var(--accent)', color: '#fff', cursor: 'pointer', fontSize: 12, border: 'none' }}>
+                          {LL.userscript.values.save()}
+                        </button>
+                        <button type="button" onClick={() => setValuesPanel({ ...valuesPanel, dirty: null, draft: '', error: null })} style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer', fontSize: 12 }}>
+                          {LL.userscript.values.cancel()}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600 }}>{key}</div>
+                        <div style={{ fontSize: 12, opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'Consolas, monospace' }}>
+                          {JSON.stringify(value)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setValuesPanel({ ...valuesPanel, dirty: key, draft: JSON.stringify(value), error: null })}
+                        style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--accent)', fontSize: 12, flexShrink: 0 }}
+                      >
+                        {LL.userscript.values.edit()}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteValue(key)}
+                        style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#e5484d', fontSize: 12, flexShrink: 0 }}
+                      >
+                        {LL.userscript.values.delete()}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         </div>
       ) : null}
@@ -581,6 +693,14 @@ export default function UserscriptsPage(): React.JSX.Element {
                     style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 6px', color: 'var(--text-secondary)' }}
                   >
                     <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    title={LL.userscript.values.open()}
+                    onClick={() => void openValuesPanel(script)}
+                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 6px', color: 'var(--text-secondary)' }}
+                  >
+                    <Database className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
