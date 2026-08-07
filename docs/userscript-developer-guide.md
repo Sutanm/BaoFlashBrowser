@@ -156,6 +156,8 @@ Ruffle 模式共享世界,`unsafeWindow === window`,不走桥。
 | `GM_setClipboard(text)` | 剪贴板 | `userscript:set-clipboard` | ≤1MB |
 | `GM_notification(details)` | 系统通知 | `userscript:notification` | 点击回调经 manager 回传(文档 id 校验) |
 | `GM_log(message, level?)` | 平台日志(`userData/logs/main.log`) | `userscript:log` | per-script 限频 10 条/秒,超限丢弃 |
+| `GM_cookie.list/get` | **只读** cookie 访问 | `userscript:cookie-list/-get` | 受 @connect 域校验;**无 set/delete**(安全边界) |
+| `GM_webRequest(details)` | **仅观察**请求事件 | `userscript:web-request-register/-unregister` | 不拦截/不修改;URL 脱敏;@match 过滤 |
 | `unsafeWindow` | 页主世界代理(PPAPI)/window(Ruffle) | 页世界桥 | 见 §3 |
 
 `GM_info`:`{ script: { id, name, version, description, namespace, ... }, scriptMetaStr, scriptHandler, platform, version, ... }`。
@@ -203,6 +205,9 @@ Ruffle 模式共享世界,`unsafeWindow === window`,不走桥。
 | `userscript:xhr-request` | invoke | `{ scriptId, pageUrl, details, localId }` | 返回 `{ ok, error?, ... }` |
 | `userscript:xhr-abort` | send | `{ localId }` | — |
 | `userscript:log` | send | `{ scriptId, level?, message }` | 限频 10/s;`get-config` 对后台 wc 走 `snapshotBackground` |
+| `userscript:cookie-list` | invoke | `{ scriptId, pageUrl, url?, domain?, name? }` | 只读;返回 `{ ok, cookies? }` |
+| `userscript:cookie-get` | invoke | `{ scriptId, pageUrl, url, name }` | 只读;返回 `{ ok, cookie? }` |
+| `userscript:web-request-register/-unregister` | send | `{ scriptId, documentId }` | 仅观察;事件经 `userscript:web-request-event` 回传 |
 
 主进程 → preload:`userscript:menu-invoke`(按 documentId 路由)、`userscript:value-changed`、
 `userscript:notification-click`、`userscript:probe-late`(测试用)。
@@ -224,8 +229,9 @@ Ruffle 模式共享世界,`unsafeWindow === window`,不走桥。
 | `userscripts:invoke-command` | `{ tabId, commandId }` | 执行侧边栏命令;tab 找不到时经 `commandTarget` 路由到后台 wc,返回 `{ ok }` |
 | `userscripts:check-updates` | (可选无参) | 手动检查更新(`@updateURL`),返回 `{ updates }` |
 | `userscripts:apply-update` | `{ id }` | 应用更新(版本更高才装),返回 `{ ok, error? }` |
-| `userscripts:background-status` | (可选无参) | 后台运行时状态 `{ running, crashedCount, stopped }` |
-| `userscripts:background-restart` | (可选无参) | 重启后台运行时 |
+| `userscripts:background-status` | (可选无参) | 后台运行时状态 `{ scripts: [{ scriptId, running, crashedCount, stopped }], stopped }` |
+| `userscripts:background-restart` | (可选无参) | 重启全部后台窗口(清零崩溃计数) |
+| `userscripts:export-source` | `{ id }` | 保存对话框导出 .user.js,返回 `{ ok, path? }` |
 
 注意:管理通道 `userscripts:list` 等**无参通道用 `z.object({}).optional()`**(裸 `z.object({})`
 校验 `undefined` 会失败——历史坑)。
@@ -249,29 +255,34 @@ Ruffle 模式共享世界,`unsafeWindow === window`,不走桥。
 
 ### 7.5 后台运行时(`@background`)
 
-带 `@background` 指令的脚本在**隐藏 BrowserWindow** 中常驻(复用 webview-preload 运行时,
-`contextIsolation: true, plugins: false, partition: 'persist:'`,`backgroundThrottling: false`
-保证定时器准确),不参与任何标签页的 URL 匹配;`get-config` 对后台 wc 经 `event.sender.id`
-分派走 `snapshotBackground`(payload 无 background 标识)。要点:
+带 `@background` 指令的脚本在**每脚本一个隐藏 BrowserWindow** 中常驻(复用 webview-preload
+运行时,`contextIsolation: true, plugins: false, partition: 'persist:'`,`backgroundThrottling:
+false` 保证定时器准确),不参与任何标签页的 URL 匹配;`get-config` 对后台 wc 经
+`event.sender.id` 反查 `getScriptIdForWc` 分派走 `snapshotBackground`(只含该窗口登记的脚本)。
+要点:
 
+- **每脚本独立窗口**:一个脚本崩溃/禁用只影响自己(退避 1s→2s→4s→8s→60s 重建自身);
+  连续 5 次崩溃该脚本停止(`getStatus().scripts[].stopped`),其余后台脚本不受影响。
+- **手动重启清零**:「重启后台运行时」重建全部窗口并清零崩溃计数(不再出现"重启后
+  再崩 1 次就停止"的误判)。
 - **后台 `@connect` 必填**:后台页面 URL 为 `data:text/html;charset=utf-8,`,origin 为
-  `null` → 同源放行永不命中,GM_xmlhttpRequest/GM_download 只认 `@connect` 列表;
+  `null` → 同源放行永不命中,GM_xmlhttpRequest/GM_download/GM_cookie 只认 `@connect` 列表;
   无 `@connect` 的跨域请求一律 `connect-denied`。
 - **不走 Ruffle**:后台窗口始终 PPAPI 语义(mode 报告 `ppapi`);`get-ruffle-mode` 对
   未登记 wc 返回 `{ enabled: false }`(handler 启动即注册,不会触发 Landmine #2)。
-- **崩溃退避**:渲染进程崩溃按 1s→2s→4s→8s→60s 退避重建,连续 5 次后停止
-  (`getStatus().stopped`);管理页显示停止横幅 + 重启按钮。
-- **脚本变更重建**:安装/卸载/启停/编辑保存都会销毁重建后台窗口(generation 递增,
-  旧窗口的过期报告被拒);脚本内的 `setInterval`/命令/值监听随窗口重建重置——
-  **后台脚本需在顶层重新注册 value listener**(P2-6,不做订阅重放)。
-- **命令合并**:后台命令经 `userscripts:for-tab` 合并进侧边栏(带 `background: true`,
-  面板显示「后台」徽标);`invoke-command` 对 tab 找不到时经 `commandTarget` 路由到后台 wc。
+- **脚本变更增量同步**:安装/卸载/启停/编辑保存走 `sync()` diff——新脚本建窗、移除的
+  销毁、stopped 的保持停止(generation 每窗口独立递增,旧窗口的过期报告被拒);脚本内的
+  `setInterval`/命令/值监听随窗口重建重置——**后台脚本需在顶层重新注册 value listener**。
+- **命令合并**:各后台窗口命令经 `userscripts:for-tab` 合并进侧边栏(带 `background: true`,
+  面板显示「后台」徽标);`invoke-command` 对 tab 找不到时经 `commandTarget` 路由到对应
+  后台 wc。
 
 ### 7.6 手动检查更新(`@updateURL`)
 
-管理页「检查更新」按钮遍历带 `@updateURL` 且未 `edited` 的脚本;拉取走
-`GmRequestService`(系统 scriptId `__platform_updater__`,pageUrl 为 data: URL →
-仅 `@connect` 校验),响应 ≤2MB、超时 15s、**串行**执行。
+管理页「检查更新」按钮遍历带 `@updateURL` 且未 `edited` 的脚本(并发调用共享同一
+in-flight 执行,防重入);拉取走 `GmRequestService`(系统 scriptId `__platform_updater__`,
+pageUrl 为 data: URL → 仅 `@connect` 校验),响应 ≤2MB(可配置)、超时 15s(可配置)、
+**串行**执行。
 
 - **host 校验**:`updateHostAllowed(connect, match, url)` — update 源 host 必须在
   `@connect` 内(含 `*.` 通配)或与某条 `@match` 同域(弱路径,UI 标「弱安全更新源」);
@@ -280,6 +291,23 @@ Ruffle 模式共享世界,`unsafeWindow === window`,不走桥。
   基址解析)再拉本体;非 JSON 直接当脚本本体解析 `@version`。
 - **语义**:版本更高才装(`compareVersions` 数字分段,短补 0,无预发布语义);
   `edited` 脚本跳过;应用更新后清除 `edited`(新版本已替换用户改动);失败保持原样。
+
+### 7.7 GM_cookie(只读)与 GM_webRequest(仅观察)的安全边界
+
+- **GM_cookie 只实现 `list`/`get`**,不提供 `set`/`delete`——写入/篡改登录态的攻击面
+  过大,收益低(绝大多数脚本只读)。cookie 值本身是凭据,读取能力受脚本 `@connect`
+  域白名单约束;返回条数上限 100。
+- **GM_webRequest 仅观察**:`onBeforeRequest`/`onCompleted`/`onErrorOccurred` 回调只收到
+  **脱敏后**的 URL(query 被替换为 `<redacted>`)、method、statusCode/error;平台不拦截、
+  不修改、不取消任何请求。事件按脚本 `@match` 过滤。Electron 11 webRequest 监听器
+  互斥,观察器组合进 session-manager 的单一 `onBeforeRequest`,`onCompleted`/
+  `onErrorOccurred` 独立注册。
+
+### 7.8 容量配置与脚本导出
+
+- 容量上限(响应 MB/超时秒/每脚本并发/全局并发/下载 MB/下载并发)在**设置页**配置,
+  存 electron-store,保存即热应用(`applyCapacityConfig`),无需重启。默认与 §7 一致。
+- 脚本可经管理页**导出为 .user.js**(保存对话框);导入走既有两阶段安装(文件/URL/粘贴)。
 
 ## 8. 构建与测试
 
@@ -301,7 +329,9 @@ npm run test:userscripts-admin    # 管理端到端冒烟(安装→执行→启�
 | `tests/electron/values-persistence-smoke.cjs` | 手动 electron 执行(两进程) | GM 值跨重启持久化 |
 | `tests/electron/gm-capacity-smoke.cjs` | 手动 electron 执行 | 响应 2MB/下载 8MB/并发上限 |
 | `tests/electron/userscripts-update-smoke.cjs` | 手动 electron 执行 | @updateURL JSON/本体双路径、edited 跳过、host 校验 |
-| `tests/electron/background-script-smoke.cjs` | 手动 electron 执行 | @background 执行/命令/启停/connect-denied |
+| `tests/electron/background-script-smoke.cjs` | 手动 electron 执行 | @background 多窗口隔离/命令/启停/connect-denied |
+| `tests/electron/userscripts-cookie-smoke.cjs` | 手动 electron 执行 | GM_cookie 只读 list/get、@connect 拒绝 |
+| `tests/electron/userscripts-web-request-smoke.cjs` | 手动 electron 执行 | 事件分发、URL 脱敏、@match 过滤、仅观察 |
 | `tests/electron/demo-test-verify.cjs` | 手动 electron 执行 | 真实站端到端徽章/桥/计数 |
 | `tests/electron/install-demo-test-script.cjs` | 手动 electron 执行 | 测试脚本安装(userData 固定 `%APPDATA%\bao-flash-browser`) |
 

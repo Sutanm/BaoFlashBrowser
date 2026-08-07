@@ -6,6 +6,9 @@ const shared = {
   format: 'cjs',
   target: 'node12',
   external: ['electron', 'electron-log', 'electron-store'],
+  loader: {
+    '.user.js': 'text',
+  },
 };
 
 await Promise.all([
