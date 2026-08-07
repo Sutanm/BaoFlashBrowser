@@ -146,7 +146,15 @@ export function initUserscriptManager(): UserscriptManager {
         }
       } catch { /* view gone */ }
     },
+    persistValues: {
+      file: path.join(app.getPath('userData'), 'userscript-values.json'),
+      debounceMs: 200,
+      urgentBytes: 1024,
+    },
   });
+  // GM 值跨重启持久化:启动时加载,退出前同步 flush(崩溃/断电可能丢最近 debounce 窗口)
+  manager.loadValues(path.join(app.getPath('userData'), 'userscript-values.json'));
+  app.on('before-quit', () => { manager?.flushValues(); });
   // Install built-in scripts that are missing or outdated (see
   // ensureBundledScripts: user edits/deletes respected).
   ensureBundledScripts();

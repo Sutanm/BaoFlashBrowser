@@ -21,6 +21,9 @@ export interface ParsedUserscriptMetadata {
   grant: string[];
   connect: string[];
   noframes: boolean;
+  /** @background: script runs in the persistent hidden background window,
+   *  never URL-matched into tab frames. */
+  background: boolean;
   require: string[];
   resource: UserscriptResource[];
   /** Content hash written by build-css-fixer.mjs; used by
