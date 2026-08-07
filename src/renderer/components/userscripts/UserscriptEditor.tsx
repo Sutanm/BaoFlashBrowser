@@ -32,38 +32,44 @@ const UserscriptEditor: React.FC<UserscriptEditorProps> = ({ value, onChange }) 
     editorRef.current = cm;
     cm.on('change', () => onChange(cm.getValue()));
 
-    // CodeMirror computes line heights and the viewport at init time. The
-    // editor lives inside UserscriptsPage, which is always mounted but hidden
-    // (display:none on an ancestor) until the about:userscripts tab is active.
-    // On first mount the container is hidden, so CodeMirror measures a
-    // 0-height viewport and every line renders 0px tall (no scrollbars).
-    // Refresh once the container becomes visible: poll visibility and refresh
-    // a few times (visible + settled) so the scrollbars and line heights are
-    // correct by the time the user opens the editor.
+    // CodeMirror measures its viewport and line heights at init time. The
+    // editor lives inside UserscriptsPage, which is always mounted but its
+    // ancestors can be display:none (tab not active) or zero-sized in some
+    // window modes until the about:userscripts tab is shown. Initing while
+    // hidden/small gives a 0-height viewport and 0px lines (no scrollbars) —
+    // worst for the large built-in Fixer (425KB). Refresh robustly: keep
+    // refreshing on a timer while the editor is visible and has a real size,
+    // and also on every size change via ResizeObserver. Stop once the
+    // scroll container actually has scrollable height (settled).
     const refresh = () => {
       try { cm.refresh(); } catch { /* container may be gone */ }
     };
     const el = containerRef.current;
-    const isVisible = () => {
-      try { return !!el && el.offsetParent !== null; } catch { return false; }
+    const isSettled = () => {
+      try {
+        if (!el || el.offsetParent === null) return false;
+        const scroll = el.querySelector('.CodeMirror-scroll');
+        return !!scroll && scroll.scrollHeight > scroll.clientHeight;
+      } catch { return false; }
     };
-    let visibleRuns = 0;
     const pollTimer = window.setInterval(() => {
-      if (!isVisible()) {
-        visibleRuns = 0;
+      if (isSettled()) {
+        window.clearInterval(pollTimer);
         return;
       }
       refresh();
-      // Refresh a few times over ~1s once visible to settle height/scrollbars.
-      visibleRuns += 1;
-      if (visibleRuns >= 5) window.clearInterval(pollTimer);
-    }, 250);
-    const timers: number[] = [];
-    for (let i = 0; i < 5; i++) timers.push(window.setTimeout(refresh, i * 200));
+    }, 200);
+    let resizeObs: ResizeObserver | null = null;
+    if (typeof ResizeObserver === 'function') {
+      try {
+        resizeObs = new ResizeObserver(() => refresh());
+        resizeObs.observe(el);
+      } catch { /* fall back to the timer only */ }
+    }
 
     return () => {
       window.clearInterval(pollTimer);
-      timers.forEach((t) => window.clearTimeout(t));
+      if (resizeObs) resizeObs.disconnect();
       editorRef.current = null;
       cm.getWrapperElement().remove();
     };
