@@ -16,6 +16,9 @@ function check(name, ok, detail) {
   if (!ok) failures.push(name);
 }
 
+const logEvents = [];
+ipcMain.on('userscript:log', (_event, payload) => { logEvents.push(payload); });
+
 app.whenReady().then(async () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const mod = require('../../release/tests/userscripts-admin-module.cjs');
@@ -96,6 +99,7 @@ app.whenReady().then(async () => {
 
   host.destroy();
   srv.close();
+  check('GM_log reached main process', logEvents.some((l) => String(l.message).includes('probe-log-marker')));
   console.log(`[menu-dedupe] ${failures.length === 0 ? 'ALL PASS' : 'FAILURES: ' + failures.join(', ')}`);
   app.exit(failures.length === 0 ? 0 : 1);
 });

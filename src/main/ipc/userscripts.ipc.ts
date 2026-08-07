@@ -5,17 +5,46 @@
 // safeParse directly, mirroring tabs.ipc.ts's ruffleDiagnostic pattern).
 
 import { clipboard, ipcMain, Notification } from 'electron';
+import log from 'electron-log';
 import { z } from 'zod';
 import { registerValidatedListener, createValidatedHandler } from '../utils/ipc-wrapper';
 import { getUserscriptManager, getRequestService, getDownloadService } from '../modules/userscripts';
+import { createLogRateLimiter } from './userscript-log-rate';
 import type { UserscriptReport } from '../../shared/userscript-types';
 
 const commandIdSchema = z.object({ commandId: z.string() });
+
+// GM_log per-script rate limit: 10 lines/s, overflow dropped with at most one
+// warn per script per 30s.
+const logLimiter = createLogRateLimiter({ perSecond: 10 });
 
 export function registerUserscriptsIPC(): void {
   const manager = () => getUserscriptManager();
   const requests = () => getRequestService();
   const downloads = () => getDownloadService();
+
+  // Script logging: sinks into electron-log so it lands in userData/logs/main.log.
+  // Never log credentials: message text is script-provided and may contain
+  // anything, but it is user-visible app logging (same surface as console.log).
+  registerValidatedListener(
+    'userscript:log',
+    z.object({ scriptId: z.string(), level: z.enum(['info', 'warn', 'error']).optional(), message: z.string().max(4000) }),
+    (event, payload) => {
+      const active = manager();
+      if (!active || !active.isScriptInstalled(payload.scriptId)) return;
+      if (!logLimiter.allow(payload.scriptId)) {
+        if (logLimiter.warnOnce(payload.scriptId)) {
+          log.warn('[userscripts] log rate limit hit for ' + payload.scriptId);
+        }
+        return;
+      }
+      const level = payload.level ?? 'info';
+      // NOTE: never write `fn?.(...) ?? log.info(...)` here — a void return
+      // would evaluate the right side and double-log every message.
+      const fn = (log as unknown as Record<string, (m: string) => void>)[level] ?? log.info;
+      fn(`[userscript:${payload.scriptId}] ${payload.message}`);
+    },
+  );
 
   // Sync snapshot: preload asks at document start; the response is bounded by
   // the manager's snapshot budgets (maxSnapshotBytes/maxSourceBytesPerPage).

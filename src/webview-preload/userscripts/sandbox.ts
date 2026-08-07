@@ -42,6 +42,7 @@ const LEGACY_GM_NAMES = [
   'GM_removeValueChangeListener',
   'GM_setClipboard',
   'GM_notification',
+  'GM_log',
 ] as const;
 
 export interface SandboxHost {

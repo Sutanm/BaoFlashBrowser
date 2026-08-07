@@ -41,6 +41,7 @@ export interface GmApi {
   removeValueChangeListener(listenerId: number): void;
   setClipboard(text: string, info?: unknown): void;
   notification(details: string | { text?: string; title?: string; onclick?: () => void }): void;
+  log(message: string, level?: 'info' | 'warn' | 'error'): void;
   info: Record<string, unknown>;
   handleMenuInvoke(commandId: number): boolean;
   handleValueChanged(key: string, oldValue: unknown, newValue: unknown): void;
@@ -127,6 +128,15 @@ export function createGmApi(context: GmApiContext): GmApi {
     void bridge.invoke('userscript:set-clipboard', {
       scriptId: script.id,
       text: String(text ?? '').slice(0, 1024 * 1024),
+    });
+  };
+
+  // --- GM_log ---------------------------------------------------------------
+  const log = (message: string, level?: 'info' | 'warn' | 'error'): void => {
+    bridge.send('userscript:log', {
+      scriptId: script.id,
+      level: level ?? 'info',
+      message: String(message ?? '').slice(0, 4000),
     });
   };
 
@@ -389,6 +399,7 @@ export function createGmApi(context: GmApiContext): GmApi {
     removeValueChangeListener,
     setClipboard,
     notification: notify,
+    log,
     info: {
       // Which Flash engine this tab runs: 'ppapi' (native Flash) or 'ruffle'.
       // Scripts can branch behavior (e.g. skip/adapt DOM patches that only make
@@ -437,6 +448,7 @@ export function createGmApi(context: GmApiContext): GmApi {
       GM_removeValueChangeListener: removeValueChangeListener,
       GM_setClipboard: setClipboard,
       GM_notification: notify,
+      GM_log: (m: unknown, l?: unknown) => log(String(m ?? ''), (['info', 'warn', 'error'] as const).includes(l as 'info') ? (l as 'info' | 'warn' | 'error') : undefined),
     },
   };
 }
