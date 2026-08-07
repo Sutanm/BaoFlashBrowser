@@ -135,3 +135,13 @@ export interface GmCookie {
   expirationDate?: number;
   session: boolean;
 }
+
+/** Observation-only webRequest event (GM_webRequest never intercepts). */
+export interface GmWebRequestEvent {
+  phase: 'before-request' | 'completed' | 'error-occurred';
+  /** Redacted URL (query string stripped, per diagnostic-redaction). */
+  url: string;
+  method: string;
+  statusCode?: number;
+  error?: string;
+}

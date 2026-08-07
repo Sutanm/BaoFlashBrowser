@@ -44,6 +44,7 @@ const LEGACY_GM_NAMES = [
   'GM_notification',
   'GM_log',
   'GM_cookie',
+  'GM_webRequest',
 ] as const;
 
 export interface SandboxHost {

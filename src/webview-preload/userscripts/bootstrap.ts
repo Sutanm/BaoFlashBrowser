@@ -4,7 +4,7 @@
 // Mirrors tests/electron/userscripts/preload/bootstrap.ts (demo origin).
 
 import { ipcRenderer, webFrame } from 'electron';
-import type { FrameSnapshot } from '../../shared/userscript-types';
+import type { FrameSnapshot, GmWebRequestEvent } from '../../shared/userscript-types';
 import { scheduleScripts } from './scheduler';
 import { executeUserscript } from './sandbox';
 import { createGmApi, type GmApi } from './gm-api';
@@ -122,6 +122,13 @@ export function initUserscriptRuntime(): void {
     const message = payload as { scriptId?: string; key?: string; oldValue?: unknown; newValue?: unknown };
     const gm = gmByScript.get(String(message?.scriptId ?? ''));
     gm?.handleValueChanged(String(message?.key ?? ''), message?.oldValue, message?.newValue);
+  });
+
+  ipcRenderer.on('userscript:web-request-event', (_event, payload: unknown) => {
+    const message = payload as { scriptId?: string; documentId?: string; event?: GmWebRequestEvent };
+    if (message.documentId !== documentId) return;
+    const gm = gmByScript.get(String(message?.scriptId ?? ''));
+    gm?.handleWebRequestEvent(message.event as GmWebRequestEvent);
   });
 
   ipcRenderer.on('userscript:notification-click', (_event, payload: unknown) => {

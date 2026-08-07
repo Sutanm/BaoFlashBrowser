@@ -8,7 +8,7 @@ import { clipboard, ipcMain, Notification } from 'electron';
 import log from 'electron-log';
 import { z } from 'zod';
 import { registerValidatedListener, createValidatedHandler } from '../utils/ipc-wrapper';
-import { getUserscriptManager, getRequestService, getDownloadService, getBackgroundRuntime, getCookieService } from '../modules/userscripts';
+import { getUserscriptManager, getRequestService, getDownloadService, getBackgroundRuntime, getCookieService, getWebRequestObserver } from '../modules/userscripts';
 import { createLogRateLimiter } from './userscript-log-rate';
 import type { UserscriptReport } from '../../shared/userscript-types';
 
@@ -157,6 +157,25 @@ export function registerUserscriptsIPC(): void {
     z.object({ scriptId: z.string(), listenerId: z.number() }),
     (event, payload) => {
       manager()?.removeValueListener(event.sender.id, payload.scriptId, payload.listenerId);
+    },
+  );
+
+  // GM_webRequest observation: register/unregister the per-document listener.
+  registerValidatedListener(
+    'userscript:web-request-register',
+    z.object({ scriptId: z.string(), documentId: z.string() }),
+    (event, payload) => {
+      const active = manager();
+      if (!active || !active.isScriptInstalled(payload.scriptId)) return;
+      getWebRequestObserver()?.register({ wcId: event.sender.id, documentId: payload.documentId, scriptId: payload.scriptId });
+    },
+  );
+
+  registerValidatedListener(
+    'userscript:web-request-unregister',
+    z.object({ scriptId: z.string(), documentId: z.string() }),
+    (event, payload) => {
+      getWebRequestObserver()?.unregister(event.sender.id, payload.documentId, payload.scriptId);
     },
   );
 

@@ -16,6 +16,7 @@ import { ScriptStore, scriptIdFor } from './script-store';
 import { parseUserscriptMetadata } from './userscript-parser';
 import { compareVersions, updateHostAllowed } from './userscript-versions';
 import { createBackgroundRuntime, type BackgroundRuntime } from './userscript-background';
+import { createWebRequestObserver, type WebRequestObserver } from './userscript-web-request';
 import type { InstalledUserscript, UserscriptUpdateInfo } from '../../../shared/userscript-types';
 // Bundled built-in userscripts are embedded as text at build time (see
 // esbuild.main.config.mjs loader). css-fixer.user.js is generated from
@@ -71,6 +72,7 @@ let downloads: GmDownloadService | null = null;
 let cookies: GmCookieService | null = null;
 let scriptStore: ScriptStore | null = null;
 let backgroundRuntime: BackgroundRuntime | null = null;
+let webRequestObserver: WebRequestObserver | null = null;
 
 function fetchText(url: string, persist: Electron.Session): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -104,6 +106,10 @@ function broadcastUserscriptsChanged(): void {
 function reloadManagerScripts(): void {
   if (!manager || !scriptStore) return;
   manager.loadScripts(scriptStore.list());
+  // @match rules drive GM_webRequest event filtering: refresh after every change.
+  for (const script of scriptStore.list()) {
+    webRequestObserver?.setMatch(script.id, script.metadata.match);
+  }
   // Script set changed → rebuild the background window so its get-config picks
   // up the new list (simplified: destroy + recreate, new wc re-queries).
   backgroundRuntime?.restart();
@@ -136,6 +142,17 @@ export function initUserscriptManager(): UserscriptManager {
   });
   scriptStore = new ScriptStore();
   cookies = new GmCookieService();
+  // GM_webRequest observer: events are filtered by each script's @match rules
+  // and sent to the registering view. setSend is wired to the same webContents
+  // scan as the manager's value broadcasts.
+  webRequestObserver = createWebRequestObserver();
+  webRequestObserver.setSend((wcId, channel, payload) => {
+    try {
+      for (const wc of webContents.getAllWebContents()) {
+        if (wc.id === wcId && !wc.isDestroyed()) wc.send(channel, payload);
+      }
+    } catch { /* view gone */ }
+  });
   manager = new UserscriptManager(new ValueStore(), {
     requireCache,
     sendToWc: (wcId, channel, payload) => {
@@ -191,6 +208,10 @@ export function getDownloadService(): GmDownloadService | null {
 
 export function getCookieService(): GmCookieService | null {
   return cookies;
+}
+
+export function getWebRequestObserver(): WebRequestObserver | null {
+  return webRequestObserver;
 }
 
 // ---------------------------------------------------------------------------

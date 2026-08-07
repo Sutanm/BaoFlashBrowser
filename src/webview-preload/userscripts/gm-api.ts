@@ -2,7 +2,7 @@
 // execution scope; nothing is placed on the page global.
 // Mirrors the planned src/webview-preload/userscripts/gm-api.ts.
 
-import type { GMSerializable, GmCookie, SnapshotScript } from '../../shared/userscript-types';
+import type { GMSerializable, GmCookie, GmWebRequestEvent, SnapshotScript } from '../../shared/userscript-types';
 import { isSerializableValue } from '../../main/modules/userscripts/userscript-values';
 import type { GmRequestDetails, GmRequestResult } from '../../main/modules/userscripts/userscript-request-service';
 
@@ -46,6 +46,12 @@ export interface GmApi {
     list(details: { url?: string; domain?: string; name?: string }, ondone: (cookies: GmCookie[]) => void): void;
     get(details: { url: string; name: string }, ondone: (cookie: GmCookie | null) => void): void;
   };
+  webRequest(details: {
+    onBeforeRequest?: (event: GmWebRequestEvent) => void;
+    onCompleted?: (event: GmWebRequestEvent) => void;
+    onErrorOccurred?: (event: GmWebRequestEvent) => void;
+  }): void;
+  handleWebRequestEvent(event: GmWebRequestEvent): void;
   info: Record<string, unknown>;
   handleMenuInvoke(commandId: number): boolean;
   handleValueChanged(key: string, oldValue: unknown, newValue: unknown): void;
@@ -142,6 +148,27 @@ export function createGmApi(context: GmApiContext): GmApi {
       level: level ?? 'info',
       message: String(message ?? '').slice(0, 4000),
     });
+  };
+
+  // --- GM_webRequest (OBSERVATION ONLY: no interception, no modification) ----
+  let webRequestCallbacks: Partial<Record<GmWebRequestEvent['phase'], (event: GmWebRequestEvent) => void>> | null = null;
+
+  const webRequest = (details: {
+    onBeforeRequest?: (event: GmWebRequestEvent) => void;
+    onCompleted?: (event: GmWebRequestEvent) => void;
+    onErrorOccurred?: (event: GmWebRequestEvent) => void;
+  }): void => {
+    webRequestCallbacks = {
+      'before-request': details?.onBeforeRequest,
+      completed: details?.onCompleted,
+      'error-occurred': details?.onErrorOccurred,
+    };
+    bridge.send('userscript:web-request-register', { scriptId: script.id, documentId });
+  };
+
+  const handleWebRequestEvent = (event: GmWebRequestEvent): void => {
+    const cb = webRequestCallbacks?.[event?.phase];
+    try { if (cb) cb(event); } catch { /* isolated */ }
   };
 
   // --- GM_cookie (READ-ONLY: list/get only; host gated by @connect) ----------
@@ -432,6 +459,7 @@ export function createGmApi(context: GmApiContext): GmApi {
     notification: notify,
     log,
     cookie,
+    webRequest,
     info: {
       // Which Flash engine this tab runs: 'ppapi' (native Flash) or 'ruffle'.
       // Scripts can branch behavior (e.g. skip/adapt DOM patches that only make
@@ -461,6 +489,7 @@ export function createGmApi(context: GmApiContext): GmApi {
     handleMenuInvoke,
     handleValueChanged,
     handleNotificationClick,
+    handleWebRequestEvent,
     legacy: {
       GM_getValue: getValue,
       GM_setValue: setValue,
@@ -482,6 +511,7 @@ export function createGmApi(context: GmApiContext): GmApi {
       GM_notification: notify,
       GM_log: (m: unknown, l?: unknown) => log(String(m ?? ''), (['info', 'warn', 'error'] as const).includes(l as 'info') ? (l as 'info' | 'warn' | 'error') : undefined),
       GM_cookie: cookie,
+      GM_webRequest: webRequest,
     },
   };
 }
