@@ -185,6 +185,18 @@ class TabManager {
       if (this._isCurrentWebContents(tabId, wc)) this._detachDebuggerBeforeNavigate(wc);
     });
     wc.on('dom-ready', () => {
+      // SWF file: Chromium's internal plugin viewer sets body{height:100%} but
+      // NOT html{height:100%}, so the percentage collapses to the SWF's stage
+      // height instead of the viewport. The preload cannot fix this because
+      // Chromium's plugin document does not load preload scripts.
+      try {
+        if (/\.swf(\?|#|$)/i.test(wc.getURL())) {
+          void wc.insertCSS(
+            'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}' +
+            'embed,object{width:100%!important;height:100%!important}',
+          );
+        }
+      } catch { /* must not break navigation */ }
       if (!this._isCurrentWebContents(tabId, wc) || !mainNavigationPending) return;
       // The top-level DOM is usable even if a game/login iframe is still fetching.
       // End the visible spinner here; capture setup remains deferred until did-stop-loading.
