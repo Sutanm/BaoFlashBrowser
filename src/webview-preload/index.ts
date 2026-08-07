@@ -163,7 +163,13 @@ try {
       window.RufflePlayer = { config: _config };
       if (_cfg.js) {
         try {
-          eval(_cfg.js);
+          // new Function avoids esbuild's `direct-eval` warning while behaving
+          // identically here: Ruffle's runtime is a self-executing UMD that
+          // attaches to the global (window.RufflePlayer), so it runs in the
+          // global scope chain and never needs access to this preload's lexical
+          // closure. (eval would see closure vars; new Function does not — the
+          // runtime relies only on globals.)
+          new Function(_cfg.js)();
           _report('bundled-eval-ok');
           _reportRuntime();
           console.log('[PRELOAD] Ruffle eval\'d (' + (_cfg.js.length / 1024).toFixed(0) + 'KB)');
