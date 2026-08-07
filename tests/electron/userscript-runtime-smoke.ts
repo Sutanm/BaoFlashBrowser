@@ -268,7 +268,7 @@ const fixtureScripts: Array<{ id: string; enabled: boolean; source: (origins: { 
     GM_info.script.version,
     GM_info.script.runAt,
     GM_info.scriptHandler,
-    GM_info.mode
+    GM_info.flashRuntime
   ].join('|'));
 })();
 `,
