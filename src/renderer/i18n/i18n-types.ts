@@ -790,6 +790,40 @@ type RootTranslation = {
 		 * 语​言
 		 */
 		language: string
+		userscriptCapacity: {
+			/**
+			 * 用​户​脚​本​容​量
+			 */
+			title: string
+			/**
+			 * 保​存​后​立​即​生​效​,​无​需​重​启​。
+			 */
+			hint: string
+			/**
+			 * 请​求​响​应​上​限​ ​(​M​B​)
+			 */
+			maxResponseMB: string
+			/**
+			 * 请​求​超​时​ ​(​秒​)
+			 */
+			timeoutSeconds: string
+			/**
+			 * 每​脚​本​并​发​请​求​数
+			 */
+			concurrentPerScript: string
+			/**
+			 * 全​局​并​发​请​求​数
+			 */
+			concurrentGlobal: string
+			/**
+			 * 下​载​单​文​件​上​限​ ​(​M​B​)
+			 */
+			downloadMaxMB: string
+			/**
+			 * 下​载​每​脚​本​并​发​数
+			 */
+			downloadConcurrent: string
+		}
 	}
 	find: {
 		/**
@@ -1932,6 +1966,40 @@ export type TranslationFunctions = {
 		 * 语言
 		 */
 		language: () => LocalizedString
+		userscriptCapacity: {
+			/**
+			 * 用户脚本容量
+			 */
+			title: () => LocalizedString
+			/**
+			 * 保存后立即生效,无需重启。
+			 */
+			hint: () => LocalizedString
+			/**
+			 * 请求响应上限 (MB)
+			 */
+			maxResponseMB: () => LocalizedString
+			/**
+			 * 请求超时 (秒)
+			 */
+			timeoutSeconds: () => LocalizedString
+			/**
+			 * 每脚本并发请求数
+			 */
+			concurrentPerScript: () => LocalizedString
+			/**
+			 * 全局并发请求数
+			 */
+			concurrentGlobal: () => LocalizedString
+			/**
+			 * 下载单文件上限 (MB)
+			 */
+			downloadMaxMB: () => LocalizedString
+			/**
+			 * 下载每脚本并发数
+			 */
+			downloadConcurrent: () => LocalizedString
+		}
 	}
 	find: {
 		/**

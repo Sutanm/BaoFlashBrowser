@@ -264,6 +264,13 @@ export class GmDownloadService {
     }
   }
 
+  // Live capacity update (settings panel hot-apply).
+  setLimits(partial: Partial<Pick<GmDownloadServiceOptions, 'maxBytes' | 'maxConcurrentPerScript'>>): void {
+    for (const [key, value] of Object.entries(partial)) {
+      if (value !== undefined) (this.options as Record<string, unknown>)[key] = value;
+    }
+  }
+
   private releaseConcurrency(scriptId: string): void {
     const current = this.perScriptActive.get(scriptId) ?? 0;
     if (current > 1) this.perScriptActive.set(scriptId, current - 1);

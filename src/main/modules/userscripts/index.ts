@@ -15,6 +15,7 @@ import { GmCookieService } from './userscript-cookie-service';
 import { ScriptStore, scriptIdFor } from './script-store';
 import { parseUserscriptMetadata } from './userscript-parser';
 import { compareVersions, updateHostAllowed } from './userscript-versions';
+import { loadConfig, type Config } from '../config';
 import { createBackgroundRuntime, type BackgroundRuntime } from './userscript-background';
 import { createWebRequestObserver, type WebRequestObserver } from './userscript-web-request';
 import type { InstalledUserscript, UserscriptUpdateInfo } from '../../../shared/userscript-types';
@@ -122,14 +123,16 @@ export function initUserscriptManager(): UserscriptManager {
   const requireCache = new RequireCache({
     fetcher: (url) => fetchText(url, persist),
   });
+  // 容量配置来自设置页(config store);applyCapacityConfig 支持保存后热更新
+  const cfg = loadConfig();
   requests = new GmRequestService({
     session: persist,
     allowedLoopbackHosts: ['127.0.0.1', 'localhost'],
     maxRedirects: 5,
-    maxResponseBytes: 2 * 1024 * 1024,
-    defaultTimeoutMs: 15000,
-    maxConcurrentPerScript: 4,
-    maxConcurrentGlobal: 16,
+    maxResponseBytes: cfg.userscriptMaxResponseMB * 1024 * 1024,
+    defaultTimeoutMs: cfg.userscriptTimeoutSeconds * 1000,
+    maxConcurrentPerScript: cfg.userscriptMaxConcurrentPerScript,
+    maxConcurrentGlobal: cfg.userscriptMaxConcurrentGlobal,
   });
   const downloadDir = path.join(app.getPath('userData'), 'userscript-downloads');
   mkdirSync(downloadDir, { recursive: true });
@@ -137,8 +140,8 @@ export function initUserscriptManager(): UserscriptManager {
     downloadDir,
     session: persist,
     allowedLoopbackHosts: ['127.0.0.1'],
-    maxBytes: 8 * 1024 * 1024,
-    maxConcurrentPerScript: 4,
+    maxBytes: cfg.userscriptDownloadMaxMB * 1024 * 1024,
+    maxConcurrentPerScript: cfg.userscriptDownloadConcurrent,
   });
   scriptStore = new ScriptStore();
   cookies = new GmCookieService();
@@ -212,6 +215,29 @@ export function getCookieService(): GmCookieService | null {
 
 export function getWebRequestObserver(): WebRequestObserver | null {
   return webRequestObserver;
+}
+
+// Hot-apply capacity limits from the settings panel (called by config IPC
+// after a successful save; also used at init via loadConfig).
+export function applyCapacityConfig(cfg: Partial<Config>): void {
+  if (cfg.userscriptMaxResponseMB !== undefined) {
+    requests?.setLimits({ maxResponseBytes: cfg.userscriptMaxResponseMB * 1024 * 1024 });
+  }
+  if (cfg.userscriptTimeoutSeconds !== undefined) {
+    requests?.setLimits({ defaultTimeoutMs: cfg.userscriptTimeoutSeconds * 1000 });
+  }
+  if (cfg.userscriptMaxConcurrentPerScript !== undefined) {
+    requests?.setLimits({ maxConcurrentPerScript: cfg.userscriptMaxConcurrentPerScript });
+  }
+  if (cfg.userscriptMaxConcurrentGlobal !== undefined) {
+    requests?.setLimits({ maxConcurrentGlobal: cfg.userscriptMaxConcurrentGlobal });
+  }
+  if (cfg.userscriptDownloadMaxMB !== undefined) {
+    downloads?.setLimits({ maxBytes: cfg.userscriptDownloadMaxMB * 1024 * 1024 });
+  }
+  if (cfg.userscriptDownloadConcurrent !== undefined) {
+    downloads?.setLimits({ maxConcurrentPerScript: cfg.userscriptDownloadConcurrent });
+  }
 }
 
 // ---------------------------------------------------------------------------

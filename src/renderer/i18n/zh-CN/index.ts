@@ -236,6 +236,17 @@ const zhCN: BaseTranslation = {
     diagnosticsFailed: '诊断报告导出失败',
     // 语言
     language: '语言',
+    // 用户脚本容量
+    userscriptCapacity: {
+      title: '用户脚本容量',
+      hint: '保存后立即生效,无需重启。',
+      maxResponseMB: '请求响应上限 (MB)',
+      timeoutSeconds: '请求超时 (秒)',
+      concurrentPerScript: '每脚本并发请求数',
+      concurrentGlobal: '全局并发请求数',
+      downloadMaxMB: '下载单文件上限 (MB)',
+      downloadConcurrent: '下载每脚本并发数',
+    },
   },
 
   // 查找

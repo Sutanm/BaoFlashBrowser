@@ -13,6 +13,12 @@ interface MainConfig {
   lowEndMode: boolean;
   downloadEngine: DownloadEngine;
   downloadDir: string;
+  userscriptMaxResponseMB: number;
+  userscriptTimeoutSeconds: number;
+  userscriptMaxConcurrentPerScript: number;
+  userscriptMaxConcurrentGlobal: number;
+  userscriptDownloadMaxMB: number;
+  userscriptDownloadConcurrent: number;
 }
 
 interface PasswordEntryMeta {

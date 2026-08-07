@@ -17,12 +17,24 @@ interface MainConfigForm {
   flashVersion: string;
   lowEndMode: boolean;
   downloadEngine: DownloadEngine;
+  userscriptMaxResponseMB: number;
+  userscriptTimeoutSeconds: number;
+  userscriptMaxConcurrentPerScript: number;
+  userscriptMaxConcurrentGlobal: number;
+  userscriptDownloadMaxMB: number;
+  userscriptDownloadConcurrent: number;
 }
 
 const DEFAULT_MAIN_CONFIG: MainConfigForm = {
   flashVersion: '34.0.0.330',
   lowEndMode: false,
   downloadEngine: 'aria2',
+  userscriptMaxResponseMB: 2,
+  userscriptTimeoutSeconds: 15,
+  userscriptMaxConcurrentPerScript: 4,
+  userscriptMaxConcurrentGlobal: 16,
+  userscriptDownloadMaxMB: 8,
+  userscriptDownloadConcurrent: 4,
 };
 
 const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, onZoomOut, onZoomReset, onOpenUrl }) => {
@@ -45,7 +57,17 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
 
   useEffect(() => {
     window.electronAPI?.config?.get().then((cfg) => {
-      if (cfg) setMainForm({ flashVersion: cfg.flashVersion, lowEndMode: cfg.lowEndMode, downloadEngine: cfg.downloadEngine });
+      if (cfg) setMainForm({
+        flashVersion: cfg.flashVersion,
+        lowEndMode: cfg.lowEndMode,
+        downloadEngine: cfg.downloadEngine,
+        userscriptMaxResponseMB: cfg.userscriptMaxResponseMB,
+        userscriptTimeoutSeconds: cfg.userscriptTimeoutSeconds,
+        userscriptMaxConcurrentPerScript: cfg.userscriptMaxConcurrentPerScript,
+        userscriptMaxConcurrentGlobal: cfg.userscriptMaxConcurrentGlobal,
+        userscriptDownloadMaxMB: cfg.userscriptDownloadMaxMB,
+        userscriptDownloadConcurrent: cfg.userscriptDownloadConcurrent,
+      });
     }).catch(() => {});
   }, []);
 
@@ -112,6 +134,12 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
       flashVersion: mainForm.flashVersion,
       lowEndMode: mainForm.lowEndMode,
       downloadEngine: mainForm.downloadEngine,
+      userscriptMaxResponseMB: mainForm.userscriptMaxResponseMB,
+      userscriptTimeoutSeconds: mainForm.userscriptTimeoutSeconds,
+      userscriptMaxConcurrentPerScript: mainForm.userscriptMaxConcurrentPerScript,
+      userscriptMaxConcurrentGlobal: mainForm.userscriptMaxConcurrentGlobal,
+      userscriptDownloadMaxMB: mainForm.userscriptDownloadMaxMB,
+      userscriptDownloadConcurrent: mainForm.userscriptDownloadConcurrent,
     });
 
     const needsRestart =
@@ -248,6 +276,34 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
           </button>
         </div>
         <div className="field-hint">{LL.settings.lowEndModeHint()}</div>
+      </div>
+
+      <div className="panel-card">
+        <div className="panel-card-title">{LL.settings.userscriptCapacity.title()}</div>
+        <div className="field-hint" style={{ marginBottom: 8 }}>{LL.settings.userscriptCapacity.hint()}</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+          {([
+            ['userscriptMaxResponseMB', LL.settings.userscriptCapacity.maxResponseMB(), 1, 64],
+            ['userscriptTimeoutSeconds', LL.settings.userscriptCapacity.timeoutSeconds(), 1, 120],
+            ['userscriptMaxConcurrentPerScript', LL.settings.userscriptCapacity.concurrentPerScript(), 1, 16],
+            ['userscriptMaxConcurrentGlobal', LL.settings.userscriptCapacity.concurrentGlobal(), 1, 64],
+            ['userscriptDownloadMaxMB', LL.settings.userscriptCapacity.downloadMaxMB(), 1, 64],
+            ['userscriptDownloadConcurrent', LL.settings.userscriptCapacity.downloadConcurrent(), 1, 16],
+          ] as Array<[keyof MainConfigForm, string, number, number]>).map(([key, label, min, max]) => (
+            <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12 }}>
+              <span style={{ opacity: 0.7 }}>{label}</span>
+              <input
+                type="number"
+                min={min}
+                max={max}
+                step={1}
+                value={String(mainForm[key] as number)}
+                onChange={(e) => handleMainChange(key, Number(e.target.value))}
+                style={{ padding: '4px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--bg-primary)', color: 'var(--text-primary)' }}
+              />
+            </label>
+          ))}
+        </div>
       </div>
 
       <div className="panel-card">

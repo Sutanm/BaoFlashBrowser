@@ -219,6 +219,16 @@ const en: Translation = {
     diagnosticsSaved: 'Diagnostic Report Saved',
     diagnosticsFailed: 'Failed to Export Diagnostic Report',
     language: 'Language',
+    userscriptCapacity: {
+      title: 'Userscript Capacity',
+      hint: 'Applies immediately after saving, no restart needed.',
+      maxResponseMB: 'Max response size (MB)',
+      timeoutSeconds: 'Request timeout (s)',
+      concurrentPerScript: 'Concurrent requests per script',
+      concurrentGlobal: 'Global concurrent requests',
+      downloadMaxMB: 'Max download size (MB)',
+      downloadConcurrent: 'Downloads per script',
+    },
   },
 
   find: {
