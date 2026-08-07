@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { createValidatedHandler } from '../utils/ipc-wrapper';
 import log from 'electron-log';
 import { tabManager } from '../modules/tabs';
+import { mergeSidebarCommands, resolveCommandRoute } from '../modules/userscripts/userscript-sidebar';
 import {
   installUserscript,
   listUserscripts,
@@ -145,21 +146,20 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
   createValidatedHandler('userscripts:for-tab', z.object({ tabId: z.string(), url: z.string() }), async (payload) => {
     const manager = getUserscriptManager();
     const bgWcId = getBackgroundRuntime()?.getWcId() ?? null;
-    const bgCommands = manager && bgWcId != null
-      ? manager.commandsFor(bgWcId).map((command) => ({ ...command, background: true }))
-      : [];
+    const bgCommands = bgWcId != null ? (manager?.commandsFor(bgWcId) ?? []) : [];
     return {
       scripts: manager?.matchingFor(payload.url) ?? [],
-      commands: [...tabManager.getUserscriptCommandsForTab(payload.tabId), ...bgCommands],
+      commands: mergeSidebarCommands(tabManager.getUserscriptCommandsForTab(payload.tabId), bgCommands),
     };
   });
 
   // Invoke: try the tab's view first; fall back to the background runtime via
   // the manager's commandTarget (P0-2).
   createValidatedHandler('userscripts:invoke-command', z.object({ tabId: z.string(), commandId: z.string() }), async (payload) => {
-    if (tabManager.invokeUserscriptCommand(payload.tabId, payload.commandId)) return { ok: true };
-    const target = getUserscriptManager()?.commandTarget(payload.commandId);
-    if (target) {
+    const tabInvoked = tabManager.invokeUserscriptCommand(payload.tabId, payload.commandId);
+    const target = getUserscriptManager()?.commandTarget(payload.commandId) ?? null;
+    const route = resolveCommandRoute(tabInvoked, target !== null);
+    if (route === 'background' && target) {
       const wc = webContents.fromId(target.wcId);
       if (wc && !wc.isDestroyed()) {
         try {
@@ -168,7 +168,7 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
         } catch { /* view gone */ }
       }
     }
-    return { ok: false };
+    return { ok: route !== 'none' };
   });
 
   // @background runtime status + manual restart.
