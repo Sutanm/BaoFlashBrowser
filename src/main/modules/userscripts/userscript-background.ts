@@ -28,6 +28,8 @@ export interface BackgroundRuntime {
   restart(): void;
   /** Diff the current script set against the window pool (create/destroy). */
   sync(): void;
+  /** Rebuild only one script's window and reset its crash count. */
+  restartScript(scriptId: string): void;
   getStatus(): BackgroundRuntimeStatus;
   getWcIds(): number[];
   getScriptIdForWc(wcId: number): string | null;
@@ -137,6 +139,13 @@ export function createBackgroundRuntime(options: BackgroundRuntimeOptions): Back
         destroy(state);
       }
       start();
+    },
+    restartScript(scriptId: string): void {
+      const state = states.get(scriptId);
+      if (!state) return;
+      state.tracker.reset(scriptId);
+      destroy(state);
+      spawn(state);
     },
     sync(): void {
       const wanted = new Set(options.listBackgroundScripts().map((s) => s.id));

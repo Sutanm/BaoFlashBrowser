@@ -1185,9 +1185,17 @@ type RootTranslation = {
 			 */
 			stoppedScripts: RequiredParams<'scripts'>
 			/**
-			 * 重​启​后​台​运​行​时
+			 * 重​启​全​部​后​台​脚​本
 			 */
 			restart: string
+			/**
+			 * 重​启
+			 */
+			restartScript: string
+			/**
+			 * 或​一​次​性​重​启​全​部​后​台​脚​本​:
+			 */
+			restartAllHint: string
 		}
 	}
 	error: {
@@ -2356,9 +2364,17 @@ export type TranslationFunctions = {
 			 */
 			stoppedScripts: (arg: { scripts: unknown }) => LocalizedString
 			/**
-			 * 重启后台运行时
+			 * 重启全部后台脚本
 			 */
 			restart: () => LocalizedString
+			/**
+			 * 重启
+			 */
+			restartScript: () => LocalizedString
+			/**
+			 * 或一次性重启全部后台脚本:
+			 */
+			restartAllHint: () => LocalizedString
 		}
 	}
 	error: {

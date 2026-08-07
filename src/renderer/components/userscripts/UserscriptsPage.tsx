@@ -136,6 +136,11 @@ export default function UserscriptsPage(): React.JSX.Element {
     await refreshBgStatus();
   }, [refreshBgStatus]);
 
+  const restartBackgroundScript = useCallback(async (scriptId: string): Promise<void> => {
+    await window.electronAPI.userscripts.backgroundRestart(scriptId);
+    await refreshBgStatus();
+  }, [refreshBgStatus]);
+
   // Live sync: re-query whenever the main process reports a store change
   // (installs/enables/deletes from the sidebar panel or this page itself).
   useEffect(() => {
@@ -394,17 +399,31 @@ export default function UserscriptsPage(): React.JSX.Element {
 
       {/* Background runtime stopped banner */}
       {bgStatus && bgStatus.stopped && bgStatus.scripts.filter((s) => s.stopped).length > 0 ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, padding: '8px 14px', borderRadius: 8, background: 'rgba(229,72,77,0.1)', color: '#e5484d', fontSize: 13 }}>
-          <span style={{ flex: 1, fontWeight: 600 }}>
-            {LL.userscript.background.stoppedScripts({ scripts: bgStatus.scripts.filter((s) => s.stopped).map((s) => scripts.find((sc) => sc.id === s.scriptId)?.metadata.name ?? s.scriptId).join(', ') })}
-          </span>
-          <button
-            type="button"
-            onClick={() => void restartBackground()}
-            style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid rgba(229,72,77,0.5)', background: 'transparent', color: '#e5484d', cursor: 'pointer', fontSize: 12 }}
-          >
-            {LL.userscript.background.restart()}
-          </button>
+        <div style={{ marginBottom: 12, padding: '8px 14px', borderRadius: 8, background: 'rgba(229,72,77,0.1)', color: '#e5484d', fontSize: 13, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {bgStatus.scripts.filter((s) => s.stopped).map((s) => (
+            <div key={s.scriptId} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span style={{ flex: 1, fontWeight: 600 }}>
+                {scripts.find((sc) => sc.id === s.scriptId)?.metadata.name ?? s.scriptId}
+              </span>
+              <button
+                type="button"
+                onClick={() => void restartBackgroundScript(s.scriptId)}
+                style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid rgba(229,72,77,0.5)', background: 'transparent', color: '#e5484d', cursor: 'pointer', fontSize: 12 }}
+              >
+                {LL.userscript.background.restartScript()}
+              </button>
+            </div>
+          ))}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <span style={{ flex: 1, opacity: 0.8 }}>{LL.userscript.background.restartAllHint()}</span>
+            <button
+              type="button"
+              onClick={() => void restartBackground()}
+              style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid rgba(229,72,77,0.5)', background: 'transparent', color: '#e5484d', cursor: 'pointer', fontSize: 12 }}
+            >
+              {LL.userscript.background.restart()}
+            </button>
+          </div>
         </div>
       ) : null}
 

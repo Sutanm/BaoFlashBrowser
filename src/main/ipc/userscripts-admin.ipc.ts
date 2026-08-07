@@ -172,11 +172,13 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
     return { ok: route !== 'none' };
   });
 
-  // @background runtime status + manual restart.
+  // @background runtime status + manual restart (optionally one script only).
   createValidatedHandler('userscripts:background-status', z.object({}).optional(), async () =>
     getBackgroundRuntime()?.getStatus() ?? { scripts: [], stopped: false });
-  createValidatedHandler('userscripts:background-restart', z.object({}).optional(), async () => {
-    getBackgroundRuntime()?.restart();
+  createValidatedHandler('userscripts:background-restart', z.object({ id: z.string().optional() }).optional(), async (payload) => {
+    const runtime = getBackgroundRuntime();
+    if (payload?.id) runtime?.restartScript(payload.id);
+    else runtime?.restart();
     return { ok: true };
   });
 

@@ -350,7 +350,9 @@ const zhCN: BaseTranslation = {
     background: {
       badge: '后台',
       stoppedScripts: '后台脚本已停止:{scripts}',
-      restart: '重启后台运行时',
+      restart: '重启全部后台脚本',
+      restartScript: '重启',
+      restartAllHint: '或一次性重启全部后台脚本:',
     },
   },
 

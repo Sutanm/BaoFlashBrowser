@@ -328,7 +328,9 @@ const en: Translation = {
     background: {
       badge: 'BG',
       stoppedScripts: 'Background scripts stopped: {scripts}',
-      restart: 'Restart Background Runtime',
+      restart: 'Restart All Background Scripts',
+      restartScript: 'Restart',
+      restartAllHint: 'Or restart all background scripts at once:',
     },
   },
 

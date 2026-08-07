@@ -219,7 +219,7 @@ declare global {
           scripts: Array<{ scriptId: string; running: boolean; crashedCount: number; stopped: boolean }>;
           stopped: boolean;
         }>;
-        backgroundRestart(): Promise<{ ok: boolean }>;
+        backgroundRestart(id?: string): Promise<{ ok: boolean }>;
         exportSource(id: string): Promise<{ ok: boolean; path?: string; error?: string }>;
         onChanged(callback: () => void): () => void;
       };

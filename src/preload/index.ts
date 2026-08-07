@@ -172,7 +172,7 @@ const electronAPI = {
     checkUpdates: () => safeInvoke('userscripts:check-updates', {}),
     applyUpdate: (id: string) => safeInvoke('userscripts:apply-update', { id }),
     backgroundStatus: () => safeInvoke('userscripts:background-status', {}),
-    backgroundRestart: () => safeInvoke('userscripts:background-restart', {}),
+    backgroundRestart: (id?: string) => safeInvoke('userscripts:background-restart', id ? { id } : {}),
     exportSource: (id: string) => safeInvoke('userscripts:export-source', { id }),
     onChanged: (callback: () => void) => {
       const listener = () => callback();
