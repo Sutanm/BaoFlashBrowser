@@ -2,10 +2,15 @@
    light/dark CSS variables (body.dark flips the token palette). */
 
 .userscript-editor {
-  /* The editor view (UserscriptsPage) wraps this in an overflow:auto flex
-     container; a plain 100% height collapses there and clips CodeMirror's
-     scrollbars. Use flex to fill the available height deterministically. */
-  flex: 1;
+  /* Height relative to the viewport, NOT the flex parent. The editor lives
+     several flex layers deep (App tab-switch container, page root, editor
+     view) and some of those are height:auto or display:none toggles, so a
+     flex:1 height collapses to 0 here and clips CodeMirror's scrollbars.
+     A vh-based height gives the editor a definite box independent of the
+     flex chain, so .CodeMirror-scroll gets real space and both scrollbars
+     render. Offset ≈ page padding (40) + editor title row (~48) + top bar
+     (~100); tune if the layout changes. */
+  height: calc(100vh - 200px);
   min-height: 300px;
   border: 1px solid var(--border);
   border-radius: 8px;
