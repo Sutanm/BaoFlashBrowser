@@ -327,7 +327,7 @@ const en: Translation = {
     exportFailed: 'Export failed: {error}',
     background: {
       badge: 'BG',
-      stopped: 'Background runtime stopped ({count} consecutive crashes)',
+      stoppedScripts: 'Background scripts stopped: {scripts}',
       restart: 'Restart Background Runtime',
     },
   },

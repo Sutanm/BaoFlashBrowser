@@ -349,7 +349,7 @@ const zhCN: BaseTranslation = {
     exportFailed: '导出失败:{error}',
     background: {
       badge: '后台',
-      stopped: '后台运行时已停止(连续崩溃 {count} 次)',
+      stoppedScripts: '后台脚本已停止:{scripts}',
       restart: '重启后台运行时',
     },
   },

@@ -57,9 +57,10 @@ export function registerUserscriptsIPC(): void {
     (event, payload) => {
       const active = manager();
       if (!active) { event.returnValue = { ok: false, scripts: [], values: {} }; return; }
-      const bgWcId = getBackgroundRuntime()?.getWcId() ?? null;
-      if (bgWcId != null && event.sender.id === bgWcId) {
-        event.returnValue = active.snapshotBackground(bgWcId);
+      // Per-script background windows: resolve by wc id, snapshot only that script.
+      const bgScriptId = getBackgroundRuntime()?.getScriptIdForWc(event.sender.id) ?? null;
+      if (bgScriptId != null) {
+        event.returnValue = active.snapshotBackground(event.sender.id);
       } else {
         event.returnValue = active.snapshotFor(event.sender.id, payload.url, payload.isMainFrame);
       }

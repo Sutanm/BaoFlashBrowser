@@ -1180,10 +1180,10 @@ type RootTranslation = {
 			 */
 			badge: string
 			/**
-			 * 后​台​运​行​时​已​停​止​(​连​续​崩​溃​ ​{​c​o​u​n​t​}​ ​次​)
-			 * @param {unknown} count
+			 * 后​台​脚​本​已​停​止​:​{​s​c​r​i​p​t​s​}
+			 * @param {unknown} scripts
 			 */
-			stopped: RequiredParams<'count'>
+			stoppedScripts: RequiredParams<'scripts'>
 			/**
 			 * 重​启​后​台​运​行​时
 			 */
@@ -2352,9 +2352,9 @@ export type TranslationFunctions = {
 			 */
 			badge: () => LocalizedString
 			/**
-			 * 后台运行时已停止(连续崩溃 {count} 次)
+			 * 后台脚本已停止:{scripts}
 			 */
-			stopped: (arg: { count: unknown }) => LocalizedString
+			stoppedScripts: (arg: { scripts: unknown }) => LocalizedString
 			/**
 			 * 重启后台运行时
 			 */

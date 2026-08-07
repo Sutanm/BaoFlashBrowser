@@ -1,18 +1,24 @@
-// @background persistent runtime: a hidden BrowserWindow that hosts the
-// webview preload so background scripts keep running across tab lifecycles.
-// Crashes rebuild with exponential backoff (1s→2s→4s→8s→60s); 5 consecutive
-// crashes stop the runtime until the user restarts it.
+// @background persistent runtime: one hidden BrowserWindow per @background
+// script. Crashes rebuild only their own window with exponential backoff
+// (1s→2s→4s→8s→60s); 5 consecutive crashes stop that script until a restart.
 
 import { BrowserWindow } from 'electron';
 import { createCrashTracker } from './userscript-crash-tracker';
 import type { UserscriptManager } from './userscript-manager';
+import type { InstalledUserscript } from '../../../shared/userscript-types';
 
 // backoffDelayMs 从纯模块 re-export(旧测试兼容)
 export { backoffDelayMs } from './userscript-crash-tracker';
 
-export interface BackgroundRuntimeStatus {
+export interface BackgroundScriptStatus {
+  scriptId: string;
   running: boolean;
   crashedCount: number;
+  stopped: boolean;
+}
+
+export interface BackgroundRuntimeStatus {
+  scripts: BackgroundScriptStatus[];
   stopped: boolean;
 }
 
@@ -20,31 +26,52 @@ export interface BackgroundRuntime {
   start(): void;
   stop(): void;
   restart(): void;
+  /** Diff the current script set against the window pool (create/destroy). */
+  sync(): void;
   getStatus(): BackgroundRuntimeStatus;
-  getWcId(): number | null;
+  getWcIds(): number[];
+  getScriptIdForWc(wcId: number): string | null;
 }
 
 export interface BackgroundRuntimeOptions {
   preloadPath: string;
   manager: UserscriptManager;
   partition?: string;
+  listBackgroundScripts: () => InstalledUserscript[];
 }
 
-// 单窗口阶段统一 key(Task 9 窗口池按 scriptId 记账)
-const BG_KEY = '__background__';
+interface ScriptWindowState {
+  scriptId: string;
+  window: BrowserWindow | null;
+  generation: number;
+  tracker: ReturnType<typeof createCrashTracker>;
+  backoffTimer: ReturnType<typeof setTimeout> | null;
+  stopped: boolean;
+}
 
 export function createBackgroundRuntime(options: BackgroundRuntimeOptions): BackgroundRuntime {
-  let window: BrowserWindow | null = null;
-  let stopped = false;
-  let generation = 0;
-  let backoffTimer: ReturnType<typeof setTimeout> | null = null;
-  const tracker = createCrashTracker();
+  const states = new Map<string, ScriptWindowState>();
 
-  const start = (): void => {
-    if (window && !window.isDestroyed()) return; // idempotent
-    tracker.reset(BG_KEY); // 手动重启清零崩溃计数(P0 修复)
-    stopped = false;
-    generation += 1; // each rebuild gets a fresh generation (P1-7)
+  const ensureState = (scriptId: string): ScriptWindowState => {
+    let state = states.get(scriptId);
+    if (!state) {
+      state = {
+        scriptId,
+        window: null,
+        generation: 0,
+        tracker: createCrashTracker(),
+        backoffTimer: null,
+        stopped: false,
+      };
+      states.set(scriptId, state);
+    }
+    return state;
+  };
+
+  const spawn = (state: ScriptWindowState): void => {
+    if (state.window && !state.window.isDestroyed()) return; // idempotent
+    state.stopped = false;
+    state.generation += 1; // each rebuild gets a fresh generation (P1-7)
     const win = new BrowserWindow({
       show: false,
       webPreferences: {
@@ -59,49 +86,90 @@ export function createBackgroundRuntime(options: BackgroundRuntimeOptions): Back
         partition: options.partition ?? 'persist:',
       },
     });
-    window = win;
+    state.window = win;
     const wcId = win.webContents.id;
-    options.manager.registerView(wcId, { mode: 'ppapi', generation, token: 'background', kind: 'background' });
+    options.manager.registerView(wcId, {
+      mode: 'ppapi',
+      generation: state.generation,
+      token: 'background',
+      kind: 'background',
+      backgroundScriptId: state.scriptId,
+    });
     win.webContents.on('render-process-gone', () => {
-      const record = tracker.record(BG_KEY);
+      const record = state.tracker.record(state.scriptId);
       if (record.shouldStop) {
-        stop();
-        stopped = true;
+        destroy(state);
+        state.stopped = true;
         return;
       }
-      backoffTimer = setTimeout(() => {
-        backoffTimer = null;
-        start();
+      state.backoffTimer = setTimeout(() => {
+        state.backoffTimer = null;
+        spawn(state);
       }, record.nextDelayMs);
     });
     void win.loadURL('data:text/html;charset=utf-8,');
   };
 
-  const stop = (): void => {
-    if (backoffTimer) {
-      clearTimeout(backoffTimer);
-      backoffTimer = null;
+  const destroy = (state: ScriptWindowState): void => {
+    if (state.backoffTimer) {
+      clearTimeout(state.backoffTimer);
+      state.backoffTimer = null;
     }
-    if (window && !window.isDestroyed()) {
-      const wcId = window.webContents.id;
-      options.manager.unregisterView(wcId);
-      window.destroy();
+    if (state.window && !state.window.isDestroyed()) {
+      options.manager.unregisterView(state.window.webContents.id);
+      state.window.destroy();
     }
-    window = null;
+    state.window = null;
+  };
+
+  const start = (): void => {
+    for (const script of options.listBackgroundScripts()) spawn(ensureState(script.id));
   };
 
   return {
     start,
-    stop,
-    restart: () => {
-      stop();
+    stop(): void {
+      for (const state of states.values()) destroy(state);
+    },
+    restart(): void {
+      for (const state of states.values()) {
+        state.tracker.reset(state.scriptId); // 手动重启清零崩溃计数
+        destroy(state);
+      }
       start();
     },
-    getStatus: () => ({
-      running: Boolean(window && !window.isDestroyed()),
-      crashedCount: tracker.crashedCount(BG_KEY),
-      stopped,
-    }),
-    getWcId: () => (window && !window.isDestroyed() ? window.webContents.id : null),
+    sync(): void {
+      const wanted = new Set(options.listBackgroundScripts().map((s) => s.id));
+      for (const scriptId of Array.from(states.keys())) {
+        if (!wanted.has(scriptId)) {
+          destroy(ensureState(scriptId));
+          states.delete(scriptId);
+        }
+      }
+      for (const script of options.listBackgroundScripts()) {
+        const state = ensureState(script.id);
+        if (!state.stopped) spawn(state);
+      }
+    },
+    getStatus(): BackgroundRuntimeStatus {
+      const scripts = Array.from(states.values()).map((s) => ({
+        scriptId: s.scriptId,
+        running: Boolean(s.window && !s.window.isDestroyed()),
+        crashedCount: s.tracker.crashedCount(s.scriptId),
+        stopped: s.stopped,
+      }));
+      return { scripts, stopped: scripts.some((s) => s.stopped) };
+    },
+    getWcIds(): number[] {
+      return Array.from(states.values())
+        .filter((s) => s.window && !s.window.isDestroyed())
+        .map((s) => s.window!.webContents.id);
+    },
+    getScriptIdForWc(wcId: number): string | null {
+      for (const state of states.values()) {
+        if (state.window && !state.window.isDestroyed() && state.window.webContents.id === wcId) return state.scriptId;
+      }
+      return null;
+    },
   };
 }

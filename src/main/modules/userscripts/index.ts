@@ -111,9 +111,9 @@ function reloadManagerScripts(): void {
   for (const script of scriptStore.list()) {
     webRequestObserver?.setMatch(script.id, script.metadata.match);
   }
-  // Script set changed → rebuild the background window so its get-config picks
-  // up the new list (simplified: destroy + recreate, new wc re-queries).
-  backgroundRuntime?.restart();
+  // Script set changed → sync the background window pool (create/destroy
+  // per-script windows; new wcs re-query get-config).
+  backgroundRuntime?.sync();
   broadcastUserscriptsChanged();
 }
 
@@ -181,13 +181,14 @@ export function initUserscriptManager(): UserscriptManager {
   // ensureBundledScripts: user edits/deletes respected).
   ensureBundledScripts();
   reloadManagerScripts();
-  // @background runtime: hidden window hosting background scripts.
+  // @background runtime: per-script hidden windows hosting background scripts.
   // BAO_USERSCRIPT_PRELOAD_PATH is a test-only override (smoke bundles live in
   // release/tests/, where __dirname has no webview-preload.js).
   backgroundRuntime = createBackgroundRuntime({
     preloadPath: process.env.BAO_USERSCRIPT_PRELOAD_PATH || path.join(__dirname, 'webview-preload.js'),
     manager,
     partition: 'persist:',
+    listBackgroundScripts: () => (manager?.backgroundScripts() ?? []),
   });
   backgroundRuntime.start();
   return manager;

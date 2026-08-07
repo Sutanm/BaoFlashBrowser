@@ -1,8 +1,7 @@
-// Smoke: @background 常驻后台运行时 (Task 5)
-// 后台隐藏窗口执行 @background 脚本:URL 匹配排除、命令合并+invoke、
-// 启停生效、无 @connect 的 xhr 被拒(connect-denied)。
-// 所有 preload 通道在 initUserscriptManager 之前注册(Landmine #2:
-// sendSync 无 handler 会挂住后台窗口 bootstrap)。
+// Smoke: @background per-script window pool (Task 9)
+// 每个 @background 脚本一个隐藏窗口:崩溃/启停互不影响。
+// 断言:双脚本双窗口、getScriptIdForWc 各归其位、禁用其一仅销毁自身、
+// 命令合并+invoke、无 @connect 的 xhr 被拒、无 sendSync 挂起。
 const { app, ipcMain, webContents } = require('electron');
 const http = require('http');
 const path = require('path');
@@ -19,6 +18,22 @@ function check(name, ok, detail) {
 }
 
 const BG_FIXTURE_PATH = path.join(__dirname, 'fixtures', 'background-demo.user.js');
+const DEMO2_SOURCE = `// ==UserScript==
+// @name         BaoFlash Background Demo2
+// @namespace    https://baoflash.local/background-demo2
+// @version      1.0.0
+// @description  第二个后台脚本(验证窗口隔离)
+// @background
+// @match        *://*/*
+// @grant        GM_setValue
+// @run-at       document-end
+// ==/UserScript==
+(function () {
+  'use strict';
+  GM_setValue('bg2-running', 1);
+  setInterval(function () { GM_setValue('bg2-tick', Date.now()); }, 2000);
+})();
+`;
 const NO_CONNECT_SOURCE = (port) => `// ==UserScript==
 // @name         BaoFlash Background NoConnect
 // @namespace    https://baoflash.local/background-noconnect
@@ -52,16 +67,20 @@ async function waitFor(probe, timeoutMs, intervalMs = 100) {
   return null;
 }
 
+const runtime = () => mod.getBackgroundRuntime();
+const wcCount = () => runtime().getWcIds().length;
+const otherWc = (notWcId) => runtime().getWcIds().find((id) => id !== notWcId) ?? null;
+
+let mod;
+let manager;
+let getRuffleQueries = 0;
+
 app.whenReady().then(async () => {
-  // Smoke bundles live in release/tests/: point the background window's preload
-  // at the runtime-preload bundle there (the prod path dist/webview-preload.js
-  // does not exist in release/tests).
+  // Smoke bundles live in release/tests/: point background windows' preload
+  // at the runtime-preload bundle there.
   process.env.BAO_USERSCRIPT_PRELOAD_PATH = path.join(__dirname, '..', '..', 'release', 'tests', 'userscript-runtime-preload.cjs');
 
   // ---- mock 全部 preload 通道(必须在 init 之前) ---------------------------
-  let mod;
-  let manager;
-  let getRuffleQueries = 0;
   ipcMain.on('get-ruffle-mode', (event) => {
     getRuffleQueries += 1;
     event.returnValue = { enabled: false, source: 'bundled', js: '', bundle: null };
@@ -69,9 +88,9 @@ app.whenReady().then(async () => {
   ipcMain.on('userscript:get-config', (event, payload) => {
     const active = manager;
     if (!active) { event.returnValue = { ok: false, scripts: [], values: {} }; return; }
-    const bgWcId = mod.getBackgroundRuntime()?.getWcId() ?? null;
-    if (bgWcId != null && event.sender.id === bgWcId) {
-      event.returnValue = active.snapshotBackground(bgWcId);
+    const bgScriptId = runtime()?.getScriptIdForWc(event.sender.id) ?? null;
+    if (bgScriptId != null) {
+      event.returnValue = active.snapshotBackground(event.sender.id);
     } else {
       event.returnValue = active.snapshotFor(event.sender.id, payload?.url ?? '', Boolean(payload?.isMainFrame));
     }
@@ -111,16 +130,15 @@ app.whenReady().then(async () => {
   manager = mod.getUserscriptManager();
 
   const t0 = Date.now();
-  const bgWcId = await waitFor(() => mod.getBackgroundRuntime()?.getWcId(), 10000);
-  check('background window exists', bgWcId != null, bgWcId);
-  if (!bgWcId) { console.log(`[bg-smoke] FAILURES: ${failures.join(', ')}`); app.exit(1); return; }
+  // 初始无 background 脚本 → 无窗口
+  check('no background windows at init', wcCount() === 0, wcCount());
 
-  // 1. 安装 bg fixture(install → reloadManagerScripts → bg.restart → 新 wc)
+  // 1. 安装 demo → 一个窗口
   const demo = mod.installUserscript(fs.readFileSync(BG_FIXTURE_PATH, 'utf8'));
   check('install background-demo', demo.ok === true, demo.ok ? demo.script.id : demo);
   const bgId = demo.ok ? demo.script.id : 'missing';
-  const bgWc2 = await waitFor(() => mod.getBackgroundRuntime()?.getWcId(), 10000);
-  check('background window rebuilt after install', bgWc2 != null && bgWc2 !== bgWcId, bgWc2);
+  const wcA = await waitFor(() => (wcCount() === 1 ? runtime().getWcIds()[0] : null), 10000);
+  check('one window after first install', wcA != null, wcCount());
 
   // 报告含 phase bootstrap 且 detail.scripts 含 bg 脚本(mode ppapi)
   const boot = await waitFor(() => {
@@ -131,76 +149,77 @@ app.whenReady().then(async () => {
   check('background booted quickly (no sendSync hang)', boot !== null && Date.now() - t0 < 15000, boot && Date.now() - t0);
   check('get-ruffle-mode queried by background preload', getRuffleQueries > 0, getRuffleQueries);
 
-  // 值写入生效(bg-running === 1)
-  const running = await waitFor(() => manager.getValuesFor(bgWc2, bgId)['bg-running'], 5000);
+  // 值写入生效
+  const running = await waitFor(() => manager.getValuesFor(wcA, bgId)['bg-running'], 5000);
   check('bg script runs and writes values', running === 1, running);
 
-  // 2. URL 匹配排除 + snapshotBackground 含
+  // 2. URL 匹配排除 + snapshotBackground 按窗口过滤 + wc→scriptId 映射
   manager.registerView(777, { mode: 'ppapi', generation: 1, token: 'tab' });
   const tabSnap = manager.snapshotFor(777, 'http://example.com/', true);
   check('snapshotFor excludes bg script', !tabSnap.scripts.some((s) => s.id === bgId), tabSnap.scripts.map((s) => s.id));
-  const bgSnap = manager.snapshotBackground(bgWc2);
-  check('snapshotBackground includes bg script', bgSnap.ok && bgSnap.scripts.some((s) => s.id === bgId), bgSnap.ok ? bgSnap.scripts.map((s) => s.id) : bgSnap);
+  const bgSnap = manager.snapshotBackground(wcA);
+  check('snapshotBackground includes only this window script', bgSnap.ok && bgSnap.scripts.length === 1 && bgSnap.scripts[0].id === bgId, bgSnap.scripts?.map((s) => s.id));
+  check('getScriptIdForWc maps wcA → demo', runtime().getScriptIdForWc(wcA) === bgId, runtime().getScriptIdForWc(wcA));
 
-  // 3. 命令合并(for-tab 语义:tab 命令 + 后台命令 background:true)
-  // 命令注册发生在 document-end 脚本执行时,须等待(重启后的新窗口)
+  // 3. 命令合并 + invoke
   const cmd = await waitFor(() => {
-    const found = manager.commandsFor(bgWc2).find((c) => c.title === '后台命令');
+    const found = manager.commandsFor(wcA).find((c) => c.title === '后台命令');
     return found ? { ...found, background: true } : null;
   }, 10000);
-  check('bg command listed with background:true', Boolean(cmd), manager.commandsFor(bgWc2).map((c) => ({ title: c.title, background: c.background })));
-
-  // 4. invoke → 后台回调执行(bg-ran === 1)
+  check('bg command listed with background:true', Boolean(cmd), manager.commandsFor(wcA).map((c) => ({ title: c.title, background: c.background })));
   if (cmd) {
-    const wc = webContents.fromId(bgWc2);
-    wc.send('userscript:menu-invoke', { commandId: cmd.commandId, documentId: cmd.documentId });
-    const ran = await waitFor(() => manager.getValuesFor(bgWc2, bgId)['bg-ran'], 5000);
+    webContents.fromId(wcA).send('userscript:menu-invoke', { commandId: cmd.commandId, documentId: cmd.documentId });
+    const ran = await waitFor(() => manager.getValuesFor(wcA, bgId)['bg-ran'], 5000);
     check('invoked bg command ran callback', ran === 1, ran);
   }
 
-  // 5. 定时 tick 持续产生新值(invoke 已证明新窗口脚本在运行;tick 计数器
-  // 随窗口重建重置,跨实例值可能变小——只断言"仍在更新")
-  const tick1 = await waitFor(() => manager.getValuesFor(bgWc2, bgId)['bg-tick'], 5000);
+  // 4. 定时 tick 持续产生新值
+  const tick1 = await waitFor(() => manager.getValuesFor(wcA, bgId)['bg-tick'], 5000);
   const samples = [];
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 6; i++) {
     await sleep(1000);
-    samples.push(manager.getValuesFor(bgWc2, bgId)['bg-tick']);
+    samples.push(manager.getValuesFor(wcA, bgId)['bg-tick']);
   }
   const distinct = new Set(samples.filter((v) => v !== undefined));
   check('bg interval keeps ticking', distinct.size >= 2 && samples[samples.length - 1] !== undefined, { tick1, samples: [samples[0], samples[samples.length - 1]] });
 
-  // 6. setEnabled(false)+restart → 后台停止(报告不再产生)
-  mod.setUserscriptEnabled(bgId, false);
-  const bgWc3 = await waitFor(() => {
-    const id = mod.getBackgroundRuntime()?.getWcId();
-    return id != null && id !== bgWc2 ? id : null;
-  }, 10000);
-  check('background window rebuilt after disable', bgWc3 != null, bgWc3);
-  const reportsBefore = manager.getReports().length;
-  await sleep(2500);
-  const newReports = manager.getReports().slice(reportsBefore);
-  check('disabled bg script produces no reports', newReports.filter((r) => r.phase.startsWith('script')).length === 0, newReports.map((r) => r.phase));
-  const bgSnapAfter = manager.snapshotBackground(bgWc3);
-  check('snapshotBackground empty after disable', bgSnapAfter.ok && bgSnapAfter.scripts.length === 0, bgSnapAfter.scripts?.length);
-  mod.setUserscriptEnabled(bgId, true);
+  // 5. 第二个 bg 脚本 → 两个窗口,互不干扰
+  const demo2 = mod.installUserscript(DEMO2_SOURCE);
+  check('install background-demo2', demo2.ok === true, demo2.ok ? demo2.script.id : demo2);
+  const bg2Id = demo2.ok ? demo2.script.id : 'missing';
+  const wcB = await waitFor(() => (wcCount() === 2 ? otherWc(wcA) : null), 10000);
+  check('two windows after second install', wcB != null, wcCount());
+  const mapA = runtime().getScriptIdForWc(wcA);
+  const mapB = runtime().getScriptIdForWc(wcB);
+  check('each window maps to its own script', mapA === bgId && mapB === bg2Id, { mapA, mapB });
+  const bg2Running = await waitFor(() => manager.getValuesFor(wcB, bg2Id)['bg2-running'], 5000);
+  check('second script runs in its own window', bg2Running === 1, bg2Running);
+  check('first script still running in wcA', manager.getValuesFor(wcA, bgId)['bg-running'] === 1, manager.getValuesFor(wcA, bgId)['bg-running']);
 
-  // 7. 无 @connect 的 xhr → connect-denied
+  // 6. 禁用 demo2 → 仅销毁其窗口,wcA 保留
+  mod.setUserscriptEnabled(bg2Id, false);
+  const remaining = await waitFor(() => (wcCount() === 1 ? runtime().getWcIds()[0] : null), 10000);
+  check('disabling one script destroys only its window', remaining === wcA, { remaining, wcA });
+  check('surviving window still serves demo', manager.snapshotBackground(wcA).scripts[0]?.id === bgId, manager.snapshotBackground(wcA).scripts?.map((s) => s.id));
+  mod.setUserscriptEnabled(bg2Id, true);
+  const wcB2 = await waitFor(() => (wcCount() === 2 ? otherWc(wcA) : null), 10000);
+  check('re-enabling recreates its window', wcB2 != null && runtime().getScriptIdForWc(wcB2) === bg2Id, { wcB2, map: runtime().getScriptIdForWc(wcB2) });
+
+  // 7. 无 @connect 的 xhr → connect-denied(第三窗口)
   const srv = http.createServer((req, res) => { res.writeHead(200); res.end('x'); });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
   const port = srv.address().port;
   const nc = mod.installUserscript(NO_CONNECT_SOURCE(port));
   check('install background no-connect fixture', nc.ok === true, nc.ok ? nc.script.id : nc);
   const ncId = nc.ok ? nc.script.id : 'missing';
-  const bgWc4 = await waitFor(() => {
-    const id = mod.getBackgroundRuntime()?.getWcId();
-    return id != null && id !== bgWc3 ? id : null;
-  }, 10000);
-  const conn = await waitFor(() => manager.getValuesFor(bgWc4, ncId)['bg-conn'], 10000);
+  const wcC = await waitFor(() => (wcCount() === 3 ? runtime().getWcIds().find((id) => id !== wcA && id !== wcB2) : null), 10000);
+  const conn = await waitFor(() => manager.getValuesFor(wcC, ncId)['bg-conn'], 10000);
   check('no-connect xhr rejected with connect-denied', conn === 'connect-denied', conn);
   srv.close();
 
   // 清理
   mod.uninstallUserscript(bgId);
+  mod.uninstallUserscript(bg2Id);
   mod.uninstallUserscript(ncId);
 
   console.log(`[bg-smoke] ${failures.length === 0 ? 'ALL PASS' : 'FAILURES: ' + failures.join(', ')}`);

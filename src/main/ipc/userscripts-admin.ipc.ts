@@ -146,8 +146,8 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
   // merged with @background runtime commands (marked background: true).
   createValidatedHandler('userscripts:for-tab', z.object({ tabId: z.string(), url: z.string() }), async (payload) => {
     const manager = getUserscriptManager();
-    const bgWcId = getBackgroundRuntime()?.getWcId() ?? null;
-    const bgCommands = bgWcId != null ? (manager?.commandsFor(bgWcId) ?? []) : [];
+    const bgWcIds = getBackgroundRuntime()?.getWcIds() ?? [];
+    const bgCommands = bgWcIds.flatMap((wcId) => (manager?.commandsFor(wcId) ?? []));
     return {
       scripts: manager?.matchingFor(payload.url) ?? [],
       commands: mergeSidebarCommands(tabManager.getUserscriptCommandsForTab(payload.tabId), bgCommands),
@@ -174,7 +174,7 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
 
   // @background runtime status + manual restart.
   createValidatedHandler('userscripts:background-status', z.object({}).optional(), async () =>
-    getBackgroundRuntime()?.getStatus() ?? { running: false, crashedCount: 0, stopped: false });
+    getBackgroundRuntime()?.getStatus() ?? { scripts: [], stopped: false });
   createValidatedHandler('userscripts:background-restart', z.object({}).optional(), async () => {
     getBackgroundRuntime()?.restart();
     return { ok: true };

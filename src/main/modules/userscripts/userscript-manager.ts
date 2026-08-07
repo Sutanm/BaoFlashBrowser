@@ -19,6 +19,8 @@ export interface ViewRegistration {
   generation: number;
   token: string;
   kind?: 'tab' | 'background';
+  /** Per-script background windows: snapshotBackground returns only this script. */
+  backgroundScriptId?: string;
 }
 
 export interface ManagerOptions {
@@ -221,7 +223,7 @@ export class UserscriptManager {
     return script.source;
   }
 
-  // 后台脚本专用快照（只包含 background 脚本）
+  // 后台脚本专用快照（per-script 窗口:只包含该窗口登记的 background 脚本）
   snapshotBackground(wcId: number): FrameSnapshot {
     const registration = this.views.get(wcId);
     if (!registration || registration.kind !== 'background') {
@@ -231,6 +233,7 @@ export class UserscriptManager {
     let sourceBytes = 0;
     for (const script of this.scripts.values()) {
       if (!script.metadata.background) continue;
+      if (registration.backgroundScriptId && script.id !== registration.backgroundScriptId) continue;
       const source = this.assembleScriptPayload(script);
       if (source === undefined) continue; // require 未就绪:记录 gap 并跳过
       sourceBytes += Buffer.byteLength(source, 'utf8');

@@ -96,7 +96,10 @@ export default function UserscriptsPage(): React.JSX.Element {
   const [notice, setNotice] = useState<string | null>(null);
   const [updates, setUpdates] = useState<Map<string, string> | null>(null);
   const [checking, setChecking] = useState(false);
-  const [bgStatus, setBgStatus] = useState<{ running: boolean; crashedCount: number; stopped: boolean } | null>(null);
+  const [bgStatus, setBgStatus] = useState<{
+    scripts: Array<{ scriptId: string; running: boolean; crashedCount: number; stopped: boolean }>;
+    stopped: boolean;
+  } | null>(null);
   const editorDirtyRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -116,7 +119,10 @@ export default function UserscriptsPage(): React.JSX.Element {
 
   const refreshBgStatus = useCallback(async (): Promise<void> => {
     try {
-      const result = (await window.electronAPI.userscripts.backgroundStatus()) as { running: boolean; crashedCount: number; stopped: boolean };
+      const result = (await window.electronAPI.userscripts.backgroundStatus()) as {
+        scripts: Array<{ scriptId: string; running: boolean; crashedCount: number; stopped: boolean }>;
+        stopped: boolean;
+      };
       setBgStatus(result);
     } catch { /* status is best-effort */ }
   }, []);
@@ -387,9 +393,11 @@ export default function UserscriptsPage(): React.JSX.Element {
       ) : null}
 
       {/* Background runtime stopped banner */}
-      {bgStatus && !bgStatus.running && bgStatus.stopped ? (
+      {bgStatus && bgStatus.stopped && bgStatus.scripts.filter((s) => s.stopped).length > 0 ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, padding: '8px 14px', borderRadius: 8, background: 'rgba(229,72,77,0.1)', color: '#e5484d', fontSize: 13 }}>
-          <span style={{ flex: 1, fontWeight: 600 }}>{LL.userscript.background.stopped({ count: bgStatus.crashedCount })}</span>
+          <span style={{ flex: 1, fontWeight: 600 }}>
+            {LL.userscript.background.stoppedScripts({ scripts: bgStatus.scripts.filter((s) => s.stopped).map((s) => scripts.find((sc) => sc.id === s.scriptId)?.metadata.name ?? s.scriptId).join(', ') })}
+          </span>
           <button
             type="button"
             onClick={() => void restartBackground()}

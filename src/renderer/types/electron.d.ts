@@ -215,7 +215,10 @@ declare global {
           updates: Array<{ id: string; name: string; currentVersion: string; latestVersion: string; updateUrl: string }>;
         }>;
         applyUpdate(id: string): Promise<{ ok: boolean; error?: string }>;
-        backgroundStatus(): Promise<{ running: boolean; crashedCount: number; stopped: boolean }>;
+        backgroundStatus(): Promise<{
+          scripts: Array<{ scriptId: string; running: boolean; crashedCount: number; stopped: boolean }>;
+          stopped: boolean;
+        }>;
         backgroundRestart(): Promise<{ ok: boolean }>;
         exportSource(id: string): Promise<{ ok: boolean; path?: string; error?: string }>;
         onChanged(callback: () => void): () => void;

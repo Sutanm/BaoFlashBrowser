@@ -82,6 +82,17 @@ describe('userscript manager background', () => {
     manager.spaNavigate(2, 'http://example.com/', 'pushState');
     expect(manager.getSpaNavigations().length).toBe(0);
   });
+
+  it('snapshotBackground filters by backgroundScriptId (per-script windows)', () => {
+    const manager = makeManager();
+    manager.loadScripts([makeScript('bg1', { background: true }), makeScript('bg2', { background: true })]);
+    manager.registerView(1, { mode: 'ppapi', generation: 1, token: 't', kind: 'background', backgroundScriptId: 'bg1' });
+    const snap = manager.snapshotBackground(1);
+    expect(snap.scripts.map((s) => s.id)).toEqual(['bg1']);
+    // 未指定 backgroundScriptId 的窗口(旧语义)返回全部
+    manager.registerView(2, { mode: 'ppapi', generation: 1, token: 't', kind: 'background' });
+    expect(manager.snapshotBackground(2).scripts.map((s) => s.id).sort()).toEqual(['bg1', 'bg2']);
+  });
 });
 
 describe('backoffDelayMs', () => {
