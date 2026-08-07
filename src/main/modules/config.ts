@@ -15,6 +15,7 @@ export interface Config {
   userscriptMaxConcurrentGlobal: number;
   userscriptDownloadMaxMB: number;
   userscriptDownloadConcurrent: number;
+  userscriptMaxValueKB: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -28,6 +29,7 @@ export const DEFAULT_CONFIG: Config = {
   userscriptMaxConcurrentGlobal: 16,
   userscriptDownloadMaxMB: 8,
   userscriptDownloadConcurrent: 4,
+  userscriptMaxValueKB: 16,
 };
 
 // electron-store 惰性实例化:config.ts 可能被 userscripts/index.ts 引用,
@@ -59,6 +61,7 @@ function getStore(): Store<Config> {
         userscriptMaxConcurrentGlobal: { type: 'number', minimum: 1, maximum: 64 },
         userscriptDownloadMaxMB: { type: 'number', minimum: 1, maximum: 64 },
         userscriptDownloadConcurrent: { type: 'number', minimum: 1, maximum: 16 },
+        userscriptMaxValueKB: { type: 'number', minimum: 1, maximum: 1024 },
       },
     });
   }
@@ -78,6 +81,7 @@ export function loadConfig(): Config {
     userscriptMaxConcurrentGlobal: s.get('userscriptMaxConcurrentGlobal'),
     userscriptDownloadMaxMB: s.get('userscriptDownloadMaxMB'),
     userscriptDownloadConcurrent: s.get('userscriptDownloadConcurrent'),
+    userscriptMaxValueKB: s.get('userscriptMaxValueKB'),
   };
 }
 
@@ -95,6 +99,7 @@ export function saveConfig(cfg: Partial<Config>): boolean {
     if (cfg.userscriptMaxConcurrentGlobal !== undefined) updates.userscriptMaxConcurrentGlobal = cfg.userscriptMaxConcurrentGlobal;
     if (cfg.userscriptDownloadMaxMB !== undefined) updates.userscriptDownloadMaxMB = cfg.userscriptDownloadMaxMB;
     if (cfg.userscriptDownloadConcurrent !== undefined) updates.userscriptDownloadConcurrent = cfg.userscriptDownloadConcurrent;
+    if (cfg.userscriptMaxValueKB !== undefined) updates.userscriptMaxValueKB = cfg.userscriptMaxValueKB;
     if (Object.keys(updates).length > 0) {
       getStore().set(updates);
     }

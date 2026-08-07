@@ -23,10 +23,11 @@ module.exports = {
       concurrentGlobal: pick('userscriptMaxConcurrentGlobal', 16),
       downloadMaxMB: pick('userscriptDownloadMaxMB', 8),
       downloadConcurrent: pick('userscriptDownloadConcurrent', 4),
+      maxValueKB: pick('userscriptMaxValueKB', 16),
     };
     return {
       ok: true,
-      summary: `xhr ${cfg.maxResponseMB}MB/${cfg.timeoutSeconds}s concurrency ${cfg.concurrentPerScript}x${cfg.concurrentGlobal}; download ${cfg.downloadMaxMB}MB x${cfg.downloadConcurrent}`,
+      summary: `xhr ${cfg.maxResponseMB}MB/${cfg.timeoutSeconds}s concurrency ${cfg.concurrentPerScript}x${cfg.concurrentGlobal}; download ${cfg.downloadMaxMB}MB x${cfg.downloadConcurrent}; value ${cfg.maxValueKB}KB`,
       detail: { file, config: cfg },
     };
   },

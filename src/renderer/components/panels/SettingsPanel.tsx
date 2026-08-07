@@ -23,6 +23,7 @@ interface MainConfigForm {
   userscriptMaxConcurrentGlobal: number;
   userscriptDownloadMaxMB: number;
   userscriptDownloadConcurrent: number;
+  userscriptMaxValueKB: number;
 }
 
 const DEFAULT_MAIN_CONFIG: MainConfigForm = {
@@ -35,6 +36,7 @@ const DEFAULT_MAIN_CONFIG: MainConfigForm = {
   userscriptMaxConcurrentGlobal: 16,
   userscriptDownloadMaxMB: 8,
   userscriptDownloadConcurrent: 4,
+  userscriptMaxValueKB: 16,
 };
 
 const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, onZoomOut, onZoomReset, onOpenUrl }) => {
@@ -67,6 +69,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         userscriptMaxConcurrentGlobal: cfg.userscriptMaxConcurrentGlobal,
         userscriptDownloadMaxMB: cfg.userscriptDownloadMaxMB,
         userscriptDownloadConcurrent: cfg.userscriptDownloadConcurrent,
+        userscriptMaxValueKB: cfg.userscriptMaxValueKB,
       });
     }).catch(() => {});
   }, []);
@@ -140,11 +143,13 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
       userscriptMaxConcurrentGlobal: mainForm.userscriptMaxConcurrentGlobal,
       userscriptDownloadMaxMB: mainForm.userscriptDownloadMaxMB,
       userscriptDownloadConcurrent: mainForm.userscriptDownloadConcurrent,
+      userscriptMaxValueKB: mainForm.userscriptMaxValueKB,
     });
 
     const needsRestart =
       mainForm.flashVersion !== DEFAULT_MAIN_CONFIG.flashVersion ||
-      mainForm.lowEndMode !== DEFAULT_MAIN_CONFIG.lowEndMode;
+      mainForm.lowEndMode !== DEFAULT_MAIN_CONFIG.lowEndMode ||
+      mainForm.userscriptMaxValueKB !== DEFAULT_MAIN_CONFIG.userscriptMaxValueKB;
 
     if (needsRestart) {
       setSaved('restart');
@@ -289,6 +294,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
             ['userscriptMaxConcurrentGlobal', LL.settings.userscriptCapacity.concurrentGlobal(), 1, 64],
             ['userscriptDownloadMaxMB', LL.settings.userscriptCapacity.downloadMaxMB(), 1, 64],
             ['userscriptDownloadConcurrent', LL.settings.userscriptCapacity.downloadConcurrent(), 1, 16],
+            ['userscriptMaxValueKB', LL.settings.userscriptCapacity.maxValueKB(), 1, 1024],
           ] as Array<[keyof MainConfigForm, string, number, number]>).map(([key, label, min, max]) => (
             <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12 }}>
               <span style={{ opacity: 0.7 }}>{label}</span>

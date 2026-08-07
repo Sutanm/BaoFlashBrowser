@@ -228,6 +228,7 @@ const en: Translation = {
       concurrentGlobal: 'Global concurrent requests',
       downloadMaxMB: 'Max download size (MB)',
       downloadConcurrent: 'Downloads per script',
+      maxValueKB: 'Max value size (KB, restart required)',
     },
   },
 

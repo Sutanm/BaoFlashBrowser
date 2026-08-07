@@ -246,6 +246,7 @@ const zhCN: BaseTranslation = {
       concurrentGlobal: '全局并发请求数',
       downloadMaxMB: '下载单文件上限 (MB)',
       downloadConcurrent: '下载每脚本并发数',
+      maxValueKB: '单值大小上限 (KB,重启生效)',
     },
   },
 

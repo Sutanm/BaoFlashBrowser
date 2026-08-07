@@ -145,6 +145,8 @@ export function initUserscriptManager(): UserscriptManager {
   });
   scriptStore = new ScriptStore();
   cookies = new GmCookieService();
+  // GM 值上限可配置(设置页,重启生效);maxValueBytes 在构造时固定
+  const valueStore = new ValueStore({ maxValueBytes: cfg.userscriptMaxValueKB * 1024 });
   // GM_webRequest observer: events are filtered by each script's @match rules
   // and sent to the registering view. setSend is wired to the same webContents
   // scan as the manager's value broadcasts.
@@ -156,7 +158,7 @@ export function initUserscriptManager(): UserscriptManager {
       }
     } catch { /* view gone */ }
   });
-  manager = new UserscriptManager(new ValueStore(), {
+  manager = new UserscriptManager(valueStore, {
     requireCache,
     onViewRemoved: (wcId) => webRequestObserver?.unregisterForWc(wcId),
     sendToWc: (wcId, channel, payload) => {

@@ -19,6 +19,7 @@ interface MainConfig {
   userscriptMaxConcurrentGlobal: number;
   userscriptDownloadMaxMB: number;
   userscriptDownloadConcurrent: number;
+  userscriptMaxValueKB: number;
 }
 
 interface PasswordEntryMeta {

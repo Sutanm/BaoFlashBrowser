@@ -823,6 +823,10 @@ type RootTranslation = {
 			 * 下​载​每​脚​本​并​发​数
 			 */
 			downloadConcurrent: string
+			/**
+			 * 单​值​大​小​上​限​ ​(​K​B​,​重​启​生​效​)
+			 */
+			maxValueKB: string
 		}
 	}
 	find: {
@@ -2063,6 +2067,10 @@ export type TranslationFunctions = {
 			 * 下载每脚本并发数
 			 */
 			downloadConcurrent: () => LocalizedString
+			/**
+			 * 单值大小上限 (KB,重启生效)
+			 */
+			maxValueKB: () => LocalizedString
 		}
 	}
 	find: {
