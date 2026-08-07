@@ -31,6 +31,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'userscripts:install-source', 'userscripts:install-file', 'userscripts:install-url',
   'userscripts:uninstall', 'userscripts:set-enabled', 'userscripts:update-source',
   'userscripts:for-tab', 'userscripts:invoke-command',
+  'userscripts:check-updates', 'userscripts:apply-update',
 ]);
 
 const ALLOWED_SEND_CHANNELS = new Set([
@@ -166,6 +167,8 @@ const electronAPI = {
     updateSource: (id: string, source: string) => safeInvoke('userscripts:update-source', { id, source }),
     forTab: (tabId: string, url: string) => safeInvoke('userscripts:for-tab', { tabId, url }),
     invokeCommand: (tabId: string, commandId: string) => safeInvoke('userscripts:invoke-command', { tabId, commandId }),
+    checkUpdates: () => safeInvoke('userscripts:check-updates', {}),
+    applyUpdate: (id: string) => safeInvoke('userscripts:apply-update', { id }),
     onChanged: (callback: () => void) => {
       const listener = () => callback();
       ipcRenderer.on('userscripts:changed', listener);

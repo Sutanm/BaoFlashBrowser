@@ -4,8 +4,9 @@
 // two-phase install flow with preview confirmation.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Pencil, Upload, Link as LinkIcon, ClipboardPaste } from 'lucide-react';
+import { Plus, Trash2, Pencil, Upload, Link as LinkIcon, ClipboardPaste, RefreshCw } from 'lucide-react';
 import type { InstalledUserscript, ParsedUserscriptMetadata } from '@shared/userscript-types';
+import { useI18nContext } from '@renderer/i18n/i18n-react';
 import UserscriptEditor from './UserscriptEditor';
 
 type Section = 'installed' | 'editor' | 'install';
@@ -25,13 +26,17 @@ interface InstallPreview {
   metadata: ParsedUserscriptMetadata | null;
 }
 
-const FILTERS: Array<{ id: Filter; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'enabled', label: '已启用' },
-  { id: 'disabled', label: '已禁用' },
-];
+function useFilters(): Array<{ id: Filter; label: string }> {
+  const { LL } = useI18nContext();
+  return [
+    { id: 'all', label: LL.userscript.filterAll() },
+    { id: 'enabled', label: LL.userscript.filterEnabled() },
+    { id: 'disabled', label: LL.userscript.filterDisabled() },
+  ];
+}
 
 function StatusBadge({ enabled }: { enabled: boolean }): React.JSX.Element {
+  const { LL } = useI18nContext();
   return (
     <span
       style={{
@@ -43,24 +48,26 @@ function StatusBadge({ enabled }: { enabled: boolean }): React.JSX.Element {
         background: enabled ? 'rgba(14,131,69,0.12)' : 'var(--bg-tertiary)',
       }}
     >
-      {enabled ? '运行中' : '已禁用'}
+      {enabled ? LL.userscript.statusRunning() : LL.userscript.statusDisabled()}
     </span>
   );
 }
 
 function MatchSummary({ metadata }: { metadata: ParsedUserscriptMetadata }): React.JSX.Element {
+  const { LL } = useI18nContext();
   const matches = metadata.match.length > 0 ? metadata.match : metadata.include;
-  const text = matches.length > 0 ? matches.join('  ') : (metadata.noframes ? '全部页面' : '无匹配');
+  const text = matches.length > 0 ? matches.join('  ') : (metadata.noframes ? LL.userscript.matchAllPages() : LL.userscript.matchNone());
   return <span style={{ fontSize: 12, opacity: 0.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{text}</span>;
 }
 
 function PermissionRows({ metadata }: { metadata: ParsedUserscriptMetadata }): React.JSX.Element {
+  const { LL } = useI18nContext();
   const rows: Array<[string, string]> = [];
-  if (metadata.grant.length > 0) rows.push(['授权', metadata.grant.join(', ')]);
-  if (metadata.connect.length > 0) rows.push(['跨域', metadata.connect.join(', ')]);
-  if (metadata.require.length > 0) rows.push(['外部脚本', metadata.require.join(' ')]);
-  if (metadata.resource.length > 0) rows.push(['资源', metadata.resource.map((r) => r.name ?? r.url).join(', ')]);
-  if (rows.length === 0) return <div style={{ opacity: 0.5, fontSize: 12 }}>无额外授权</div>;
+  if (metadata.grant.length > 0) rows.push([LL.userscript.permission(), metadata.grant.join(', ')]);
+  if (metadata.connect.length > 0) rows.push([LL.userscript.permissionCrossOrigin(), metadata.connect.join(', ')]);
+  if (metadata.require.length > 0) rows.push([LL.userscript.permissionExternalScript(), metadata.require.join(' ')]);
+  if (metadata.resource.length > 0) rows.push([LL.userscript.permissionResources(), metadata.resource.map((r) => r.name ?? r.url).join(', ')]);
+  if (rows.length === 0) return <div style={{ opacity: 0.5, fontSize: 12 }}>{LL.userscript.permissionNone()}</div>;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12, opacity: 0.75 }}>
       {rows.map(([key, value]) => (
@@ -74,6 +81,8 @@ function PermissionRows({ metadata }: { metadata: ParsedUserscriptMetadata }): R
 }
 
 export default function UserscriptsPage(): React.JSX.Element {
+  const { LL } = useI18nContext();
+  const filters = useFilters();
   const [section, setSection] = useState<Section>('installed');
   const [scripts, setScripts] = useState<InstalledUserscript[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -85,6 +94,8 @@ export default function UserscriptsPage(): React.JSX.Element {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [install, setInstall] = useState<InstallPreview | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [updates, setUpdates] = useState<Map<string, string> | null>(null);
+  const [checking, setChecking] = useState(false);
   const editorDirtyRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -116,7 +127,7 @@ export default function UserscriptsPage(): React.JSX.Element {
 
   const requestSection = useCallback((next: Section, scriptId: string | null): void => {
     if (section === 'editor' && editorDirtyRef.current && next !== 'editor') {
-      const proceed = window.confirm('脚本有未保存的修改，确定离开吗？');
+      const proceed = window.confirm(LL.userscript.dirtyConfirm());
       if (!proceed) return;
     }
     editorDirtyRef.current = false;
@@ -129,11 +140,11 @@ export default function UserscriptsPage(): React.JSX.Element {
         setEditor({ scriptId, source, initialSource: source, error: null });
       });
     }
-  }, [section]);
+  }, [section, LL]);
 
   const showInstallPreview = useCallback(async (source: string, from: string): Promise<void> => {
     if (section === 'editor' && editorDirtyRef.current) {
-      const proceed = window.confirm('脚本有未保存的修改，确定离开吗？');
+      const proceed = window.confirm(LL.userscript.dirtyConfirm());
       if (!proceed) return;
     }
     editorDirtyRef.current = false;
@@ -147,7 +158,7 @@ export default function UserscriptsPage(): React.JSX.Element {
     } else {
       setInstall({ source, from, error: result.error, metadata: null });
     }
-  }, [section]);
+  }, [section, LL]);
 
   const confirmInstall = useCallback(async (): Promise<void> => {
     if (!install) return;
@@ -161,22 +172,22 @@ export default function UserscriptsPage(): React.JSX.Element {
     setInstall(null);
     await refresh();
     requestSection('installed', null);
-    showNotice(`已安装「${result.script.metadata.name}」`);
-  }, [install, refresh, requestSection, showNotice]);
+    showNotice(LL.userscript.installSuccess({ name: result.script.metadata.name }));
+  }, [install, refresh, requestSection, showNotice, LL]);
 
   const pickFile = useCallback(async (): Promise<void> => {
     try {
       const result = (await window.electronAPI.userscripts.installFile()) as { ok: false; error: string } | { source: string };
       if (!('source' in result)) {
-        if (result.error !== 'cancelled') showNotice(`读取文件失败：${result.error}`);
+        if (result.error !== 'cancelled') showNotice(LL.userscript.fileReadFailed({ error: result.error }));
         return;
       }
       setAddOpen(false);
-      await showInstallPreview(result.source, '本地文件');
+      await showInstallPreview(result.source, LL.userscript.installLocalFile());
     } catch (error) {
-      showNotice(`读取文件失败：${error instanceof Error ? error.message : String(error)}`);
+      showNotice(LL.userscript.fileReadFailed({ error: error instanceof Error ? error.message : String(error) }));
     }
-  }, [showInstallPreview, showNotice]);
+  }, [showInstallPreview, showNotice, LL]);
 
   const installFromUrl = useCallback(async (): Promise<void> => {
     const url = installUrlInput.trim();
@@ -184,20 +195,20 @@ export default function UserscriptsPage(): React.JSX.Element {
     try {
       const result = (await window.electronAPI.userscripts.installUrl(url)) as { ok: false; error: string } | { source: string };
       if (!('source' in result)) {
-        showNotice(`下载失败：${result.error}`);
+        showNotice(LL.userscript.downloadFailed({ error: result.error }));
         return;
       }
       setAddOpen(false);
       await showInstallPreview(result.source, `URL: ${url}`);
     } catch (error) {
-      showNotice(`下载失败：${error instanceof Error ? error.message : String(error)}`);
+      showNotice(LL.userscript.downloadFailed({ error: error instanceof Error ? error.message : String(error) }));
     }
-  }, [installUrlInput, showInstallPreview, showNotice]);
+  }, [installUrlInput, showInstallPreview, showNotice, LL]);
 
   const confirmPaste = useCallback(async (): Promise<void> => {
     if (!pasteSource.trim()) return;
-    await showInstallPreview(pasteSource, '粘贴源码');
-  }, [pasteSource, showInstallPreview]);
+    await showInstallPreview(pasteSource, LL.userscript.pasteSource());
+  }, [pasteSource, showInstallPreview, LL]);
 
   const saveEditor = useCallback(async (): Promise<void> => {
     if (!editor) return;
@@ -211,8 +222,8 @@ export default function UserscriptsPage(): React.JSX.Element {
     editorDirtyRef.current = false;
     await refresh();
     requestSection('installed', null);
-    showNotice('已保存');
-  }, [editor, refresh, requestSection, showNotice]);
+    showNotice(LL.userscript.saveSuccess());
+  }, [editor, refresh, requestSection, showNotice, LL]);
 
   const toggleEnabled = useCallback(async (script: InstalledUserscript): Promise<void> => {
     await window.electronAPI.userscripts.setEnabled(script.id, !script.enabled);
@@ -220,11 +231,53 @@ export default function UserscriptsPage(): React.JSX.Element {
   }, [refresh]);
 
   const removeScript = useCallback(async (script: InstalledUserscript): Promise<void> => {
-    if (!window.confirm(`删除脚本「${script.metadata.name}」？`)) return;
+    if (!window.confirm(LL.userscript.deleteConfirm({ name: script.metadata.name }))) return;
     await window.electronAPI.userscripts.uninstall(script.id);
     await refresh();
-    showNotice(`已删除「${script.metadata.name}」`);
-  }, [refresh, showNotice]);
+    showNotice(LL.userscript.deleteSuccess({ name: script.metadata.name }));
+  }, [refresh, showNotice, LL]);
+
+  // ---- Manual update check (@updateURL) --------------------------------------
+  const checkForUpdates = useCallback(async (): Promise<void> => {
+    setChecking(true);
+    try {
+      const result = (await window.electronAPI.userscripts.checkUpdates()) as {
+        updates: Array<{ id: string; name: string; currentVersion: string; latestVersion: string; updateUrl: string }>;
+      };
+      const map = new Map(result.updates.map((u) => [u.id, u.latestVersion]));
+      setUpdates(map);
+      showNotice(map.size === 0 ? LL.userscript.update.none() : LL.userscript.update.found({ count: map.size }));
+    } catch {
+      setUpdates(new Map());
+      showNotice(LL.userscript.update.failed({ error: 'ipc' }));
+    } finally {
+      setChecking(false);
+    }
+  }, [showNotice, LL]);
+
+  const applyScriptUpdate = useCallback(async (script: InstalledUserscript): Promise<void> => {
+    const latest = updates?.get(script.id);
+    if (!latest) return;
+    // No @connect → the update source is only validated by @match (weak path).
+    if (script.metadata.connect.length === 0) {
+      if (!window.confirm(LL.userscript.update.weakConfirm())) return;
+    }
+    const result = (await window.electronAPI.userscripts.applyUpdate(script.id)) as { ok: boolean; error?: string };
+    if (result.ok) {
+      showNotice(LL.userscript.update.success({ name: script.metadata.name, version: latest }));
+      setUpdates((previous) => {
+        const next = new Map(previous ?? []);
+        next.delete(script.id);
+        return next;
+      });
+      await refresh();
+    } else {
+      const message = result.error === 'concurrency-limit' || result.error === 'not-ready'
+        ? LL.userscript.update.rateLimit()
+        : LL.userscript.update.failed({ error: result.error ?? 'unknown' });
+      showNotice(message);
+    }
+  }, [updates, showNotice, LL, refresh]);
 
   const filtered = scripts.filter((script) => {
     if (filter === 'enabled' && !script.enabled) return false;
@@ -243,14 +296,14 @@ export default function UserscriptsPage(): React.JSX.Element {
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 20, background: 'var(--bg-primary)', color: 'var(--text-primary)', minHeight: 0, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, flexShrink: 0 }}>
           <button type="button" style={{ padding: '4px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }} onClick={() => requestSection('installed', null)}>
-            ← 返回列表
+            {LL.userscript.backToList()}
           </button>
-          <h1 style={{ fontSize: 18, fontWeight: 700, flex: 1 }}>编辑：{editor.scriptId}</h1>
+          <h1 style={{ fontSize: 18, fontWeight: 700, flex: 1 }}>{LL.userscript.editorTitle({ scriptId: editor.scriptId })}</h1>
           <button type="button" style={{ padding: '6px 16px', borderRadius: 6, background: 'var(--accent)', color: '#fff', cursor: 'pointer' }} onClick={() => void saveEditor()}>
-            保存
+            {LL.userscript.save()}
           </button>
         </div>
-        {editor.error ? <p style={{ color: '#e5484d', marginBottom: 8 }}>保存失败：{editor.error}</p> : null}
+        {editor.error ? <p style={{ color: '#e5484d', marginBottom: 8 }}>{LL.userscript.saveFailed({ error: editor.error })}</p> : null}
         <UserscriptEditor
           value={editor.source}
           onChange={(value) => {
@@ -268,16 +321,16 @@ export default function UserscriptsPage(): React.JSX.Element {
       <div style={{ flex: 1, overflow: 'auto', padding: 20, background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
           <button type="button" style={{ padding: '4px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }} onClick={() => requestSection('installed', null)}>
-            ← 返回列表
+            {LL.userscript.backToList()}
           </button>
-          <h1 style={{ fontSize: 18, fontWeight: 700, flex: 1 }}>安装确认</h1>
+          <h1 style={{ fontSize: 18, fontWeight: 700, flex: 1 }}>{LL.userscript.installConfirm()}</h1>
           {install.metadata ? (
             <button type="button" style={{ padding: '6px 16px', borderRadius: 6, background: 'var(--accent)', color: '#fff', cursor: 'pointer' }} onClick={() => void confirmInstall()}>
-              安装
+              {LL.userscript.install()}
             </button>
           ) : null}
         </div>
-        <p style={{ opacity: 0.6, fontSize: 13, marginBottom: 12 }}>来源：{install.from}</p>
+        <p style={{ opacity: 0.6, fontSize: 13, marginBottom: 12 }}>{LL.userscript.installSource({ from: install.from })}</p>
         {install.error ? (
           <p style={{ color: '#e5484d' }}>{install.error}</p>
         ) : install.metadata ? (
@@ -285,15 +338,15 @@ export default function UserscriptsPage(): React.JSX.Element {
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 18, fontWeight: 700 }}>{install.metadata.name}</span>
               {install.metadata.version ? <span style={{ opacity: 0.6, fontSize: 12 }}>v{install.metadata.version}</span> : null}
-              <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, fontWeight: 600, color: 'var(--text-secondary)', background: 'var(--bg-tertiary)' }}>待安装</span>
+              <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, fontWeight: 600, color: 'var(--text-secondary)', background: 'var(--bg-tertiary)' }}>{LL.userscript.installBadge()}</span>
             </div>
             {install.metadata.namespace ? <div style={{ opacity: 0.6, fontSize: 12 }}>{install.metadata.namespace}</div> : null}
             {install.metadata.description ? <div style={{ fontSize: 13 }}>{install.metadata.description}</div> : null}
             <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div><span style={{ fontWeight: 600, marginRight: 8 }}>匹配范围</span><MatchSummary metadata={install.metadata} /></div>
+              <div><span style={{ fontWeight: 600, marginRight: 8 }}>{LL.userscript.installMatchScope()}</span><MatchSummary metadata={install.metadata} /></div>
               <PermissionRows metadata={install.metadata} />
             </div>
-            <p style={{ opacity: 0.5, fontSize: 12, marginTop: 8 }}>安装后脚本将按上述匹配范围在所有标签页执行。请确认来源可信。</p>
+            <p style={{ opacity: 0.5, fontSize: 12, marginTop: 8 }}>{LL.userscript.installWarning()}</p>
           </div>
         ) : null}
       </div>
@@ -311,20 +364,29 @@ export default function UserscriptsPage(): React.JSX.Element {
 
       {/* Toolbar */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
-        <h1 style={{ fontSize: 20, fontWeight: 700, flexShrink: 0 }}>用户脚本</h1>
+        <h1 style={{ fontSize: 20, fontWeight: 700, flexShrink: 0 }}>{LL.userscript.title()}</h1>
         <input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="搜索名称 / 匹配 / 命名空间"
+          placeholder={LL.userscript.searchPlaceholder()}
           style={{ flex: 1, maxWidth: 340, padding: '6px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
         />
+        <button
+          type="button"
+          style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 14px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer', color: 'var(--text-primary)', fontWeight: 600 }}
+          onClick={() => void checkForUpdates()}
+          disabled={checking}
+        >
+          <RefreshCw className={`w-4 h-4 ${checking ? '' : ''}`} style={checking ? { animation: 'spin 1s linear infinite' } : undefined} />
+          {checking ? LL.userscript.update.checking() : LL.userscript.update.checkButton()}
+        </button>
         <button
           type="button"
           style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 14px', borderRadius: 6, background: 'var(--accent)', color: '#fff', cursor: 'pointer', fontWeight: 600 }}
           onClick={() => setAddOpen((v) => !v)}
         >
           <Plus className="w-4 h-4" />
-          添加新脚本
+          {LL.userscript.addNew()}
         </button>
       </div>
 
@@ -334,31 +396,31 @@ export default function UserscriptsPage(): React.JSX.Element {
           <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
             <button type="button" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 14px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }} onClick={() => void pickFile()}>
               <Upload className="w-4 h-4" />
-              从文件安装
+              {LL.userscript.installFromFile()}
             </button>
             <input
               value={installUrlInput}
               onChange={(event) => setInstallUrlInput(event.target.value)}
-              placeholder="输入 .user.js 的 URL 后回车"
+              placeholder={LL.userscript.urlPlaceholder()}
               onKeyDown={(event) => { if (event.key === 'Enter') void installFromUrl(); }}
               style={{ flex: 1, minWidth: 240, padding: '6px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--bg-primary)', color: 'var(--text-primary)' }}
             />
             <button type="button" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 14px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }} onClick={() => void installFromUrl()}>
               <LinkIcon className="w-4 h-4" />
-              从 URL 安装
+              {LL.userscript.installFromUrl()}
             </button>
           </div>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
             <textarea
               value={pasteSource}
               onChange={(event) => setPasteSource(event.target.value)}
-              placeholder="或在此粘贴脚本源码…"
+              placeholder={LL.userscript.pastePlaceholder()}
               spellCheck={false}
               style={{ flex: 1, height: 120, padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-primary)', color: 'var(--text-primary)', fontFamily: 'Consolas, monospace', fontSize: 12, resize: 'vertical' }}
             />
             <button type="button" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 14px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer', flexShrink: 0 }} onClick={() => void confirmPaste()}>
               <ClipboardPaste className="w-4 h-4" />
-              解析预览
+              {LL.userscript.parsePreview()}
             </button>
           </div>
         </div>
@@ -366,7 +428,7 @@ export default function UserscriptsPage(): React.JSX.Element {
 
       {/* Filter tabs */}
       <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
-        {FILTERS.map((item) => (
+        {filters.map((item) => (
           <button
             key={item.id}
             type="button"
@@ -381,25 +443,25 @@ export default function UserscriptsPage(): React.JSX.Element {
             {item.label}
           </button>
         ))}
-        <span style={{ marginLeft: 'auto', fontSize: 12, opacity: 0.5, alignSelf: 'center' }}>{filtered.length} 个脚本</span>
+        <span style={{ marginLeft: 'auto', fontSize: 12, opacity: 0.5, alignSelf: 'center' }}>{LL.userscript.scriptCount({ count: filtered.length })}</span>
       </div>
 
       {/* Script table */}
       {!loaded ? (
-        <p>加载中…</p>
+        <p>{LL.userscript.loading()}</p>
       ) : filtered.length === 0 ? (
         <div style={{ textAlign: 'center', padding: '60px 0', opacity: 0.5 }}>
-          {search || filter !== 'all' ? '没有匹配的脚本。' : '尚未安装任何脚本。点击右上角"添加新脚本"开始。'}
+          {search || filter !== 'all' ? LL.userscript.noMatch() : LL.userscript.empty()}
         </div>
       ) : (
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
             <tr style={{ textAlign: 'left', opacity: 0.5, fontSize: 12 }}>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>启用</th>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>脚本</th>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>状态</th>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>匹配</th>
-              <th style={{ padding: '6px 10px', fontWeight: 600, textAlign: 'right' }}>操作</th>
+              <th style={{ padding: '6px 10px', fontWeight: 600 }}>{LL.userscript.colEnable()}</th>
+              <th style={{ padding: '6px 10px', fontWeight: 600 }}>{LL.userscript.colScript()}</th>
+              <th style={{ padding: '6px 10px', fontWeight: 600 }}>{LL.userscript.colStatus()}</th>
+              <th style={{ padding: '6px 10px', fontWeight: 600 }}>{LL.userscript.colMatch()}</th>
+              <th style={{ padding: '6px 10px', fontWeight: 600, textAlign: 'right' }}>{LL.userscript.colActions()}</th>
             </tr>
           </thead>
           <tbody>
@@ -410,7 +472,7 @@ export default function UserscriptsPage(): React.JSX.Element {
                     type="checkbox"
                     checked={script.enabled}
                     onChange={() => void toggleEnabled(script)}
-                    title={script.enabled ? '禁用' : '启用'}
+                    title={script.enabled ? LL.userscript.disable() : LL.userscript.enable()}
                     style={{ cursor: 'pointer', width: 15, height: 15 }}
                   />
                 </td>
@@ -420,16 +482,36 @@ export default function UserscriptsPage(): React.JSX.Element {
                     onClick={() => requestSection('editor', script.id)}
                     style={{ background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', padding: 0, color: 'var(--text-primary)' }}
                   >
-                    <span style={{ fontWeight: 600, display: 'block' }}>{script.metadata.name}</span>
+                    <span style={{ fontWeight: 600, display: 'block' }}>
+                      {script.metadata.name}
+                      {script.edited ? (
+                        <span style={{ marginLeft: 6, fontSize: 10, padding: '1px 6px', borderRadius: 999, color: '#c77d2f', background: 'rgba(199,125,47,0.14)', fontWeight: 600 }}>
+                          {LL.userscript.update.edited()}
+                        </span>
+                      ) : null}
+                    </span>
                     {script.metadata.namespace ? <span style={{ fontSize: 11, opacity: 0.5 }}>{script.metadata.namespace}</span> : null}
+                    {script.metadata.updateUrl && script.metadata.connect.length === 0 ? (
+                      <span style={{ display: 'block', fontSize: 10, opacity: 0.55, color: '#c77d2f' }}>{LL.userscript.update.weakSource()}</span>
+                    ) : null}
                   </button>
                 </td>
                 <td style={{ padding: '8px 10px' }}><StatusBadge enabled={script.enabled} /></td>
                 <td style={{ padding: '8px 10px', maxWidth: 280 }}><MatchSummary metadata={script.metadata} /></td>
                 <td style={{ padding: '8px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                  {updates?.get(script.id) ? (
+                    <button
+                      type="button"
+                      title={LL.userscript.update.latest({ version: updates.get(script.id) ?? '' })}
+                      onClick={() => void applyScriptUpdate(script)}
+                      style={{ background: 'transparent', border: '1px solid var(--accent)', color: 'var(--accent)', borderRadius: 6, padding: '2px 8px', cursor: 'pointer', marginRight: 4, fontSize: 12 }}
+                    >
+                      {LL.userscript.update.latest({ version: updates.get(script.id) ?? '' })}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
-                    title="编辑"
+                    title={LL.userscript.edit()}
                     onClick={() => requestSection('editor', script.id)}
                     style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 6px', color: 'var(--text-secondary)' }}
                   >
@@ -437,7 +519,7 @@ export default function UserscriptsPage(): React.JSX.Element {
                   </button>
                   <button
                     type="button"
-                    title="删除"
+                    title={LL.userscript.delete()}
                     onClick={() => void removeScript(script)}
                     style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 6px', color: 'var(--text-secondary)' }}
                   >

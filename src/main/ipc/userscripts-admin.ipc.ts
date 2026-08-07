@@ -16,6 +16,8 @@ import {
   updateUserscriptSource,
   getUserscriptSource,
   getUserscriptManager,
+  checkUpdates,
+  applyUpdate,
 } from '../modules/userscripts';
 import { parseUserscriptMetadata } from '../modules/userscripts/userscript-parser';
 
@@ -146,4 +148,8 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
   createValidatedHandler('userscripts:invoke-command', z.object({ tabId: z.string(), commandId: z.string() }), async (payload) => ({
     ok: tabManager.invokeUserscriptCommand(payload.tabId, payload.commandId),
   }));
+
+  // Manual update check / apply (@updateURL). Serialized in the service.
+  createValidatedHandler('userscripts:check-updates', z.object({}).optional(), async () => checkUpdates());
+  createValidatedHandler('userscripts:apply-update', z.object({ id: z.string() }), async (payload) => applyUpdate(payload.id));
 }

@@ -205,6 +205,10 @@ declare global {
           commands: Array<{ commandId: string; title: string; scriptId: string }>;
         }>;
         invokeCommand(tabId: string, commandId: string): Promise<{ ok: boolean }>;
+        checkUpdates(): Promise<{
+          updates: Array<{ id: string; name: string; currentVersion: string; latestVersion: string; updateUrl: string }>;
+        }>;
+        applyUpdate(id: string): Promise<{ ok: boolean; error?: string }>;
         onChanged(callback: () => void): () => void;
       };
     };

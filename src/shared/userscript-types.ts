@@ -30,6 +30,10 @@ export interface ParsedUserscriptMetadata {
    *  ensureBundledScripts to detect built-in updates without a manual
    *  @version bump. Empty when the source has no @updateHash field. */
   updateHash?: string;
+  /** @updateURL: manual update check source (JSON manifest or script body). */
+  updateUrl?: string;
+  /** @downloadURL: direct install source (advertised only, not fetched). */
+  downloadUrl?: string;
   rawHeader: string;
 }
 

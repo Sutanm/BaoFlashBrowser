@@ -13,6 +13,7 @@ import { GmRequestService } from './userscript-request-service';
 import { GmDownloadService } from './userscript-download-service';
 import { ScriptStore, scriptIdFor } from './script-store';
 import { parseUserscriptMetadata } from './userscript-parser';
+import { compareVersions } from './userscript-versions';
 import type { InstalledUserscript } from '../../../shared/userscript-types';
 // Bundled built-in userscripts are embedded as text at build time (see
 // esbuild.main.config.mjs loader). css-fixer.user.js is generated from
@@ -32,16 +33,6 @@ const BUNDLED_SCRIPTS: Array<{ id: string; source: string }> = [
     source: cssFixerSource,
   },
 ];
-
-function compareVersions(a: string, b: string): number {
-  const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
 
 function ensureBundledScripts(): void {
   if (!scriptStore) return;
@@ -245,6 +236,17 @@ export function updateUserscriptSource(id: string, source: string): UserscriptIn
   return result;
 }
 
+// Toggle the user-edited flag (applyUpdate clears it after installing a new
+// version, which replaces the user's edits).
+export function setUserscriptEdited(id: string, edited: boolean): boolean {
+  if (!scriptStore) return false;
+  const script = scriptStore.get(id);
+  if (!script) return false;
+  scriptStore.save({ ...script, edited, updatedAt: Date.now() });
+  reloadManagerScripts();
+  return true;
+}
+
 export function listUserscripts(): InstalledUserscript[] {
   return scriptStore?.list() ?? [];
 }
@@ -252,3 +254,7 @@ export function listUserscripts(): InstalledUserscript[] {
 export function getUserscriptSource(id: string): string | undefined {
   return scriptStore?.get(id)?.source;
 }
+
+// Manual update service (checkUpdates/applyUpdate) — re-exported here so the
+// admin-module smoke bundle can exercise it directly.
+export { checkUpdates, applyUpdate } from './userscripts-update';
