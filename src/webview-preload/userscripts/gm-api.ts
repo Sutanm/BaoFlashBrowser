@@ -18,6 +18,8 @@ export interface GmApiContext {
   values: Record<string, GMSerializable>;
   resources?: Record<string, { text: string; url: string }>;
   bridge: GmApiBridge;
+  /** Flash runtime the tab is running: 'ppapi' (native Flash) or 'ruffle'. */
+  mode: 'ppapi' | 'ruffle';
 }
 
 export interface GmApi {
@@ -57,7 +59,7 @@ function applyAttributes(element: HTMLElement, attributes: Record<string, unknow
 }
 
 export function createGmApi(context: GmApiContext): GmApi {
-  const { script, documentId, isMainFrame, values, resources, bridge } = context;
+  const { script, documentId, isMainFrame, values, resources, bridge, mode } = context;
   let nextCommandId = 1;
   const menuCallbacks = new Map<number, () => void>();
   let openInTabCalled = false;
@@ -388,6 +390,10 @@ export function createGmApi(context: GmApiContext): GmApi {
     setClipboard,
     notification: notify,
     info: {
+      // Which Flash engine this tab runs: 'ppapi' (native Flash) or 'ruffle'.
+      // Scripts can branch behavior (e.g. skip/adapt DOM patches that only make
+      // sense under one runtime).
+      mode,
       script: {
         name: script.info?.name ?? script.id,
         namespace: script.info?.namespace ?? '',

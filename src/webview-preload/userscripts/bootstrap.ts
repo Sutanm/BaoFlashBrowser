@@ -91,6 +91,7 @@ export function initUserscriptRuntime(): void {
       isMainFrame,
       values: (values && values[script.id]) || {},
       resources: (snapshot.resources && snapshot.resources[script.id]) || {},
+      mode: mode as 'ppapi' | 'ruffle',
       bridge: {
         send: (channel, payload) => ipcRenderer.send(channel, payload),
         invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),

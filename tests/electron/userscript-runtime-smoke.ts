@@ -267,7 +267,8 @@ const fixtureScripts: Array<{ id: string; enabled: boolean; source: (origins: { 
     GM_info.script.name,
     GM_info.script.version,
     GM_info.script.runAt,
-    GM_info.scriptHandler
+    GM_info.scriptHandler,
+    GM_info.mode
   ].join('|'));
 })();
 `,
@@ -1104,7 +1105,7 @@ async function runMode(
 
     addCheck(mode, 'GM_addStyle injects stylesheet', true, snap.attrs.styleTarget === '1', snap.attrs.styleTarget);
     addCheck(mode, 'GM_info carries metadata', true,
-      snap.attrs.info === 'Demo Info|3.2.1|document-end|BaoFlashBrowser Userscript Demo Runtime', snap.attrs.info);
+      snap.attrs.info === 'Demo Info|3.2.1|document-end|BaoFlashBrowser Userscript Demo Runtime|' + mode, snap.attrs.info);
 
     addCheck(mode, 'GM_getValue/GM_setValue/GM_listValues round trip', true,
       snap.attrs.values === '0:1'
