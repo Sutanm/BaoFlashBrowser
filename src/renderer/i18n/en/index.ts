@@ -312,6 +312,11 @@ const en: Translation = {
       failed: 'Update failed: {error}',
       rateLimit: 'Update service is busy, try again later',
     },
+    background: {
+      badge: 'BG',
+      stopped: 'Background runtime stopped ({count} consecutive crashes)',
+      restart: 'Restart Background Runtime',
+    },
   },
 
   error: {

@@ -3,7 +3,7 @@
 // process side (URL fetches are capped so a remote source cannot exhaust
 // memory).
 
-import { BrowserWindow, dialog, net } from 'electron';
+import { BrowserWindow, dialog, net, webContents } from 'electron';
 import { z } from 'zod';
 import { createValidatedHandler } from '../utils/ipc-wrapper';
 import log from 'electron-log';
@@ -16,6 +16,7 @@ import {
   updateUserscriptSource,
   getUserscriptSource,
   getUserscriptManager,
+  getBackgroundRuntime,
   checkUpdates,
   applyUpdate,
 } from '../modules/userscripts';
@@ -139,15 +140,44 @@ export function registerUserscriptsAdminIPC(getWindow: () => BrowserWindow | nul
     },
   );
 
-  // Stage 2 sidebar: scripts matching the active tab URL + its menu commands.
-  createValidatedHandler('userscripts:for-tab', z.object({ tabId: z.string(), url: z.string() }), async (payload) => ({
-    scripts: getUserscriptManager()?.matchingFor(payload.url) ?? [],
-    commands: tabManager.getUserscriptCommandsForTab(payload.tabId),
-  }));
+  // Stage 2 sidebar: scripts matching the active tab URL + its menu commands,
+  // merged with @background runtime commands (marked background: true).
+  createValidatedHandler('userscripts:for-tab', z.object({ tabId: z.string(), url: z.string() }), async (payload) => {
+    const manager = getUserscriptManager();
+    const bgWcId = getBackgroundRuntime()?.getWcId() ?? null;
+    const bgCommands = manager && bgWcId != null
+      ? manager.commandsFor(bgWcId).map((command) => ({ ...command, background: true }))
+      : [];
+    return {
+      scripts: manager?.matchingFor(payload.url) ?? [],
+      commands: [...tabManager.getUserscriptCommandsForTab(payload.tabId), ...bgCommands],
+    };
+  });
 
-  createValidatedHandler('userscripts:invoke-command', z.object({ tabId: z.string(), commandId: z.string() }), async (payload) => ({
-    ok: tabManager.invokeUserscriptCommand(payload.tabId, payload.commandId),
-  }));
+  // Invoke: try the tab's view first; fall back to the background runtime via
+  // the manager's commandTarget (P0-2).
+  createValidatedHandler('userscripts:invoke-command', z.object({ tabId: z.string(), commandId: z.string() }), async (payload) => {
+    if (tabManager.invokeUserscriptCommand(payload.tabId, payload.commandId)) return { ok: true };
+    const target = getUserscriptManager()?.commandTarget(payload.commandId);
+    if (target) {
+      const wc = webContents.fromId(target.wcId);
+      if (wc && !wc.isDestroyed()) {
+        try {
+          wc.send('userscript:menu-invoke', { commandId: payload.commandId, documentId: target.documentId });
+          return { ok: true };
+        } catch { /* view gone */ }
+      }
+    }
+    return { ok: false };
+  });
+
+  // @background runtime status + manual restart.
+  createValidatedHandler('userscripts:background-status', z.object({}).optional(), async () =>
+    getBackgroundRuntime()?.getStatus() ?? { running: false, crashedCount: 0, stopped: false });
+  createValidatedHandler('userscripts:background-restart', z.object({}).optional(), async () => {
+    getBackgroundRuntime()?.restart();
+    return { ok: true };
+  });
 
   // Manual update check / apply (@updateURL). Serialized in the service.
   createValidatedHandler('userscripts:check-updates', z.object({}).optional(), async () => checkUpdates());

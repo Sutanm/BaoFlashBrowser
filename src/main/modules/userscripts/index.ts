@@ -14,6 +14,7 @@ import { GmDownloadService } from './userscript-download-service';
 import { ScriptStore, scriptIdFor } from './script-store';
 import { parseUserscriptMetadata } from './userscript-parser';
 import { compareVersions } from './userscript-versions';
+import { createBackgroundRuntime, type BackgroundRuntime } from './userscript-background';
 import type { InstalledUserscript } from '../../../shared/userscript-types';
 // Bundled built-in userscripts are embedded as text at build time (see
 // esbuild.main.config.mjs loader). css-fixer.user.js is generated from
@@ -67,6 +68,7 @@ let manager: UserscriptManager | null = null;
 let requests: GmRequestService | null = null;
 let downloads: GmDownloadService | null = null;
 let scriptStore: ScriptStore | null = null;
+let backgroundRuntime: BackgroundRuntime | null = null;
 
 function fetchText(url: string, persist: Electron.Session): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -100,6 +102,9 @@ function broadcastUserscriptsChanged(): void {
 function reloadManagerScripts(): void {
   if (!manager || !scriptStore) return;
   manager.loadScripts(scriptStore.list());
+  // Script set changed → rebuild the background window so its get-config picks
+  // up the new list (simplified: destroy + recreate, new wc re-queries).
+  backgroundRuntime?.restart();
   broadcastUserscriptsChanged();
 }
 
@@ -145,16 +150,32 @@ export function initUserscriptManager(): UserscriptManager {
   });
   // GM 值跨重启持久化:启动时加载,退出前同步 flush(崩溃/断电可能丢最近 debounce 窗口)
   manager.loadValues(path.join(app.getPath('userData'), 'userscript-values.json'));
-  app.on('before-quit', () => { manager?.flushValues(); });
+  app.on('before-quit', () => {
+    backgroundRuntime?.stop();
+    manager?.flushValues();
+  });
   // Install built-in scripts that are missing or outdated (see
   // ensureBundledScripts: user edits/deletes respected).
   ensureBundledScripts();
   reloadManagerScripts();
+  // @background runtime: hidden window hosting background scripts.
+  // BAO_USERSCRIPT_PRELOAD_PATH is a test-only override (smoke bundles live in
+  // release/tests/, where __dirname has no webview-preload.js).
+  backgroundRuntime = createBackgroundRuntime({
+    preloadPath: process.env.BAO_USERSCRIPT_PRELOAD_PATH || path.join(__dirname, 'webview-preload.js'),
+    manager,
+    partition: 'persist:',
+  });
+  backgroundRuntime.start();
   return manager;
 }
 
 export function getUserscriptManager(): UserscriptManager | null {
   return manager;
+}
+
+export function getBackgroundRuntime(): BackgroundRuntime | null {
+  return backgroundRuntime;
 }
 
 export function getRequestService(): GmRequestService | null {

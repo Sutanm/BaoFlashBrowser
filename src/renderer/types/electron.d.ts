@@ -209,6 +209,8 @@ declare global {
           updates: Array<{ id: string; name: string; currentVersion: string; latestVersion: string; updateUrl: string }>;
         }>;
         applyUpdate(id: string): Promise<{ ok: boolean; error?: string }>;
+        backgroundStatus(): Promise<{ running: boolean; crashedCount: number; stopped: boolean }>;
+        backgroundRestart(): Promise<{ ok: boolean }>;
         onChanged(callback: () => void): () => void;
       };
     };

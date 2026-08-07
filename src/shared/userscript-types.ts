@@ -111,4 +111,6 @@ export interface ScriptCommand {
   documentId: string;
   title: string;
   isMainFrame: boolean;
+  /** Set when the command comes from the @background runtime. */
+  background?: boolean;
 }

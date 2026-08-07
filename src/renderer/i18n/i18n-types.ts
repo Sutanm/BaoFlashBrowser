@@ -1126,6 +1126,21 @@ type RootTranslation = {
 			 */
 			rateLimit: string
 		}
+		background: {
+			/**
+			 * 后​台
+			 */
+			badge: string
+			/**
+			 * 后​台​运​行​时​已​停​止​(​连​续​崩​溃​ ​{​c​o​u​n​t​}​ ​次​)
+			 * @param {unknown} count
+			 */
+			stopped: RequiredParams<'count'>
+			/**
+			 * 重​启​后​台​运​行​时
+			 */
+			restart: string
+		}
 	}
 	error: {
 		/**
@@ -2236,6 +2251,20 @@ export type TranslationFunctions = {
 			 * 更新服务繁忙,请稍后再试
 			 */
 			rateLimit: () => LocalizedString
+		}
+		background: {
+			/**
+			 * 后台
+			 */
+			badge: () => LocalizedString
+			/**
+			 * 后台运行时已停止(连续崩溃 {count} 次)
+			 */
+			stopped: (arg: { count: unknown }) => LocalizedString
+			/**
+			 * 重启后台运行时
+			 */
+			restart: () => LocalizedString
 		}
 	}
 	error: {

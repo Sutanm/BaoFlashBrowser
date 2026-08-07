@@ -333,6 +333,11 @@ const zhCN: BaseTranslation = {
       failed: '更新失败:{error}',
       rateLimit: '更新服务繁忙,请稍后再试',
     },
+    background: {
+      badge: '后台',
+      stopped: '后台运行时已停止(连续崩溃 {count} 次)',
+      restart: '重启后台运行时',
+    },
   },
 
   // 错误

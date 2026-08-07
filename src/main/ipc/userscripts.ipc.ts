@@ -8,7 +8,7 @@ import { clipboard, ipcMain, Notification } from 'electron';
 import log from 'electron-log';
 import { z } from 'zod';
 import { registerValidatedListener, createValidatedHandler } from '../utils/ipc-wrapper';
-import { getUserscriptManager, getRequestService, getDownloadService } from '../modules/userscripts';
+import { getUserscriptManager, getRequestService, getDownloadService, getBackgroundRuntime } from '../modules/userscripts';
 import { createLogRateLimiter } from './userscript-log-rate';
 import type { UserscriptReport } from '../../shared/userscript-types';
 
@@ -48,14 +48,20 @@ export function registerUserscriptsIPC(): void {
 
   // Sync snapshot: preload asks at document start; the response is bounded by
   // the manager's snapshot budgets (maxSnapshotBytes/maxSourceBytesPerPage).
+  // The @background window is dispatched by sender wc id — its payload carries
+  // no background marker.
   registerValidatedListener(
     'userscript:get-config',
     z.object({ url: z.string(), isMainFrame: z.boolean(), documentId: z.string() }),
     (event, payload) => {
       const active = manager();
-      event.returnValue = active
-        ? active.snapshotFor(event.sender.id, payload.url, payload.isMainFrame)
-        : { ok: false, scripts: [], values: {} };
+      if (!active) { event.returnValue = { ok: false, scripts: [], values: {} }; return; }
+      const bgWcId = getBackgroundRuntime()?.getWcId() ?? null;
+      if (bgWcId != null && event.sender.id === bgWcId) {
+        event.returnValue = active.snapshotBackground(bgWcId);
+      } else {
+        event.returnValue = active.snapshotFor(event.sender.id, payload.url, payload.isMainFrame);
+      }
     },
   );
 

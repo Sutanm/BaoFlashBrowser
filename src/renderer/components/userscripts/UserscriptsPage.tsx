@@ -96,6 +96,7 @@ export default function UserscriptsPage(): React.JSX.Element {
   const [notice, setNotice] = useState<string | null>(null);
   const [updates, setUpdates] = useState<Map<string, string> | null>(null);
   const [checking, setChecking] = useState(false);
+  const [bgStatus, setBgStatus] = useState<{ running: boolean; crashedCount: number; stopped: boolean } | null>(null);
   const editorDirtyRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -112,6 +113,22 @@ export default function UserscriptsPage(): React.JSX.Element {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const refreshBgStatus = useCallback(async (): Promise<void> => {
+    try {
+      const result = (await window.electronAPI.userscripts.backgroundStatus()) as { running: boolean; crashedCount: number; stopped: boolean };
+      setBgStatus(result);
+    } catch { /* status is best-effort */ }
+  }, []);
+
+  useEffect(() => {
+    void refreshBgStatus();
+  }, [refreshBgStatus]);
+
+  const restartBackground = useCallback(async (): Promise<void> => {
+    await window.electronAPI.userscripts.backgroundRestart();
+    await refreshBgStatus();
+  }, [refreshBgStatus]);
 
   // Live sync: re-query whenever the main process reports a store change
   // (installs/enables/deletes from the sidebar panel or this page itself).
@@ -359,6 +376,20 @@ export default function UserscriptsPage(): React.JSX.Element {
       {notice ? (
         <div style={{ position: 'sticky', top: 0, zIndex: 10, marginBottom: 12, padding: '8px 14px', borderRadius: 8, background: 'rgba(14,131,69,0.12)', color: '#0e8345', fontSize: 13, fontWeight: 600 }}>
           {notice}
+        </div>
+      ) : null}
+
+      {/* Background runtime stopped banner */}
+      {bgStatus && !bgStatus.running && bgStatus.stopped ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, padding: '8px 14px', borderRadius: 8, background: 'rgba(229,72,77,0.1)', color: '#e5484d', fontSize: 13 }}>
+          <span style={{ flex: 1, fontWeight: 600 }}>{LL.userscript.background.stopped({ count: bgStatus.crashedCount })}</span>
+          <button
+            type="button"
+            onClick={() => void restartBackground()}
+            style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid rgba(229,72,77,0.5)', background: 'transparent', color: '#e5484d', cursor: 'pointer', fontSize: 12 }}
+          >
+            {LL.userscript.background.restart()}
+          </button>
         </div>
       ) : null}
 

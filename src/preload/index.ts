@@ -32,6 +32,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'userscripts:uninstall', 'userscripts:set-enabled', 'userscripts:update-source',
   'userscripts:for-tab', 'userscripts:invoke-command',
   'userscripts:check-updates', 'userscripts:apply-update',
+  'userscripts:background-status', 'userscripts:background-restart',
 ]);
 
 const ALLOWED_SEND_CHANNELS = new Set([
@@ -169,6 +170,8 @@ const electronAPI = {
     invokeCommand: (tabId: string, commandId: string) => safeInvoke('userscripts:invoke-command', { tabId, commandId }),
     checkUpdates: () => safeInvoke('userscripts:check-updates', {}),
     applyUpdate: (id: string) => safeInvoke('userscripts:apply-update', { id }),
+    backgroundStatus: () => safeInvoke('userscripts:background-status', {}),
+    backgroundRestart: () => safeInvoke('userscripts:background-restart', {}),
     onChanged: (callback: () => void) => {
       const listener = () => callback();
       ipcRenderer.on('userscripts:changed', listener);
