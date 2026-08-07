@@ -58,8 +58,12 @@ app.whenReady().then(async () => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end('<!doctype html><html><head><title>wr</title></head><body><img src="/api/data?x=1" /></body></html>');
     } else {
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      res.end('ok');
+      // 延迟响应:确保 document-end 的 GM_webRequest 注册先于 completed 事件
+      // (页面资源可能在脚本注册前就完成,导致事件丢失的竞态)
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('ok');
+      }, 800);
     }
   });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
