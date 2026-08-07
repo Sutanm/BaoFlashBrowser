@@ -23,6 +23,10 @@ export interface ParsedUserscriptMetadata {
   noframes: boolean;
   require: string[];
   resource: UserscriptResource[];
+  /** Content hash written by build-css-fixer.mjs; used by
+   *  ensureBundledScripts to detect built-in updates without a manual
+   *  @version bump. Empty when the source has no @updateHash field. */
+  updateHash?: string;
   rawHeader: string;
 }
 

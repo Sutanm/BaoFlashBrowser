@@ -52,8 +52,17 @@ function ensureBundledScripts(): void {
       continue;
     }
     if (stored.edited) continue;
-    const bundledVersion = parseUserscriptMetadata(bundled.source)?.version;
-    if (bundledVersion && compareVersions(bundledVersion, stored.metadata.version) > 0) {
+    const bundledMetadata = parseUserscriptMetadata(bundled.source);
+    const bundledVersion = bundledMetadata?.version ?? '';
+    // Updates are upgrade-only: never let a stale (old-build) dist downgrade
+    // a newer stored version. @updateHash is the primary signal (content
+    // changed -> hash changed -> update), while the version check guarantees
+    // a genuinely older build never clobbers a newer store.
+    const versionOk = !bundledVersion || compareVersions(bundledVersion, stored.metadata.version) >= 0;
+    if (!versionOk) continue;
+    const hashChanged = !!bundledMetadata?.updateHash && bundledMetadata.updateHash !== stored.metadata.updateHash;
+    const versionBumped = !!bundledVersion && compareVersions(bundledVersion, stored.metadata.version) > 0;
+    if (hashChanged || versionBumped) {
       installUserscript(bundled.source, { id: bundled.id, enabled: stored.enabled });
     }
   }
