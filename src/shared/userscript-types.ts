@@ -114,3 +114,12 @@ export interface ScriptCommand {
   /** Set when the command comes from the @background runtime. */
   background?: boolean;
 }
+
+/** One pending @updateURL update reported by checkUpdates. */
+export interface UserscriptUpdateInfo {
+  id: string;
+  name: string;
+  currentVersion: string;
+  latestVersion: string;
+  updateUrl: string;
+}

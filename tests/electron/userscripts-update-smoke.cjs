@@ -56,6 +56,7 @@ app.whenReady().then(async () => {
   const mod = require('../../release/tests/userscripts-admin-module.cjs');
   mod.initUserscriptManager();
 
+  let manifestHits = 0;
   const srv = http.createServer((req, res) => {
     if (req.url === '/v1.user.js') {
       res.writeHead(200, { 'Content-Type': 'text/javascript' });
@@ -64,6 +65,7 @@ app.whenReady().then(async () => {
       res.writeHead(200, { 'Content-Type': 'text/javascript' });
       res.end(V2_SOURCE);
     } else if (req.url === '/manifest.json') {
+      manifestHits += 1;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ version: '2.0.0', updateURL: '/v2.user.js' }));
     } else {
@@ -79,8 +81,9 @@ app.whenReady().then(async () => {
   check('install v1', installed.ok === true && installed.script.metadata.version === '1.0.0', installed.ok ? installed.script.id : installed);
   const id = installed.ok ? installed.script.id : 'missing';
 
-  // 2. checkUpdates → JSON 元数据路径,报可更新 2.0.0
-  const checked = await mod.checkUpdates();
+  // 2. checkUpdates → JSON 元数据路径,报可更新 2.0.0;并发调用去重
+  const [checked, checked2] = await Promise.all([mod.checkUpdates(), mod.checkUpdates()]);
+  check('checkUpdates dedupes concurrent calls', checked === checked2, { sameObject: checked === checked2, manifestHits });
   const update = checked.updates.find((u) => u.id === id);
   check('checkUpdates reports v2.0.0 via manifest', Boolean(update) && update.latestVersion === '2.0.0', update ?? checked.updates.map((u) => u.id));
 
