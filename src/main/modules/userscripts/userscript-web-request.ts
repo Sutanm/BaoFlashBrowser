@@ -20,6 +20,8 @@ export interface WebRequestObserver {
   notifyBeforeRequest(details: { url: string; method: string }): void;
   register(r: WebRequestRegistration): void;
   unregister(wcId: number, documentId: string, scriptId: string): void;
+  /** Drop every registration belonging to a destroyed view. */
+  unregisterForWc(wcId: number): void;
   setMatch(scriptId: string, match: string[]): void;
   setSend(send: (wcId: number, channel: string, payload: unknown) => void): void;
 }
@@ -82,6 +84,11 @@ export function createWebRequestObserver(): WebRequestObserver {
     },
     unregister(wcId, documentId, scriptId) {
       registrations.delete(`${wcId}:${documentId}:${scriptId}`);
+    },
+    unregisterForWc(wcId) {
+      for (const [key, r] of registrations) {
+        if (r.wcId === wcId) registrations.delete(key);
+      }
     },
     setMatch(scriptId, match) {
       matches.set(scriptId, compileRules({ match }));

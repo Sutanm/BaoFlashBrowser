@@ -32,9 +32,11 @@ export interface ManagerOptions {
   requireCache?: RequireCache;
   sendToWc?: (wcId: number, channel: string, payload: unknown) => void;
   persistValues?: { file: string; debounceMs?: number; urgentBytes?: number };
+  /** Called when a view is unregistered (e.g. web-request observer cleanup). */
+  onViewRemoved?: (wcId: number) => void;
 }
 
-const DEFAULT_OPTIONS: Required<Omit<ManagerOptions, 'requireCache' | 'sendToWc' | 'persistValues'>> = {
+const DEFAULT_OPTIONS: Required<Omit<ManagerOptions, 'requireCache' | 'sendToWc' | 'persistValues' | 'onViewRemoved'>> = {
   maxSnapshotBytes: 64 * 1024,
   maxSourceBytesPerPage: 512 * 1024,
   maxResourceBytesPerPage: 64 * 1024,
@@ -47,9 +49,10 @@ interface IndexedScript extends InstalledUserscript {
 }
 
 export class UserscriptManager {
-  private readonly options: Required<Omit<ManagerOptions, 'requireCache' | 'sendToWc' | 'persistValues'>>;
+  private readonly options: Required<Omit<ManagerOptions, 'requireCache' | 'sendToWc' | 'persistValues' | 'onViewRemoved'>>;
   private readonly requireCache?: RequireCache;
   private readonly sendToWc?: (wcId: number, channel: string, payload: unknown) => void;
+  private readonly onViewRemoved?: (wcId: number) => void;
   private readonly values: ValueStore;
   private scripts = new Map<string, IndexedScript>();
   private readonly requireGaps = new Map<string, string[]>();
@@ -73,6 +76,7 @@ export class UserscriptManager {
     this.options = { ...DEFAULT_OPTIONS, ...options };
     this.requireCache = options?.requireCache;
     this.sendToWc = options?.sendToWc;
+    this.onViewRemoved = options?.onViewRemoved;
     if (options?.persistValues) {
       this.persistValues = {
         file: options.persistValues.file,
@@ -127,6 +131,7 @@ export class UserscriptManager {
       for (const commandId of bucket) this.commands.delete(commandId);
       this.commandsByWc.delete(wcId);
     }
+    this.onViewRemoved?.(wcId);
   }
 
   getRegistration(wcId: number): ViewRegistration | undefined {

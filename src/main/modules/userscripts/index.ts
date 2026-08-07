@@ -158,6 +158,7 @@ export function initUserscriptManager(): UserscriptManager {
   });
   manager = new UserscriptManager(new ValueStore(), {
     requireCache,
+    onViewRemoved: (wcId) => webRequestObserver?.unregisterForWc(wcId),
     sendToWc: (wcId, channel, payload) => {
       try {
         for (const wc of webContents.getAllWebContents()) {
