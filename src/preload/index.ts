@@ -35,6 +35,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'userscripts:background-status', 'userscripts:background-restart',
   'userscripts:export-source',
   'userscripts:list-values', 'userscripts:set-value-admin', 'userscripts:delete-value-admin',
+  'screenshot:capture', 'screenshot:capture-active', 'screenshot:reveal', 'screenshot:set-dir',
 ]);
 
 const ALLOWED_SEND_CHANNELS = new Set([
@@ -183,6 +184,15 @@ const electronAPI = {
       ipcRenderer.on('userscripts:changed', listener);
       return () => { ipcRenderer.removeListener('userscripts:changed', listener); };
     },
+  },
+
+  screenshot: {
+    capture: (tabId: string, opts?: { save?: boolean; savePath?: string; returnData?: boolean; rect?: { x: number; y: number; width: number; height: number } }) =>
+      safeInvoke('screenshot:capture', { tabId, ...opts }),
+    captureActive: (opts?: { save?: boolean; savePath?: string; returnData?: boolean; rect?: { x: number; y: number; width: number; height: number } }) =>
+      safeInvoke('screenshot:capture-active', { ...opts }),
+    reveal: (filePath: string) => safeInvoke('screenshot:reveal', { filePath }),
+    setDir: () => safeInvoke('screenshot:set-dir'),
   },
 };
 

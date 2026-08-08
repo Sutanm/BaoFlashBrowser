@@ -17,6 +17,7 @@ interface MainConfigForm {
   flashVersion: string;
   lowEndMode: boolean;
   downloadEngine: DownloadEngine;
+  screenshotDir: string;
   userscriptMaxResponseMB: number;
   userscriptTimeoutSeconds: number;
   userscriptMaxConcurrentPerScript: number;
@@ -30,6 +31,7 @@ const DEFAULT_MAIN_CONFIG: MainConfigForm = {
   flashVersion: '34.0.0.330',
   lowEndMode: false,
   downloadEngine: 'aria2',
+  screenshotDir: '',
   userscriptMaxResponseMB: 2,
   userscriptTimeoutSeconds: 15,
   userscriptMaxConcurrentPerScript: 4,
@@ -63,6 +65,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         flashVersion: cfg.flashVersion,
         lowEndMode: cfg.lowEndMode,
         downloadEngine: cfg.downloadEngine,
+        screenshotDir: cfg.screenshotDir ?? '',
         userscriptMaxResponseMB: cfg.userscriptMaxResponseMB,
         userscriptTimeoutSeconds: cfg.userscriptTimeoutSeconds,
         userscriptMaxConcurrentPerScript: cfg.userscriptMaxConcurrentPerScript,
@@ -137,6 +140,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
       flashVersion: mainForm.flashVersion,
       lowEndMode: mainForm.lowEndMode,
       downloadEngine: mainForm.downloadEngine,
+      screenshotDir: mainForm.screenshotDir,
       userscriptMaxResponseMB: mainForm.userscriptMaxResponseMB,
       userscriptTimeoutSeconds: mainForm.userscriptTimeoutSeconds,
       userscriptMaxConcurrentPerScript: mainForm.userscriptMaxConcurrentPerScript,
@@ -159,6 +163,26 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
       pushToast({ message: LL.settings.saved(), type: 'success' });
     }
   }, [form, mainForm, setSettings, pushToast, LL]);
+
+  const handleSelectScreenshotDir = useCallback(async () => {
+    try {
+      const result = await window.electronAPI.screenshot.setDir();
+      if (result.canceled) return;
+      if (result.success && result.dir) {
+        setMainForm((prev) => ({ ...prev, screenshotDir: result.dir as string }));
+        pushToast({ message: LL.settings.screenshot.dirChanged(), type: 'success' });
+      } else {
+        const msg = result.code === 'DIR_NOT_WRITABLE'
+          ? LL.settings.screenshot.dirNotWritable()
+          : result.code === 'DIR_DENIED'
+            ? LL.settings.screenshot.dirDenied()
+            : LL.settings.screenshot.dirSelectFailed();
+        pushToast({ message: msg, type: 'error' });
+      }
+    } catch {
+      pushToast({ message: LL.settings.screenshot.dirSelectFailed(), type: 'error' });
+    }
+  }, [setMainForm, pushToast, LL]);
 
   const handleResetPassword = useCallback(async () => {
     if (!resetConfirming) { setResetConfirming(true); return; }
@@ -352,6 +376,24 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
             <option value="aria2">{LL.settings.aria2()}</option>
             <option value="chromium">{LL.settings.chromium()}</option>
           </select>
+        </div>
+      </div>
+
+      <div className="panel-card">
+        <div className="panel-card-title">{LL.settings.screenshot.dir()}</div>
+        <div className="field">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ flex: 1, fontSize: 12, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {mainForm.screenshotDir || LL.settings.screenshot.captureHint()}
+            </span>
+            <button
+              style={{ padding: '6px 12px', borderRadius: 6, border: 'none', background: 'var(--bg-hover)', color: 'var(--text-primary)', fontSize: 13, cursor: 'pointer', flexShrink: 0 }}
+              onClick={handleSelectScreenshotDir}
+            >
+              {LL.settings.screenshot.selectDir()}
+            </button>
+          </div>
+          <div className="field-hint">{LL.settings.screenshot.captureHint()}</div>
         </div>
       </div>
 

@@ -248,6 +248,21 @@ const zhCN: BaseTranslation = {
       downloadConcurrent: '下载每脚本并发数',
       maxValueKB: '单值大小上限 (KB,重启生效)',
     },
+  // 截图
+  screenshot: {
+    capture: '截图',
+    captureHint: '截取当前标签页画面并保存',
+    captured: '截图已保存',
+    openFolder: '打开文件夹',
+    captureFailed: '截图失败',
+    dir: '截图保存目录',
+    selectDir: '选择目录',
+    dirChanged: '截图目录已更改',
+    dirNotWritable: '所选目录不可写',
+    dirDenied: '所选目录位于程序数据目录内',
+    dirSelectFailed: '选择目录失败',
+  },
+
   },
 
   // 查找

@@ -1,9 +1,10 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { Plus, ArrowLeft, ArrowRight, RotateCw, X, Volume2, VolumeX, Star, PanelLeftOpen, PanelLeftClose, ZoomIn, ZoomOut } from 'lucide-react';
+import { Plus, ArrowLeft, ArrowRight, RotateCw, X, Volume2, VolumeX, Star, PanelLeftOpen, PanelLeftClose, ZoomIn, ZoomOut, Camera } from 'lucide-react';
 import TabItem from '../tabs/TabItem';
 import WindowControls from '../shell/WindowControls';
 import RuffleToggle from '../navigation/RuffleToggle';
 import { useI18nContext } from '@renderer/i18n/i18n-react';
+import { useDataStore } from '@renderer/store/useDataStore';
 import type { TabState } from '@renderer/store/useTabsStore';
 import type { FlashEngineMode } from '@shared/types/settings';
 import AddressToastHost from '../overlays/AddressToastHost';
@@ -72,8 +73,10 @@ const TopBar: React.FC<TopBarProps> = ({
   onReorder,
 }) => {
   const { LL } = useI18nContext();
+  const pushToast = useDataStore((s) => s.pushToast);
   const [addressValue, setAddressValue] = useState(url);
   const addressInputRef = useRef<HTMLInputElement>(null);
+  const [screenshotting, setScreenshotting] = useState(false);
 
   useEffect(() => {
     setAddressValue(url);
@@ -125,6 +128,31 @@ const TopBar: React.FC<TopBarProps> = ({
     setDragIndex(null);
     setDragOverIndex(null);
   }, []);
+
+  const handleScreenshot = useCallback(async () => {
+    if (screenshotting) return;
+    setScreenshotting(true);
+    try {
+      const result = await window.electronAPI.screenshot.captureActive({ save: true, returnData: false });
+      if (result.success && result.filePath) {
+        pushToast({
+          message: `${LL.settings.screenshot.captured()} (${result.filePath.split(/[\\/]/).pop()})`,
+          type: 'success',
+          actions: [{
+            label: LL.settings.screenshot.openFolder(),
+            primary: true,
+            onClick: () => { void window.electronAPI.screenshot.reveal(result.filePath as string); },
+          }],
+        });
+      } else {
+        pushToast({ message: `${LL.settings.screenshot.captureFailed()}: ${result.error || ''}`, type: 'error' });
+      }
+    } catch {
+      pushToast({ message: LL.settings.screenshot.captureFailed(), type: 'error' });
+    } finally {
+      setScreenshotting(false);
+    }
+  }, [screenshotting, pushToast, LL]);
 
   const tabCallbacks = useMemo(() => {
     const map = new Map<string, { onSelect: () => void; onClose: () => void; onDragStart: () => void; onDragOver: () => void; onDrop: () => void }>();
@@ -198,6 +226,9 @@ const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
         <RuffleToggle engineMode={flashEngineMode} ruffleSource={ruffleSource} onToggle={onToggleRuffle} />
+        <button onClick={handleScreenshot} disabled={screenshotting} className="btn-icon" title={LL.settings.screenshot.captureHint()}>
+          <Camera className="w-4 h-4" />
+        </button>
         <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
           <input
             ref={addressInputRef}

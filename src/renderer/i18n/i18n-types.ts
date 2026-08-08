@@ -828,6 +828,52 @@ type RootTranslation = {
 			 */
 			maxValueKB: string
 		}
+		screenshot: {
+			/**
+			 * 截​图
+			 */
+			capture: string
+			/**
+			 * 截​取​当​前​标​签​页​画​面​并​保​存
+			 */
+			captureHint: string
+			/**
+			 * 截​图​已​保​存
+			 */
+			captured: string
+			/**
+			 * 打​开​文​件​夹
+			 */
+			openFolder: string
+			/**
+			 * 截​图​失​败
+			 */
+			captureFailed: string
+			/**
+			 * 截​图​保​存​目​录
+			 */
+			dir: string
+			/**
+			 * 选​择​目​录
+			 */
+			selectDir: string
+			/**
+			 * 截​图​目​录​已​更​改
+			 */
+			dirChanged: string
+			/**
+			 * 所​选​目​录​不​可​写
+			 */
+			dirNotWritable: string
+			/**
+			 * 所​选​目​录​位​于​程​序​数​据​目​录​内
+			 */
+			dirDenied: string
+			/**
+			 * 选​择​目​录​失​败
+			 */
+			dirSelectFailed: string
+		}
 	}
 	find: {
 		/**
@@ -2071,6 +2117,52 @@ export type TranslationFunctions = {
 			 * 单值大小上限 (KB,重启生效)
 			 */
 			maxValueKB: () => LocalizedString
+		}
+		screenshot: {
+			/**
+			 * 截图
+			 */
+			capture: () => LocalizedString
+			/**
+			 * 截取当前标签页画面并保存
+			 */
+			captureHint: () => LocalizedString
+			/**
+			 * 截图已保存
+			 */
+			captured: () => LocalizedString
+			/**
+			 * 打开文件夹
+			 */
+			openFolder: () => LocalizedString
+			/**
+			 * 截图失败
+			 */
+			captureFailed: () => LocalizedString
+			/**
+			 * 截图保存目录
+			 */
+			dir: () => LocalizedString
+			/**
+			 * 选择目录
+			 */
+			selectDir: () => LocalizedString
+			/**
+			 * 截图目录已更改
+			 */
+			dirChanged: () => LocalizedString
+			/**
+			 * 所选目录不可写
+			 */
+			dirNotWritable: () => LocalizedString
+			/**
+			 * 所选目录位于程序数据目录内
+			 */
+			dirDenied: () => LocalizedString
+			/**
+			 * 选择目录失败
+			 */
+			dirSelectFailed: () => LocalizedString
 		}
 	}
 	find: {

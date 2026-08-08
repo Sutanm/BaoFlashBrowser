@@ -230,6 +230,21 @@ const en: Translation = {
       downloadConcurrent: 'Downloads per script',
       maxValueKB: 'Max value size (KB, restart required)',
     },
+  // Screenshot
+  screenshot: {
+    capture: 'Screenshot',
+    captureHint: 'Capture the current tab',
+    captured: 'Screenshot saved',
+    openFolder: 'Open folder',
+    captureFailed: 'Screenshot failed',
+    dir: 'Screenshot folder',
+    selectDir: 'Choose...',
+    dirChanged: 'Screenshot folder changed',
+    dirNotWritable: 'Selected folder is not writable',
+    dirDenied: 'Folder must not be inside the app data directory',
+    dirSelectFailed: 'Failed to choose folder',
+  },
+
   },
 
   find: {
