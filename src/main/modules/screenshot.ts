@@ -1,5 +1,5 @@
 // src/main/modules/screenshot.ts
-import fs from 'fs/promises';
+import fs from 'fs';   // 异步 IO 用 fs.promises.*（与 download.ts 一致；'fs/promises' 子路径在 esbuild 打包下不可用）
 import { accessSync, constants as fsConstants, existsSync } from 'fs';
 import path from 'path';
 import { app } from 'electron';
@@ -165,7 +165,7 @@ async function resolveSavePath(
 }
 
 async function writePng(image: Electron.NativeImage, filePath: string): Promise<string> {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, image.toPNG());
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.promises.writeFile(filePath, image.toPNG());
   return filePath;
 }
