@@ -16,6 +16,17 @@
 >   缺口、save-config 路径约束、Pictures fallback、getScreenshotDir export；P3 v20
 >   通过标准精确化、symlink 归一化记录、REVEAL_FAILED 注释、DIR_DENIED。
 >
+> **v6 增补（2026-08-08 实施后回填）**：
+> - v20 gate 实测全部通过：hidden 1×1 无参 capturer 即全尺寸（推翻"1×1 viewport
+>   必然 1×1"假设）、最小化无需首帧等待、T4 最小化+hidden 非空（推翻旧"黑屏"结论）。
+>   `HIDDEN_CAPTURE_ENABLED=true`、`HIDDEN_CAPTURE_STAY_HIDDEN=true`（T2c 侧证
+>   `visibilityState=hidden`）、`FIRST_FRAME_DELAY_MS=0`。
+> - 新增**调试 HTTP 口子（方案 A）**：AI/自动化从外部主动触发运行中实例截图，
+>   见 §调试 HTTP 口子。
+> - 已知限制：newtab/userscripts 页无 BrowserView → `NO_TAB`（TopBar 按钮 toast 可见
+>   "no browser view"）；React 全窗口截图（含 UI 与 BrowserView 同框）未实现——拼合
+>   方案为跨平台（Windows/Linux 一致）候选，desktopCapturer 仅 Windows 可靠。
+>
 > 历史参考（保留不删）：`tests/electron/screenshot-v17-flash-diagnostic.cjs`、
 > `screenshot-v18-flash-fix.cjs`、`screenshot-v19-minimize-test.cjs`、
 > `release/screenshot-test/` 下的诊断页与截图产物。
@@ -530,12 +541,64 @@ size/stayHidden 传入，size 取 `getContainerRect()`）；T3 系列决定最�
     download 的 fallback 思路一致）。所有路径落点必须有 fallback，避免 EPERM 时
     无法定位根因。
 
+## 调试 HTTP 口子（方案 A，2026-08-08 实施）
+
+**目的**：AI/自动化从外部主动触发**运行中实例**截图（IPC 通道只能由渲染进程或主进程
+代码内调用，外部无入口）。
+
+**启用条件（双重门）**：仅 `!app.isPackaged` 且 `process.env.BAO_SCREENSHOT_HTTP === '1'`
+（`src/main/index.ts`）。**打包发行版不监听任何端口，零攻击面**。
+
+```powershell
+$env:BAO_SCREENSHOT_HTTP = "1"
+npm start
+```
+
+启动日志（`%APPDATA%\bao-flash-browser\logs\main.log`）打印：
+
+```
+[Screenshot HTTP] debug server ready: http://127.0.0.1:44123/screenshot (X-BAO-Token: <32位hex>)
+```
+
+**API**（`POST http://127.0.0.1:44123/screenshot`，回环绑定）：
+
+```powershell
+# 截当前激活标签页 → 存默认目录（Pictures/BaoFlashBrowser），不回收 base64
+curl.exe -X POST http://127.0.0.1:44123/screenshot -H "X-BAO-Token: <token>" -d '{"save":true,"returnData":false}'
+
+# 截指定标签页 → 返回 base64（不带 data: 前缀）
+curl.exe -X POST http://127.0.0.1:44123/screenshot -H "X-BAO-Token: <token>" -d '{"tabId":"tab-xxx","returnData":true}'
+
+# 其他参数与 IPC 通道一致：savePath（须在截图目录内、.png）、rect
+```
+
+响应：`ScreenshotResult` JSON（`{ success, code?, data?, filePath?, width?, height?, error? }`）；
+成功 HTTP 200，失败（NO_TAB/EMPTY/PATH_DENIED 等）HTTP 400；`tabId` 缺省 = 激活标签页，
+无激活页 → `NO_ACTIVE_TAB`。
+
+**安全防线**（均已在 `src/main/modules/screenshot-http.ts` 实现，`tests/screenshot-http.test.ts` 覆盖）：
+
+| 防线 | 实现 |
+|------|------|
+| 仅回环 | 绑定 `127.0.0.1` + 请求校验 `remoteAddress`（拒绝非回环） |
+| 随机 token | 启动时生成 32 位 hex，仅存内存（可用 `BAO_SCREENSHOT_TOKEN` 固定） |
+| 网页侧 CSRF | token 走 `X-BAO-Token` 自定义 header → 浏览器 preflight 被拒；响应无 `Access-Control-Allow-*` |
+| 无 GET 副作用 | 仅接受 `POST /screenshot`，body ≤ 16KB |
+| 写入限制 | 复用 captureTab 既有防线（sanitize + `.png` 白名单 + `isPathWithinDirectory`） |
+
+**威胁模型边界**：防"网页盲发/误触发/无意的越权读取"；**防不了同用户恶意进程**
+（它本就能读 userData、能截桌面）——本地方案（含 CLI 变体）均如此。
+
+**实测记录（2026-08-08）**：运行中实例最小化/可见状态下均调用成功（1848×1076 =
+窗口内容 × DPR；文件 1.9MB 落盘默认目录；base64 模式 dataLen 2.5MB）；newtab 页
+返回 `NO_TAB`（已知限制，见头部 v6 增补）。
+
 ## 测试
 
 | 层 | 内容 |
 |----|------|
-| vitest 单测 | `tests/screenshot-policy.test.ts`：策略决策纯函数（窗口状态 × 标签状态 → 决策/错误码）、默认文件名格式、**tabId 含 `..`/`\`/`:`/`CON` 的 sanitize**、**显式 savePath `CON.png`/控制字符 sanitize**、**savePath 非 `.png` 扩展名拒绝**、**getScreenshotDir 三档 fallback**、`isPathWithinDirectory` 拒绝目录外 savePath |
-| Electron 冒烟 | v20 验证门；另可写 v21 走 IPC 全链路（暂缓，v20 过门后再定） |
+| vitest 单测 | `tests/screenshot-policy.test.ts`：策略决策纯函数（窗口状态 × 标签状态 → 决策/错误码）、默认文件名格式、**tabId 含 `..`/`\`/`:`/`CON` 的 sanitize**、**显式 savePath `CON.png`/控制字符 sanitize**、**savePath 非 `.png` 扩展名拒绝**、**getScreenshotDir 三档 fallback**、`isPathWithinDirectory` 拒绝目录外 savePath；`tests/screenshot-http.test.ts`：token 校验（缺失/错误 401）、路径/方法限制（404）、坏 JSON（400）、tabId 缺省取激活页、参数透传、失败码透传、无 token 不触发截图 |
+| Electron 冒烟 | v20 验证门；v21 生产路径冒烟（最小化 + 落盘默认目录，实测通过） |
 | 静态检查 | `npm run typecheck` + `npm run lint` |
 
 ## 后续优化（本次不做，YAGNI）
