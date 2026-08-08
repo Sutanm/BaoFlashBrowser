@@ -9,6 +9,7 @@ export interface Config {
   lowEndMode: boolean;
   downloadEngine: DownloadEngine;
   downloadDir: string;
+  screenshotDir: string;
   userscriptMaxResponseMB: number;
   userscriptTimeoutSeconds: number;
   userscriptMaxConcurrentPerScript: number;
@@ -23,6 +24,7 @@ export const DEFAULT_CONFIG: Config = {
   lowEndMode: false,
   downloadEngine: 'aria2',
   downloadDir: '',
+  screenshotDir: '',
   userscriptMaxResponseMB: 2,
   userscriptTimeoutSeconds: 15,
   userscriptMaxConcurrentPerScript: 4,
@@ -55,6 +57,9 @@ function getStore(): Store<Config> {
         downloadDir: {
           type: 'string',
         },
+        screenshotDir: {
+          type: 'string',
+        },
         userscriptMaxResponseMB: { type: 'number', minimum: 1, maximum: 64 },
         userscriptTimeoutSeconds: { type: 'number', minimum: 1, maximum: 120 },
         userscriptMaxConcurrentPerScript: { type: 'number', minimum: 1, maximum: 16 },
@@ -75,6 +80,7 @@ export function loadConfig(): Config {
     lowEndMode: s.get('lowEndMode'),
     downloadEngine: s.get('downloadEngine'),
     downloadDir: s.get('downloadDir'),
+    screenshotDir: s.get('screenshotDir'),
     userscriptMaxResponseMB: s.get('userscriptMaxResponseMB'),
     userscriptTimeoutSeconds: s.get('userscriptTimeoutSeconds'),
     userscriptMaxConcurrentPerScript: s.get('userscriptMaxConcurrentPerScript'),
@@ -93,6 +99,7 @@ export function saveConfig(cfg: Partial<Config>): boolean {
     if (cfg.lowEndMode !== undefined) updates.lowEndMode = cfg.lowEndMode;
     if (cfg.downloadEngine !== undefined) updates.downloadEngine = cfg.downloadEngine;
     if (cfg.downloadDir !== undefined) updates.downloadDir = cfg.downloadDir;
+    if (cfg.screenshotDir !== undefined) updates.screenshotDir = cfg.screenshotDir;
     if (cfg.userscriptMaxResponseMB !== undefined) updates.userscriptMaxResponseMB = cfg.userscriptMaxResponseMB;
     if (cfg.userscriptTimeoutSeconds !== undefined) updates.userscriptTimeoutSeconds = cfg.userscriptTimeoutSeconds;
     if (cfg.userscriptMaxConcurrentPerScript !== undefined) updates.userscriptMaxConcurrentPerScript = cfg.userscriptMaxConcurrentPerScript;

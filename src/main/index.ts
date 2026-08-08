@@ -11,6 +11,7 @@ import { registerWindowIPC } from './ipc/window.ipc';
 import { registerConfigIPC } from './ipc/config.ipc';
 import { registerTabsIPC } from './ipc/tabs.ipc';
 import { registerDownloadIPC } from './ipc/download.ipc';
+import { registerScreenshotIPC } from './ipc/screenshot.ipc';
 import { registerPasswordIPC } from './ipc/password.ipc';
 import { registerDiagnosticsIPC } from './ipc/diagnostics.ipc';
 import { registerUserscriptsIPC } from './ipc/userscripts.ipc';
@@ -111,6 +112,7 @@ function bootstrap(): void {
     registerConfigIPC();
     registerTabsIPC();
     registerDownloadIPC();
+    registerScreenshotIPC(() => getMainWindow());
     initPasswordStore().catch((e: any) => log.warn('[App] password store init failed:', e?.message));
     registerPasswordIPC();
     registerDiagnosticsIPC();

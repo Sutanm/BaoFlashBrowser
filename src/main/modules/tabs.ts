@@ -56,6 +56,25 @@ class TabManager {
     return tabId && tab ? { tabId, enabled: tab.isRuffle, source: tab.ruffleSource } : null;
   }
 
+  getActiveId(): string | null {
+    return this.activeId;
+  }
+
+  getWebContents(tabId: string): Electron.WebContents | null {
+    const tab = this.tabs.get(tabId);
+    const wc = tab?.browserView?.webContents;
+    if (!wc || wc.isDestroyed()) return null;
+    return wc;
+  }
+
+  isTabActive(tabId: string): boolean {
+    return this.activeId === tabId;
+  }
+
+  getContainerRect(): ContainerRect {
+    return { ...this.rect };
+  }
+
   setPreload(path: string): void { this.preloadPath = path; }
 
   getMemoryDiagnostics(): Array<{ tabId: string; pid: number; engine: 'ppapi' | 'ruffle'; active: boolean; host: string }> {
