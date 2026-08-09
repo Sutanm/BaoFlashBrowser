@@ -3,7 +3,7 @@
 // script VALUES stay in-memory until the data-management UI column lands.
 // Request/download services use the persist: session.
 
-import { app, BrowserWindow, net, session, webContents } from 'electron';
+import { app, BrowserWindow, session, webContents } from 'electron';
 import path from 'path';
 import { mkdirSync } from 'fs';
 import { UserscriptManager } from './userscript-manager';
@@ -75,24 +75,6 @@ let scriptStore: ScriptStore | null = null;
 let backgroundRuntime: BackgroundRuntime | null = null;
 let webRequestObserver: WebRequestObserver | null = null;
 
-function fetchText(url: string, persist: Electron.Session): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const request = net.request({ url, redirect: 'follow', session: persist, useSessionCookies: true });
-    request.on('response', (response) => {
-      if (response.statusCode && response.statusCode >= 400) {
-        try { (response as unknown as { resume(): void }).resume(); } catch { /* ignore */ }
-        reject(new Error(`require fetch failed: HTTP ${response.statusCode}`));
-        return;
-      }
-      const chunks: Buffer[] = [];
-      response.on('data', (chunk: Buffer) => chunks.push(chunk));
-      response.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    });
-    request.on('error', (error) => reject(error));
-    request.end();
-  });
-}
-
 // Broadcast a change signal to every window so open management pages /
 // sidebar panels refresh without a restart (single-source-of-truth is the
 // store; the renderer just re-queries).
@@ -107,9 +89,15 @@ function broadcastUserscriptsChanged(): void {
 function reloadManagerScripts(): void {
   if (!manager || !scriptStore) return;
   manager.loadScripts(scriptStore.list());
-  // @match rules drive GM_webRequest event filtering: refresh after every change.
+  // Full metadata rules drive GM_webRequest filtering; clear removed scripts too.
+  webRequestObserver?.clearMatches();
   for (const script of scriptStore.list()) {
-    webRequestObserver?.setMatch(script.id, script.metadata.match);
+    webRequestObserver?.setMatch(script.id, {
+      match: script.metadata.match,
+      include: script.metadata.include,
+      exclude: script.metadata.exclude,
+      excludeMatch: script.metadata.excludeMatch,
+    });
   }
   // Script set changed → sync the background window pool (create/destroy
   // per-script windows; new wcs re-query get-config).
@@ -120,9 +108,6 @@ function reloadManagerScripts(): void {
 export function initUserscriptManager(): UserscriptManager {
   if (manager) return manager;
   const persist = session.fromPartition('persist:');
-  const requireCache = new RequireCache({
-    fetcher: (url) => fetchText(url, persist),
-  });
   // 容量配置来自设置页(config store);applyCapacityConfig 支持保存后热更新
   const cfg = loadConfig();
   requests = new GmRequestService({
@@ -133,6 +118,26 @@ export function initUserscriptManager(): UserscriptManager {
     defaultTimeoutMs: cfg.userscriptTimeoutSeconds * 1000,
     maxConcurrentPerScript: cfg.userscriptMaxConcurrentPerScript,
     maxConcurrentGlobal: cfg.userscriptMaxConcurrentGlobal,
+  });
+  // @require/@resource use the same redirect/address validation as GM XHR,
+  // but a separate, deliberately small capacity pool and no loopback grant.
+  const requireRequests = new GmRequestService({
+    session: persist,
+    allowedLoopbackHosts: [],
+    maxRedirects: 5,
+    maxResponseBytes: 512 * 1024,
+    defaultTimeoutMs: 15_000,
+    maxConcurrentPerScript: 4,
+    maxConcurrentGlobal: 4,
+  });
+  const requireCache = new RequireCache({
+    maxTotalBytes: 512 * 1024,
+    fetcher: async (url) => {
+      const result = await requireRequests.request(-2, '__require__', url, ['*'], { method: 'GET', url });
+      if (!result.ok || !result.response) throw new Error(result.error ?? 'require fetch failed');
+      if (result.response.status >= 400) throw new Error(`require fetch failed: HTTP ${result.response.status}`);
+      return result.response.responseText;
+    },
   });
   const downloadDir = path.join(app.getPath('userData'), 'userscript-downloads');
   mkdirSync(downloadDir, { recursive: true });

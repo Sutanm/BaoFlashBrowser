@@ -6,15 +6,19 @@
 
 const { spawnSync } = require('child_process');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
 
 const ROOT = path.join(__dirname, '..');
 const NODE = process.execPath;
 const ELECTRON_CLI = path.join(ROOT, 'node_modules', 'electron', 'cli.js');
 const SMOKE_TIMEOUT_MS = 5 * 60 * 1000;
+const SMOKE_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'bao-userscript-smokes-'));
+const SMOKE_ENV = { ...process.env, BAO_SMOKE_USER_DATA: SMOKE_USER_DATA };
 
 function run(label, args) {
   console.log(`\n===== ${label} =====`);
-  const result = spawnSync(NODE, args, { cwd: ROOT, stdio: 'inherit', timeout: SMOKE_TIMEOUT_MS });
+  const result = spawnSync(NODE, args, { cwd: ROOT, stdio: 'inherit', timeout: SMOKE_TIMEOUT_MS, env: SMOKE_ENV });
   if (result.error) {
     console.error(`[run-smokes] ${label} spawn error: ${result.error.message}`);
     return false;
@@ -54,7 +58,9 @@ for (const [label, step] of steps) {
 console.log(`\n===== run-smokes summary =====`);
 if (failures.length === 0) {
   console.log('[run-smokes] ALL PASS');
+  try { fs.rmSync(SMOKE_USER_DATA, { recursive: true, force: true }); } catch { /* best effort */ }
   process.exit(0);
 }
 console.error(`[run-smokes] FAILURES: ${failures.join(', ')}`);
+try { fs.rmSync(SMOKE_USER_DATA, { recursive: true, force: true }); } catch { /* best effort */ }
 process.exit(1);

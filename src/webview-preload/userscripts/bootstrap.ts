@@ -7,7 +7,7 @@ import { ipcRenderer, webFrame } from 'electron';
 import type { FrameSnapshot, GmWebRequestEvent } from '../../shared/userscript-types';
 import { scheduleScripts } from './scheduler';
 import { executeUserscript } from './sandbox';
-import { createGmApi, type GmApi } from './gm-api';
+import { createGmApi, grantGmApi, type GmApi, type GrantedGmApi } from './gm-api';
 import { createUnsafeWindowProxy } from './unsafe-proxy';
 import { PAGE_BRIDGE_SOURCE, BRIDGE_MARKER } from './page-bridge';
 
@@ -84,6 +84,7 @@ export function initUserscriptRuntime(): void {
   }
 
   const gmByScript = new Map<string, GmApi>();
+  const grantedByScript = new Map<string, GrantedGmApi>();
   for (const script of scripts) {
     const gm = createGmApi({
       script,
@@ -98,6 +99,7 @@ export function initUserscriptRuntime(): void {
       },
     });
     gmByScript.set(script.id, gm);
+    grantedByScript.set(script.id, grantGmApi(gm, script.info?.grant));
   }
 
   ipcRenderer.on('userscript:menu-invoke', (_event, raw: unknown) => {
@@ -140,15 +142,15 @@ export function initUserscriptRuntime(): void {
   scheduleScripts(scripts, {
     executeScript: (script, runAt) => {
       report('script-start', { scriptId: script.id, runAt });
-      const gm = gmByScript.get(script.id);
+      const granted = grantedByScript.get(script.id);
       const result = executeUserscript(script.source, {
         mode: mode as 'ppapi' | 'ruffle',
-        unsafeWindow,
+        unsafeWindow: granted?.unsafeWindow ? unsafeWindow : undefined,
         window,
         document,
-        GM: (gm ?? {}) as unknown as Record<string, unknown>,
-        GM_info: gm?.info ?? {},
-        legacyGm: gm?.legacy ?? {},
+        GM: granted?.modern ?? {},
+        GM_info: granted?.info,
+        legacyGm: granted?.legacy ?? {},
       });
       report(result.ok ? 'script-complete' : 'script-error', {
         scriptId: script.id,

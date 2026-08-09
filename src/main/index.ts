@@ -43,6 +43,13 @@ function bootstrap(): void {
   const config = loadConfig();
   initializeSessionRecovery();
 
+  // Chromium 87's Windows spellchecker can derive corrupt dictionary paths
+  // on newer Windows builds, leaving random Unicode folders beside the app.
+  // The browser does not offer spellchecking, so disable the feature globally.
+  if (process.platform === 'win32') {
+    app.commandLine.appendSwitch('disable-features', 'WinUseBrowserSpellChecker');
+  }
+
   if (process.platform === 'linux') {
     app.commandLine.appendSwitch('no-sandbox');
     app.commandLine.appendSwitch('--enable-gpu-rasterization');

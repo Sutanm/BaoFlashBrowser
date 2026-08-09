@@ -10,6 +10,7 @@ const ALLOWED_ON_CHANNELS = new Set([
   'shortcut',
   'password:captured', 'password:changed', 'password:filled',
   'userscripts:changed',
+  'userscript:open-tab',
 ]);
 
 const ALLOWED_INVOKE_CHANNELS = new Set([

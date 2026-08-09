@@ -98,9 +98,13 @@ export function createBackgroundRuntime(options: BackgroundRuntimeOptions): Back
       backgroundScriptId: state.scriptId,
     });
     win.webContents.on('render-process-gone', () => {
+      // Ignore a late event from a window that was intentionally replaced.
+      if (state.window !== win) return;
+      // Clear/destroy the crashed instance before scheduling its replacement;
+      // otherwise spawn() sees a non-destroyed window and returns early.
+      destroy(state);
       const record = state.tracker.record(state.scriptId);
       if (record.shouldStop) {
-        destroy(state);
         state.stopped = true;
         return;
       }
@@ -117,11 +121,12 @@ export function createBackgroundRuntime(options: BackgroundRuntimeOptions): Back
       clearTimeout(state.backoffTimer);
       state.backoffTimer = null;
     }
-    if (state.window && !state.window.isDestroyed()) {
-      options.manager.unregisterView(state.window.webContents.id);
-      state.window.destroy();
-    }
+    const win = state.window;
     state.window = null;
+    if (win && !win.isDestroyed()) {
+      options.manager.unregisterView(win.webContents.id);
+      win.destroy();
+    }
   };
 
   const start = (): void => {

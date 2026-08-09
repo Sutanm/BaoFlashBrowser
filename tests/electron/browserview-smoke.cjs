@@ -2,6 +2,7 @@ const { app, BrowserView, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 
 if (process.platform === 'linux') app.commandLine.appendSwitch('no-sandbox');
+if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'WinUseBrowserSpellChecker');
 
 const timeout = setTimeout(() => {
   console.error('[smoke] timed out');

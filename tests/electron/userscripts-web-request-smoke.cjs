@@ -4,10 +4,14 @@
 const { app, BrowserView, BrowserWindow, ipcMain, session } = require('electron');
 const http = require('http');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
 
 if (process.platform === 'linux') app.commandLine.appendSwitch('no-sandbox');
+if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'WinUseBrowserSpellChecker');
 app.on('window-all-closed', () => {});
-app.setPath('userData', path.join(app.getPath('appData'), 'bao-flash-browser'));
+const USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'userscripts-web-request-'));
+app.setPath('userData', USER_DATA);
 
 const failures = [];
 function check(name, ok, detail) {
@@ -115,8 +119,8 @@ app.whenReady().then(async () => {
   await new Promise((resolve) => setTimeout(resolve, 1500));
 
   // before-request:注入事件断言 @match 过滤 + query 脱敏
-  observer.notifyBeforeRequest({ url: `${base}/api/data?token=secret`, method: 'GET' });
-  observer.notifyBeforeRequest({ url: 'https://unmatched.example/api?x=1', method: 'GET' }); // 不匹配 @match → 不应到达
+  observer.notifyBeforeRequest({ webContentsId: view.webContents.id, url: `${base}/api/data?token=secret`, method: 'GET' });
+  observer.notifyBeforeRequest({ webContentsId: view.webContents.id, url: 'https://unmatched.example/api?x=1', method: 'GET' }); // 不匹配 @match → 不应到达
   const before = await waitFor(() => manager.getValuesFor(view.webContents.id, fixtureId)['wr-before'], 5000);
   check('before-request delivered', typeof before === 'string' && before.includes('before-request'), before);
   const redacted = before ? JSON.parse(before) : null;
@@ -132,6 +136,7 @@ app.whenReady().then(async () => {
   mod.uninstallUserscript(fixtureId);
   host.destroy();
   srv.close();
+  try { fs.rmSync(USER_DATA, { recursive: true, force: true }); } catch { /* best effort */ }
   console.log(`[wr-smoke] ${failures.length === 0 ? 'ALL PASS' : 'FAILURES: ' + failures.join(', ')}`);
   app.exit(failures.length === 0 ? 0 : 1);
 });

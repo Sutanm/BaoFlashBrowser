@@ -6,10 +6,13 @@ const { app, ipcMain, webContents } = require('electron');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 if (process.platform === 'linux') app.commandLine.appendSwitch('no-sandbox');
+if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'WinUseBrowserSpellChecker');
 app.on('window-all-closed', () => {});
-app.setPath('userData', path.join(app.getPath('appData'), 'bao-flash-browser'));
+const USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'background-script-smoke-'));
+app.setPath('userData', USER_DATA);
 
 const failures = [];
 function check(name, ok, detail) {
@@ -42,6 +45,7 @@ const NO_CONNECT_SOURCE = (port) => `// ==UserScript==
 // @background
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
+// @grant        GM_setValue
 // @run-at       document-end
 // ==/UserScript==
 (function () {
@@ -121,7 +125,7 @@ app.whenReady().then(async () => {
     return requests.request(event.sender.id, raw.scriptId, raw.pageUrl ?? '', metadata.metadata.connect, raw.details, raw.localId);
   });
   ipcMain.on('userscript:xhr-abort', (event, payload) => {
-    mod.getRequestService()?.abort(event.sender.id, payload?.localId);
+    mod.getRequestService()?.abort(event.sender.id, String(payload?.scriptId || ''), payload?.localId);
   });
   ipcMain.on('userscript:log', () => {});
 
@@ -137,7 +141,7 @@ app.whenReady().then(async () => {
   const demo = mod.installUserscript(fs.readFileSync(BG_FIXTURE_PATH, 'utf8'));
   check('install background-demo', demo.ok === true, demo.ok ? demo.script.id : demo);
   const bgId = demo.ok ? demo.script.id : 'missing';
-  const wcA = await waitFor(() => (wcCount() === 1 ? runtime().getWcIds()[0] : null), 10000);
+  let wcA = await waitFor(() => (wcCount() === 1 ? runtime().getWcIds()[0] : null), 10000);
   check('one window after first install', wcA != null, wcCount());
 
   // 报告含 phase bootstrap 且 detail.scripts 含 bg 脚本(mode ppapi)
@@ -183,6 +187,16 @@ app.whenReady().then(async () => {
   const distinct = new Set(samples.filter((v) => v !== undefined));
   check('bg interval keeps ticking', distinct.size >= 2 && samples[samples.length - 1] !== undefined, { tick1, samples: [samples[0], samples[samples.length - 1]] });
 
+  // Crash recovery must destroy/clear the dead instance before backoff spawn.
+  const crashedWc = wcA;
+  webContents.fromId(crashedWc)?.forcefullyCrashRenderer();
+  const recoveredWc = await waitFor(() => {
+    const ids = runtime().getWcIds();
+    return ids.length === 1 && ids[0] !== crashedWc ? ids[0] : null;
+  }, 10000);
+  check('crashed background window is recreated after backoff', recoveredWc != null, { crashedWc, recoveredWc });
+  if (recoveredWc != null) wcA = recoveredWc;
+
   // 5. 第二个 bg 脚本 → 两个窗口,互不干扰
   const demo2 = mod.installUserscript(DEMO2_SOURCE);
   check('install background-demo2', demo2.ok === true, demo2.ok ? demo2.script.id : demo2);
@@ -221,6 +235,8 @@ app.whenReady().then(async () => {
   mod.uninstallUserscript(bgId);
   mod.uninstallUserscript(bg2Id);
   mod.uninstallUserscript(ncId);
+  runtime().stop();
+  try { fs.rmSync(USER_DATA, { recursive: true, force: true }); } catch { /* best effort */ }
 
   console.log(`[bg-smoke] ${failures.length === 0 ? 'ALL PASS' : 'FAILURES: ' + failures.join(', ')}`);
   app.exit(failures.length === 0 ? 0 : 1);

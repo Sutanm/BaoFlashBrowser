@@ -17,12 +17,13 @@ export interface WebRequestRegistration {
 
 export interface WebRequestObserver {
   attach(sess: Electron.Session): void;
-  notifyBeforeRequest(details: { url: string; method: string }): void;
+  notifyBeforeRequest(details: { url: string; method: string; webContentsId: number }): void;
   register(r: WebRequestRegistration): void;
   unregister(wcId: number, documentId: string, scriptId: string): void;
   /** Drop every registration belonging to a destroyed view. */
   unregisterForWc(wcId: number): void;
-  setMatch(scriptId: string, match: string[]): void;
+  setMatch(scriptId: string, rules: { match: string[]; include: string[]; exclude: string[]; excludeMatch: string[] }): void;
+  clearMatches(): void;
   setSend(send: (wcId: number, channel: string, payload: unknown) => void): void;
 }
 
@@ -34,9 +35,10 @@ export function createWebRequestObserver(): WebRequestObserver {
 
   const dispatch = (
     phase: GmWebRequestEvent['phase'],
-    details: { url: string; method: string; statusCode?: number; error?: string },
+    details: { url: string; method: string; webContentsId: number; statusCode?: number; error?: string },
   ): void => {
-    for (const [key, reg] of Array.from(registrations)) {
+    for (const [, reg] of Array.from(registrations)) {
+      if (reg.wcId !== details.webContentsId) continue;
       const rules = matches.get(reg.scriptId);
       if (!rules || !matchesUrl(rules, details.url)) continue;
       const event: GmWebRequestEvent = {
@@ -65,6 +67,7 @@ export function createWebRequestObserver(): WebRequestObserver {
         dispatch('completed', {
           url: String(details.url ?? ''),
           method: String(details.method ?? ''),
+          webContentsId: Number(details.webContentsId),
           statusCode: details.statusCode,
         });
       });
@@ -72,12 +75,13 @@ export function createWebRequestObserver(): WebRequestObserver {
         dispatch('error-occurred', {
           url: String(details.url ?? ''),
           method: String(details.method ?? ''),
+          webContentsId: Number(details.webContentsId),
           error: String(details.error ?? ''),
         });
       });
     },
     notifyBeforeRequest(details) {
-      dispatch('before-request', { url: details.url, method: details.method });
+      dispatch('before-request', details);
     },
     register(r) {
       registrations.set(`${r.wcId}:${r.documentId}:${r.scriptId}`, r);
@@ -90,8 +94,11 @@ export function createWebRequestObserver(): WebRequestObserver {
         if (r.wcId === wcId) registrations.delete(key);
       }
     },
-    setMatch(scriptId, match) {
-      matches.set(scriptId, compileRules({ match }));
+    setMatch(scriptId, rules) {
+      matches.set(scriptId, compileRules(rules));
+    },
+    clearMatches() {
+      matches.clear();
     },
     setSend(fn) {
       send = fn;

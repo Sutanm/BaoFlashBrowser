@@ -159,7 +159,11 @@ export function applyCompatibilitySessionConfig(sess: Session): void {
       } catch { /* let malformed/unexpected requests continue unchanged */ }
       // GM_webRequest observation: dispatch to interested scripts, never intercept.
       try {
-        getWebRequestObserver()?.notifyBeforeRequest({ url: details.url, method: details.method ?? 'GET' });
+        getWebRequestObserver()?.notifyBeforeRequest({
+          url: details.url,
+          method: details.method ?? 'GET',
+          webContentsId: Number(details.webContentsId),
+        });
       } catch { /* observation must never break the request */ }
       callback({});
     },

@@ -123,6 +123,11 @@ const AppInner: React.FC = () => {
   const tm = useTabManager(calcBoundsRef);
   const { tabs, activeTabId, activeTab, addressUrl, createTab, closeTab, switchTab, updateTab, handleNavigate, zoomIn, zoomOut, zoomReset } = tm;
 
+  useEffect(() => window.electronAPI.on('userscript:open-tab', (payload: unknown) => {
+    const url = (payload as { url?: unknown })?.url;
+    if (typeof url === 'string') createTab(url);
+  }), [createTab]);
+
   // --- Download listener hook ---
   useDownloadListener();
   usePasswordListener();

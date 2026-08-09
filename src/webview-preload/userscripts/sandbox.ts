@@ -53,7 +53,7 @@ export interface SandboxHost {
   window: unknown;
   document: unknown;
   GM: Record<string, unknown>;
-  GM_info: Record<string, unknown>;
+  GM_info: unknown;
   legacyGm: Record<string, unknown>;
 }
 

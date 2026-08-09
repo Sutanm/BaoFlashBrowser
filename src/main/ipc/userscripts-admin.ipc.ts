@@ -23,33 +23,66 @@ import {
   applyUpdate,
 } from '../modules/userscripts';
 import { parseUserscriptMetadata } from '../modules/userscripts/userscript-parser';
+import { DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT_MS, isBlockedUrl } from '../modules/userscripts/userscript-request';
 
 const MAX_INSTALL_SOURCE_BYTES = 2 * 1024 * 1024;
 
 function fetchInstallSource(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const request = net.request({ url, redirect: 'follow' });
+    if (isBlockedUrl(url, ['127.0.0.1', 'localhost'])) {
+      reject(new Error('address-blocked'));
+      return;
+    }
+    const request = net.request({ url, redirect: 'manual' });
     let received = 0;
+    let redirects = 0;
+    let settled = false;
     const chunks: Buffer[] = [];
+    const finish = (error?: Error, source?: string): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(source ?? '');
+    };
+    const timer = setTimeout(() => {
+      try { request.abort(); } catch { /* ignore */ }
+      finish(new Error('timeout'));
+    }, DEFAULT_TIMEOUT_MS);
+    request.on('redirect', (_status: number, _method: string, redirectUrl: string) => {
+      redirects += 1;
+      if (redirects > DEFAULT_MAX_REDIRECTS) {
+        try { request.abort(); } catch { /* ignore */ }
+        finish(new Error('redirect-limit'));
+        return;
+      }
+      if (isBlockedUrl(redirectUrl, ['127.0.0.1', 'localhost'])) {
+        try { request.abort(); } catch { /* ignore */ }
+        finish(new Error('address-blocked'));
+        return;
+      }
+      try { (request as unknown as { followRedirect(): void }).followRedirect(); }
+      catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
+    });
     request.on('response', (response) => {
       if (response.statusCode && response.statusCode >= 400) {
         try { (response as unknown as { resume(): void }).resume(); } catch { /* ignore */ }
-        reject(new Error(`HTTP ${response.statusCode}`));
+        finish(new Error(`HTTP ${response.statusCode}`));
         return;
       }
       response.on('data', (chunk: Buffer) => {
         received += chunk.length;
         if (received > MAX_INSTALL_SOURCE_BYTES) {
           try { request.abort(); } catch { /* ignore */ }
-          reject(new Error(`source exceeds ${MAX_INSTALL_SOURCE_BYTES} bytes`));
+          finish(new Error(`source exceeds ${MAX_INSTALL_SOURCE_BYTES} bytes`));
           return;
         }
         chunks.push(chunk);
       });
-      response.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      response.on('end', () => finish(undefined, Buffer.concat(chunks).toString('utf8')));
     });
-    request.on('error', (error) => reject(error));
-    request.end();
+    request.on('error', (error) => finish(error));
+    try { request.end(); } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
   });
 }
 

@@ -138,6 +138,7 @@ class TabManager {
         contextIsolation: !tab.isRuffle,
         nodeIntegration: false,
         nodeIntegrationInSubFrames: true,   // userscript runtime needs subframe preload
+        spellcheck: false,
         partition: 'persist:',
       },
     });

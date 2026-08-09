@@ -59,6 +59,61 @@ export interface GmApi {
   legacy: Record<string, unknown>;
 }
 
+export interface GrantedGmApi {
+  modern: Record<string, unknown>;
+  legacy: Record<string, unknown>;
+  info: Record<string, unknown> | undefined;
+  unsafeWindow: boolean;
+}
+
+// Metadata permissions are an execution boundary, not merely UI metadata.
+// Accept both classic (`GM_getValue`) and modern (`GM.getValue`) spellings,
+// while exposing only the capabilities the script declared.
+export function grantGmApi(api: GmApi, rawGrants: string[] | undefined): GrantedGmApi {
+  const grants = new Set((rawGrants ?? []).map((grant) => String(grant).trim()));
+  const allowed = (legacy: string, modern: string): boolean =>
+    grants.has(legacy) || grants.has(`GM.${modern}`);
+  const modern: Record<string, unknown> = {};
+  const legacy: Record<string, unknown> = {};
+  const expose = (legacyName: string, modernName: string, value: unknown, aliases: string[] = []): void => {
+    if (!allowed(legacyName, modernName)) return;
+    legacy[legacyName] = value;
+    modern[modernName] = value;
+    for (const alias of aliases) modern[alias] = value;
+  };
+
+  expose('GM_getValue', 'getValue', api.getValue);
+  expose('GM_setValue', 'setValue', api.setValue);
+  expose('GM_deleteValue', 'deleteValue', api.deleteValue);
+  expose('GM_listValues', 'listValues', api.listValues);
+  expose('GM_getValues', 'getValues', api.getValues);
+  expose('GM_getResourceText', 'getResourceText', api.getResourceText);
+  expose('GM_getResourceURL', 'getResourceUrl', api.getResourceURL, ['getResourceURL']);
+  expose('GM_addStyle', 'addStyle', api.addStyle);
+  expose('GM_addElement', 'addElement', api.addElement);
+  expose('GM_registerMenuCommand', 'registerMenuCommand', api.registerMenuCommand);
+  expose('GM_unregisterMenuCommand', 'unregisterMenuCommand', api.unregisterMenuCommand);
+  expose('GM_openInTab', 'openInTab', api.openInTab);
+  expose('GM_xmlhttpRequest', 'xmlHttpRequest', api.xmlhttpRequest, ['xmlhttpRequest']);
+  expose('GM_download', 'download', api.download);
+  expose('GM_addValueChangeListener', 'addValueChangeListener', api.addValueChangeListener);
+  expose('GM_removeValueChangeListener', 'removeValueChangeListener', api.removeValueChangeListener);
+  expose('GM_setClipboard', 'setClipboard', api.setClipboard);
+  expose('GM_notification', 'notification', api.notification);
+  expose('GM_log', 'log', api.log);
+  expose('GM_cookie', 'cookie', api.cookie);
+  expose('GM_webRequest', 'webRequest', api.webRequest);
+
+  const infoAllowed = grants.has('GM_info') || grants.has('GM.info');
+  if (infoAllowed) modern.info = api.info;
+  return {
+    modern,
+    legacy,
+    info: infoAllowed ? api.info : undefined,
+    unsafeWindow: grants.has('unsafeWindow'),
+  };
+}
+
 function applyAttributes(element: HTMLElement, attributes: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(attributes)) {
     if (typeof value === 'function') {
@@ -73,7 +128,7 @@ export function createGmApi(context: GmApiContext): GmApi {
   const { script, documentId, isMainFrame, values, resources, bridge, flashRuntime } = context;
   let nextCommandId = 1;
   const menuCallbacks = new Map<number, () => void>();
-  let openInTabCalled = false;
+  let openedTabCount = 0;
 
   const getValue = (key: string, fallback?: unknown): unknown => {
     const keyText = String(key);
@@ -316,9 +371,11 @@ export function createGmApi(context: GmApiContext): GmApi {
   };
 
   const openInTab = (url: string, _openInBackground?: boolean): void => {
-    if (openInTabCalled) return;
-    openInTabCalled = true;
-    bridge.send('userscript:open-in-tab', { scriptId: script.id, url: String(url).slice(0, 2048) });
+    if (openedTabCount >= 10) return;
+    let target = '';
+    try { target = new URL(String(url), window.location.href).toString(); } catch { return; }
+    openedTabCount += 1;
+    bridge.send('userscript:open-in-tab', { scriptId: script.id, url: target.slice(0, 2048) });
   };
 
   // --- GM_xmlhttpRequest -----------------------------------------------------

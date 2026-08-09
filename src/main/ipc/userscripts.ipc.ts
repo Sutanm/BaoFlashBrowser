@@ -4,7 +4,7 @@
 // can be set; async channels that need the sender id use ipcMain.handle with
 // safeParse directly, mirroring tabs.ipc.ts's ruffleDiagnostic pattern).
 
-import { clipboard, ipcMain, Notification } from 'electron';
+import { BrowserWindow, clipboard, ipcMain, Notification } from 'electron';
 import log from 'electron-log';
 import { z } from 'zod';
 import { registerValidatedListener, createValidatedHandler } from '../utils/ipc-wrapper';
@@ -119,7 +119,13 @@ export function registerUserscriptsIPC(): void {
     'userscript:open-in-tab',
     z.object({ scriptId: z.string(), url: z.string() }),
     (event, payload) => {
-      manager()?.openInTab(event.sender.id, payload.scriptId, payload.url);
+      let target: URL;
+      try { target = new URL(payload.url); } catch { return; }
+      if (!['http:', 'https:'].includes(target.protocol) && target.toString() !== 'about:blank') return;
+      if (!manager()?.openInTab(event.sender.id, payload.scriptId, target.toString())) return;
+      const host = event.sender.hostWebContents
+        ?? BrowserWindow.getAllWindows().find((win) => win.isVisible() && !win.isDestroyed())?.webContents;
+      host?.send('userscript:open-tab', { url: target.toString() });
     },
   );
 
@@ -237,29 +243,29 @@ export function registerUserscriptsIPC(): void {
   ipcMain.handle('userscript:download', async (event, raw: unknown) => {
     const active = manager();
     const service = downloads();
-    const parsed = z.object({ scriptId: z.string(), pageUrl: z.string(), details: downloadDetailsSchema, localId: z.number() }).safeParse(raw);
+    const parsed = z.object({ scriptId: z.string(), pageUrl: z.string(), details: downloadDetailsSchema, localId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).safeParse(raw);
     if (!active || !service || !parsed.success) return { ok: false, error: 'not-ready' };
     const metadata = active.getScriptMetadata(parsed.data.scriptId);
     if (!metadata) return { ok: false, error: 'invalid-arguments' };
     return service.download(event.sender.id, parsed.data.scriptId, parsed.data.pageUrl, metadata.metadata.connect, parsed.data.details, parsed.data.localId);
   });
 
-  registerValidatedListener('userscript:download-abort', z.object({ localId: z.number() }), (event, payload) => {
-    downloads()?.abort(event.sender.id, payload.localId);
+  registerValidatedListener('userscript:download-abort', z.object({ scriptId: z.string(), localId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }), (event, payload) => {
+    downloads()?.abort(event.sender.id, payload.scriptId, payload.localId);
   });
 
   ipcMain.handle('userscript:xhr-request', async (event, raw: unknown) => {
     const active = manager();
     const service = requests();
-    const parsed = z.object({ scriptId: z.string(), pageUrl: z.string(), details: xhrDetailsSchema, localId: z.number() }).safeParse(raw);
+    const parsed = z.object({ scriptId: z.string(), pageUrl: z.string(), details: xhrDetailsSchema, localId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).safeParse(raw);
     if (!active || !service || !parsed.success) return { ok: false, error: 'not-ready' };
     const metadata = active.getScriptMetadata(parsed.data.scriptId);
     if (!metadata) return { ok: false, error: 'invalid-arguments', errorMessage: 'unknown script' };
     return service.request(event.sender.id, parsed.data.scriptId, parsed.data.pageUrl, metadata.metadata.connect, parsed.data.details, parsed.data.localId);
   });
 
-  registerValidatedListener('userscript:xhr-abort', z.object({ localId: z.number() }), (event, payload) => {
-    requests()?.abort(event.sender.id, payload.localId);
+  registerValidatedListener('userscript:xhr-abort', z.object({ scriptId: z.string(), localId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }), (event, payload) => {
+    requests()?.abort(event.sender.id, payload.scriptId, payload.localId);
   });
 
   // GM_cookie READ-ONLY (list/get). Host gating = @connect list of the script.
