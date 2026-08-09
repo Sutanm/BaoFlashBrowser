@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import TopBar from './components/layout/TopBar';
 import DrawerSidebar from './components/layout/DrawerSidebar';
+import { isSidebarPanel, SIDEBAR_WIDTH } from './components/layout/DrawerSidebar';
 import NewTabPage from './components/newtab/NewTabPage';
 import UserscriptsPage from './components/userscripts/UserscriptsPage';
+import PasswordsPanel from './components/panels/PasswordsPanel';
+import SettingsPanel from './components/panels/SettingsPanel';
 import LoadingProgress from './components/overlays/LoadingProgress';
 import FindBar from './components/overlays/FindBar';
 import { useShortcut } from './hooks/useShortcut';
@@ -18,6 +21,8 @@ import { isNewtabUrl } from './services/url-utils';
 import TypesafeI18n, { useI18nContext } from './i18n/i18n-react';
 import { loadAllLocales } from './i18n/i18n-util.sync';
 import { isLocale } from './i18n/i18n-util';
+import { computeBrowserViewBounds } from './services/browserview-bounds';
+import { ArrowLeft } from 'lucide-react';
 
 const AppInner: React.FC = () => {
   const { LL, setLocale } = useI18nContext();
@@ -44,80 +49,42 @@ const AppInner: React.FC = () => {
     }
   }, [settings.language, setLocale]);
 
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [findBarVisible, setFindBarVisible] = useState(false);
+  const lastSidebarPanelRef = useRef<'favorites' | 'history' | 'downloads'>('favorites');
+  const sidebarOpen = isSidebarPanel(activePanel);
+
+  useEffect(() => {
+    if (isSidebarPanel(activePanel)) lastSidebarPanelRef.current = activePanel;
+  }, [activePanel]);
 
   // --- BrowserView bounds ---
   const bvAreaRef = useRef<HTMLDivElement>(null);
-  const bvAnimRef = useRef(0);
-  const bvAnimatingRef = useRef(false);
 
-  const calcBounds = useCallback((animated = false) => {
+  const calcBounds = useCallback((_animated = false) => {
     if (!bvAreaRef.current) return;
     const r = bvAreaRef.current.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) {
       window.electronAPI.tab.setBounds(-9999, -9999, 1, 1);
       return;
     }
-    const targetX = (!sidebarCollapsed && activePanel !== null) ? 280 : 0;
-
-    if (!animated) {
-      if (bvAnimatingRef.current) return; // 动画中跳过非动画调用，避免频闪
-      window.electronAPI.tab.setBounds(
-        Math.round(r.x + targetX),
-        Math.round(r.y),
-        Math.round(r.width),
-        Math.round(r.height),
-      );
-      return;
-    }
-
-    // Animate BrowserView x position over 250ms to match drawer CSS transition
-    cancelAnimationFrame(bvAnimRef.current);
-    bvAnimatingRef.current = true;
-    const startX = (!sidebarCollapsed && activePanel !== null) ? 0 : 280;
-    const startTime = performance.now();
-    const duration = 250;
-
-    const step = (now: number) => {
-      const elapsed = now - startTime;
-      const t = Math.min(elapsed / duration, 1);
-      // ease-out cubic
-      const ease = 1 - Math.pow(1 - t, 3);
-      const x = Math.round(r.x + startX + (targetX - startX) * ease);
-      window.electronAPI.tab.setBounds(x, Math.round(r.y), Math.round(r.width), Math.round(r.height));
-      if (t < 1) {
-        bvAnimRef.current = requestAnimationFrame(step);
-      } else {
-        bvAnimatingRef.current = false;
-      }
-    };
-    bvAnimRef.current = requestAnimationFrame(step);
-  }, [activePanel, sidebarCollapsed]);
+    const bounds = computeBrowserViewBounds(r, sidebarOpen ? SIDEBAR_WIDTH : 0);
+    window.electronAPI.tab.setBounds(bounds.x, bounds.y, bounds.width, bounds.height);
+  }, [sidebarOpen]);
 
   const calcBoundsRef = useRef(calcBounds);
   useEffect(() => { calcBoundsRef.current = calcBounds; });
 
   useEffect(() => {
-    if (!bvAnimatingRef.current) calcBoundsRef.current(false);
+    calcBoundsRef.current(false);
     const area = bvAreaRef.current;
-    const onResize = () => { if (!bvAnimatingRef.current) calcBoundsRef.current(false); };
+    const onResize = () => calcBoundsRef.current(false);
     const ro = new ResizeObserver(onResize);
     if (area) ro.observe(area);
     window.addEventListener('resize', onResize);
     return () => { ro.disconnect(); window.removeEventListener('resize', onResize); };
   }, [calcBounds, findBarVisible]);
 
-  // Animate BrowserView when drawer opens/closes (not on panel switch)
-  const prevDrawerOpen = useRef(false);
-  useEffect(() => {
-    const isOpen = activePanel !== null;
-    if (prevDrawerOpen.current === isOpen) return;
-    prevDrawerOpen.current = isOpen;
-    calcBoundsRef.current(true);
-    const timer = setTimeout(() => calcBoundsRef.current(false), 300);
-    return () => clearTimeout(timer);
-  }, [activePanel]);
+  useEffect(() => { calcBoundsRef.current(false); }, [sidebarOpen]);
 
   // --- Tab manager hook (extracted from App.tsx) ---
   const tm = useTabManager(calcBoundsRef);
@@ -180,6 +147,22 @@ const AppInner: React.FC = () => {
   const isOnNewTab = !activeTab || activeTab.url === 'about:newtab';
   const isOnUserscripts = activeTab?.url === 'about:userscripts';
   const isCrashed = activeTab?.crashed === true;
+  const fullPagePanel = activePanel === 'settings' || activePanel === 'passwords' || activePanel === 'userscripts'
+    ? activePanel
+    : null;
+  const browserViewHidden = isOnNewTab || isOnUserscripts || isCrashed || fullPagePanel !== null;
+
+  useEffect(() => {
+    if (browserViewHidden) window.electronAPI.tab.setBounds(-9999, -9999, 1, 1);
+    else calcBoundsRef.current(false);
+  }, [browserViewHidden]);
+
+  const toggleMute = () => {
+    if (!activeTabId) return;
+    const newMuted = !activeTab?.isMuted;
+    window.electronAPI.tab.mute(activeTabId, newMuted);
+    updateTab(activeTabId, { isMuted: newMuted });
+  };
 
   return (
     <div className="h-full flex flex-col relative" style={{ background: 'var(--bg-primary)' }}>
@@ -191,13 +174,11 @@ const AppInner: React.FC = () => {
         isLoading={activeTab?.isLoading || false}
         canGoBack={activeTab?.canGoBack || false}
         canGoForward={activeTab?.canGoForward || false}
-        isMuted={activeTab?.isMuted || false}
         isDark={theme === 'dark'}
-        zoomPercent={Math.round((activeTab?.zoomFactor ?? 1) * 100)}
         flashEngineMode={ruffleMode === 'ruffle' ? 'prefer-ruffle' : 'auto'}
         ruffleSource={settings.ruffleSource}
-        sidebarCollapsed={sidebarCollapsed}
-        onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setActivePanel(sidebarOpen ? null : lastSidebarPanelRef.current)}
         onSelectTab={switchTab}
         onCloseTab={closeTab}
         onNewTab={() => createTab()}
@@ -206,13 +187,6 @@ const AppInner: React.FC = () => {
         onForward={() => { if (activeTabId) window.electronAPI.tab.goForward(activeTabId); }}
         onStop={() => { if (activeTabId) window.electronAPI.tab.stop(activeTabId); }}
         onReload={() => { if (activeTabId) window.electronAPI.tab.reload(activeTabId); }}
-        onToggleMute={() => {
-          if (activeTabId) {
-            const newMuted = !activeTab?.isMuted;
-            window.electronAPI.tab.mute(activeTabId, newMuted);
-            updateTab(activeTabId, { isMuted: newMuted });
-          }
-        }}
         onToggleRuffle={handleToggleRuffle}
         onToggleBookmark={() => {
           if (!activeTab?.url || activeTab.url === 'about:newtab') return;
@@ -230,20 +204,14 @@ const AppInner: React.FC = () => {
           });
         }}
         isBookmarked={favorites.some((f) => f.url === activeTab?.url && activeTab?.url && activeTab.url !== 'about:newtab')}
-        onZoomIn={zoomIn}
-        onZoomOut={zoomOut}
-        onZoomReset={zoomReset}
         onReorder={tm.reorderTabs}
       />
 
-      {/* Content area: sidebar icon strip + drawer panel + main content */}
-      <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0, minWidth: 0, position: 'relative' }}>
+      <div className="app-workspace">
         <DrawerSidebar
-          collapsed={sidebarCollapsed}
           currentUrl={activeTab?.url || ''}
           currentTitle={activeTab?.title || ''}
           currentFavicon={activeTab?.favicon}
-          currentTabId={activeTabId}
           onOpenUrl={(url, newTab) => {
             setActivePanel(null);
             if (settings.linkBehavior === 'new-tab' && (newTab || activeTab?.url !== 'about:newtab')) {
@@ -256,16 +224,18 @@ const AppInner: React.FC = () => {
           onZoomIn={zoomIn}
           onZoomOut={zoomOut}
           onZoomReset={zoomReset}
+          isMuted={activeTab?.isMuted || false}
+          onToggleMute={toggleMute}
           downloadCount={activeDownloadCount}
         />
 
-        <div style={{ display: isOnNewTab ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
+        <div style={{ display: isOnNewTab && !fullPagePanel ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
           <NewTabPage onNavigate={handleNavigate} bookmarks={favorites} />
         </div>
-        <div style={{ display: isOnUserscripts ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
+        <div style={{ display: isOnUserscripts && !fullPagePanel ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
           <UserscriptsPage />
         </div>
-        <div style={{ display: isCrashed ? 'flex' : 'none', flex: '1 1 0%', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+        <div style={{ display: isCrashed && !fullPagePanel ? 'flex' : 'none', flex: '1 1 0%', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16, minWidth: 0 }}>
           <div style={{ fontSize: 22, fontWeight: 600 }}>{LL.error.pageCrashed()}</div>
           <button
             type="button"
@@ -275,17 +245,42 @@ const AppInner: React.FC = () => {
             {LL.refresh()}
           </button>
         </div>
-        <div
-          id="browserview-area"
-          ref={bvAreaRef}
-          style={{ display: isOnNewTab || isOnUserscripts || isCrashed ? 'none' : 'flex', flex: '1 1 0%', position: 'relative', flexDirection: 'column' }}
-        >
+        <div className="browserview-column" style={{ display: browserViewHidden ? 'none' : 'flex' }}>
           <FindBar
             visible={findBarVisible && !isOnNewTab}
             onClose={() => setFindBarVisible(false)}
             activeTabId={activeTabId}
           />
+          <div id="browserview-area" ref={bvAreaRef} className="browserview-native-area" />
         </div>
+
+        {fullPagePanel && (
+          <section className="internal-page-shell">
+            <header className="internal-page-header">
+              <button type="button" className="btn-icon" onClick={() => setActivePanel(null)} title={LL.back()}>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <strong>
+                {fullPagePanel === 'settings' && LL.sidebar.settings()}
+                {fullPagePanel === 'passwords' && LL.sidebar.passwords()}
+                {fullPagePanel === 'userscripts' && LL.sidebar.userscripts()}
+              </strong>
+            </header>
+            <div className="internal-page-body">
+              {fullPagePanel === 'settings' && (
+                <SettingsPanel
+                  zoomPercent={Math.round((activeTab?.zoomFactor ?? 1) * 100)}
+                  onZoomIn={zoomIn}
+                  onZoomOut={zoomOut}
+                  onZoomReset={zoomReset}
+                  onOpenUrl={(url) => { setActivePanel(null); createTab(url); }}
+                />
+              )}
+              {fullPagePanel === 'passwords' && <PasswordsPanel />}
+              {fullPagePanel === 'userscripts' && <UserscriptsPage />}
+            </div>
+          </section>
+        )}
       </div>
       <LoadingProgress visible={activeTab?.isLoading ?? false} />
     </div>

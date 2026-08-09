@@ -216,7 +216,8 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
   }, [onOpenUrl]);
 
   return (
-    <div style={{ flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="settings-panel">
+      <div className="settings-grid">
       <div className="panel-card">
         <div className="panel-card-title">{LL.settings.general()}</div>
         <div className="field">
@@ -505,16 +506,11 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
           {exportingDiagnostics ? LL.settings.diagnosticsExporting() : LL.settings.diagnosticsExport()}
         </button>
       </div>
+      </div>
 
       <button
         onClick={handleSave}
-        style={{
-          width: '100%', padding: 10, borderRadius: 10, border: 'none',
-          background: saved ? (saved === 'restart' ? '#f39c12' : '#27ae60') : 'var(--accent)',
-          color: '#fff',
-          fontSize: 13, fontWeight: 500, cursor: 'pointer',
-          transition: 'background 0.3s',
-        }}
+        className={`settings-save-button${saved === 'restart' ? ' restart' : saved ? ' saved' : ''}`}
       >
         {saved === 'restart' ? LL.settings.savedRestartBtn() : saved ? LL.settings.savedBtn() : LL.settings.saveBtn()}
       </button>
