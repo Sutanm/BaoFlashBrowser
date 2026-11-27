@@ -261,9 +261,13 @@ test('指针拖出标签触发跨窗口移交', { timeout: 180_000 }, async () =
     const movedId = moved.id
 
     const tab = shell.getByRole('button', { name: '第一个页面', exact: true })
-    await tab.dispatchEvent('pointerdown', { button: 0, pointerId: 1, screenX: bounds.x + 40, screenY: bounds.y + 12 })
-    await tab.dispatchEvent('pointermove', { button: 0, pointerId: 1, screenX: bounds.x + 120, screenY: bounds.y + 200 })
-    await tab.dispatchEvent('pointerup', { button: 0, pointerId: 1, screenX: bounds.x - 260, screenY: bounds.y + 30 })
+    // move/up 派发在**标签栏容器**上：detach 之后被拖标签会从 DOM 消失，
+    // 再往那个 locator 上派事件会一直等下去（且真实指针捕获也落在容器上）。
+    const strip = shell.locator('.tabs')
+    const pointer = { button: 0, pointerId: 1 }
+    await tab.dispatchEvent('pointerdown', { ...pointer, screenX: bounds.x + 40, screenY: bounds.y + 12 })
+    await strip.dispatchEvent('pointermove', { ...pointer, screenX: bounds.x + 120, screenY: bounds.y + 200 })
+    await strip.dispatchEvent('pointerup', { ...pointer, screenX: bounds.x - 260, screenY: bounds.y + 30 })
 
     const shells = await waitFor(async () => {
       const list = await shellsOf()

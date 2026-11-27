@@ -74,6 +74,19 @@ export type BrowserCommand =
    * 供脚本/测试直接调用；界面一律带上。
    */
   | { type: 'tearoff'; id: number; screenX: number; screenY: number; zone?: TabDropZone }
+  /**
+   * 拖动期把标签摘到"跟随窗口"（Chrome 的 detach 语义）：离开标签栏带就摘出去，
+   * 窗口跟着指针走，松手才定位置。**只有这一步过能力层**——它是这次手势的授权点，
+   * 后面的 move/drop/cancel 都是同一次手势的相位，且此时标签已经不在本源窗口，
+   * 再拿它当能力目标只会得到 `unknown-tab`。
+   */
+  | { type: 'drag-detach'; id: number; screenX: number; screenY: number }
+  /** 跟随窗口的一帧位移（指针动了就报一次）。 */
+  | { type: 'drag-move'; id: number; screenX: number; screenY: number }
+  /** 松手：`zone` 为标签栏带/壳层时回挂源窗口，其余就地落定。 */
+  | { type: 'drag-drop'; id: number; screenX: number; screenY: number; zone: TabDropZone }
+  /** 取消（Esc / `pointercancel`）：标签回源窗口原位。 */
+  | { type: 'drag-cancel'; id: number }
   /** 引擎切换（架构 §3 引擎）：用新 WebContents 重建标签并恢复导航栈。 */
   | { type: 'set-engine'; engine: BrowserEngine }
   /**

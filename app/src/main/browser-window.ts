@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { isWebAddress, placeholderTitle, resolveNavigation, sameDocument } from './address'
 import { FlashPresenceCache, detectFlashContent } from './flash-probe'
 import { browserChannels, browserFailureText, BOOKMARK_BAR_HEIGHT, TAB_BAR_HEIGHT, TOOLBAR_HEIGHT } from '../shared/browser'
-import type { BrowserCommand, BrowserFailureCode, BrowserResult, BrowserSessionPrompt, BrowserState, BrowserTab } from '../shared/browser'
+import type { BrowserCommand, BrowserFailureCode, BrowserResult, BrowserSessionPrompt, BrowserState, BrowserTab, TabDropZone } from '../shared/browser'
 import { hostOf } from '../shared/engine'
 import { isSameSite, siteBoundary } from '../shared/site'
 import type { BrowserEngine, EngineSource } from '../shared/engine'
@@ -194,6 +194,10 @@ interface WindowController extends TabHost {
   /** 按事件所属标签处理快捷键：跨窗移交后由新宿主处理（2026-11-23 审计 P1-4）。 */
   shortcut(tab: Tab, input: Input): boolean
   bounds(): Rectangle
+  /** 拖动期跟随：把窗口左上角移到屏幕坐标（整数 DIP）。 */
+  moveTo(x: number, y: number): void
+  /** 拖动期跟随：临时置顶（松手/取消后复位）。 */
+  setTopmost(on: boolean): void
   closeWindow(): void
   /** 设置变化后重绘：标题栏 overlay 重新着色 + 重新投影（主题/默认引擎可能都变了）。 */
   refreshSettings(): void
@@ -571,7 +575,7 @@ function safe<T>(read: () => T, fallback: T): T {
  * 每个窗口拥有自己的标签顺序、选中关系与 WebContents。
  * 关闭窗口时只释放该窗口拥有的资源，不触碰其它窗口（架构 §3 主进程与窗口）。
  */
-export async function createBrowserWindow(options: BrowserWindowOptions): Promise<void> {
+export async function createBrowserWindow(options: BrowserWindowOptions): Promise<WindowController> {
   // 冒烟故障注入点：只在跨窗口接管路径生效（不影响普通启动/弹窗）。
   await injectAdoptFault(options)
   const pageSession = getPageSession()
@@ -3058,6 +3062,19 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     isEmpty: () => tabs.length === 0,
     isAlive: () => !closing && !closeRequested && !window.isDestroyed(),
     bounds: () => window.getBounds(),
+    // 跟随窗口每帧都在动：坐标取整，150% 缩放下小数会被截断成反向取整。
+    moveTo: (x: number, y: number) => {
+      if (window.isDestroyed()) return
+      window.setPosition(Math.round(x), Math.round(y))
+    },
+    setTopmost: (on: boolean) => {
+      if (window.isDestroyed()) return
+      try {
+        window.setAlwaysOnTop(on)
+      } catch {
+        // 窗口正在销毁：忽略即可，没有需要回滚的状态。
+      }
+    },
     closeWindow: () => {
       if (!window.isDestroyed()) window.destroy()
     },
@@ -3203,6 +3220,13 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         return navigateTab(tab, invocation.action.address)
       case 'tab.setEngine':
         return switchEngine(tab, invocation.action.engine)
+      case 'tab.dragDetach':
+        return runDragFollow(controller, {
+          id: tab.id,
+          phase: 'detach',
+          screenX: invocation.action.screenX,
+          screenY: invocation.action.screenY
+        })
       case 'tab.tearoff':
         return tearOffTab(controller, {
           type: 'tearoff',
@@ -3306,6 +3330,31 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         if (!crashSession) return fail('no-session')
         dismissCrashSession()
         break
+      case 'drag-detach':
+        // 这次手势的授权点：和 tearoff 一样过能力层（身份 + 策略），后面三个相位是内部同步。
+        return runCapability({
+          context: uiContext(),
+          action: { name: 'tab.dragDetach', screenX: command.screenX, screenY: command.screenY },
+          target: { tabId: command.id }
+        })
+      case 'drag-move':
+        // 每帧一次相位同步，不进能力层：否则一次拖动会灌进上百条审计记录。
+        return runDragFollow(controller, {
+          phase: 'move',
+          id: command.id,
+          screenX: command.screenX,
+          screenY: command.screenY
+        })
+      case 'drag-drop':
+        return runDragFollow(controller, {
+          phase: 'drop',
+          id: command.id,
+          screenX: command.screenX,
+          screenY: command.screenY,
+          zone: command.zone
+        })
+      case 'drag-cancel':
+        return runDragFollow(controller, { phase: 'cancel', id: command.id, screenX: 0, screenY: 0 })
       case 'tearoff':
         // 拖出是显式动作（ADR-0004 §3b：不需要 save→ack），但同样要过能力层的身份与策略校验。
         return runCapability({
@@ -4001,6 +4050,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     if (!window.isDestroyed()) window.destroy()
     throw error
   }
+
+  return controller
 }
 
 /**
@@ -4184,6 +4235,158 @@ async function tearOffTab(
   // 成功路径同样要防「源窗口在等待期间已经关闭」：`closeWindow()` 对已销毁窗口是空操作。
   if (source.isAlive() && source.isEmpty()) source.closeWindow()
   return { ok: true, state: source.snapshot() }
+}
+
+/**
+ * 拖动期"跟随窗口"（Chromium 的 detach 语义，`tab_drag_controller.cc:1492`
+ * `DetachIntoNewBrowserAndRunMoveLoop`）。
+ *
+ * 时序：外壳的拖动反馈发现落点分区离开标签栏带（`content`/`outside`）→
+ * `drag-follow:detach` 把标签摘到一个新窗口 → 之后每次 `pointermove` 上报 `move`，
+ * 窗口跟着指针走 → 松手 `drop`（落在标签栏带就回挂源窗口，否则窗口就地留下）或 `cancel`。
+ *
+ * 为什么由渲染层上报位置、而不是主进程 16ms 轮询 `screen.getCursorScreenPoint()`：
+ * 指针捕获本来就在源窗口的外壳上，`pointermove` 是现成的；轮询要多一个定时器，
+ * 而且在合成事件（冒烟）里会跑到真实光标的位置上去，测试就不确定了。
+ *
+ * 与 Chromium 的差异：Chromium 用系统级 move loop 拖窗口，Electron 没有这个 API，
+ * 只能"渲染层报点 + `setPosition`"。抗抖按老项目的三条经验来：尺寸在建窗时钉死、
+ * 坐标一律取整、位置没变就不下发。
+ */
+interface DragFollowSession {
+  follow: WindowController
+  source: WindowController
+  tabId: number
+  /** 取消时要回到源窗口的原位置。 */
+  sourceIndex: number
+  /** 指针在跟随窗口里的锚点（贴着它的标签栏，像"手里捏着"）。 */
+  offsetX: number
+  offsetY: number
+}
+
+const DRAG_FOLLOW_OFFSET = { x: 160, y: 20 }
+
+let dragFollow: DragFollowSession | undefined
+/**
+ * `detach` 正在建窗（`createBrowserWindow` 是异步的），此时松手可能先到。
+ *
+ * 渲染层一次 `pointermove` 触发 detach、紧接一次 `pointerup` 触发 drop，是真实会发生的
+ * 快拖。不接住的话：drop 找不到会话 → 空操作，随后建好的跟随窗口没人收尾，变成
+ * 一个"永远跟着光标、无法结束"的孤儿窗口。
+ */
+let dragFollowStarting = false
+/** 建窗期间先到的收尾意图：`'cancel'` 或落点分区。 */
+let dragFollowPending: TabDropZone | 'cancel' | undefined
+
+function stopDragFollow(): DragFollowSession | undefined {
+  const session = dragFollow
+  if (!session) return undefined
+  dragFollow = undefined
+  session.follow.setTopmost(false)
+  return session
+}
+
+/** 标签回源窗口原位并关掉跟随窗口（取消 / 拖回标签栏）。 */
+function revertDragFollow(session: DragFollowSession): void {
+  const detached = session.follow.isAlive() ? session.follow.detachTab(session.tabId) : undefined
+  if (detached && session.source.isAlive()) {
+    // 按源窗口**当前**的分组落位：拖动期间可能有别的标签被固定/关闭。
+    session.source.adoptTab(detached.tab, session.sourceIndex)
+  } else if (detached) {
+    discardDetachedTab(detached.tab)
+  }
+  session.follow.closeWindow()
+}
+
+async function runDragFollow(
+  source: WindowController,
+  command: {
+    phase: 'detach' | 'move' | 'drop' | 'cancel'
+    id: number
+    screenX: number
+    screenY: number
+    zone?: TabDropZone
+  }
+): Promise<BrowserResult> {
+  if (command.phase === 'detach') {
+    // 只允许一个会话：重复 detach 说明渲染层状态机坏了，直接拒绝而不是再建一个窗口。
+    if (dragFollow || dragFollowStarting) return fail('invalid-command')
+    dragFollowStarting = true
+    dragFollowPending = undefined
+    const detached = source.detachTab(command.id)
+    if (!detached) return fail('unknown-tab')
+    const bounds = source.bounds()
+    try {
+      const follow = await createBrowserWindow({
+        shellUrl: source.shellUrl,
+        flash: source.flash,
+        adopt: detached.tab,
+        adoptIndex: 0,
+        x: Math.round(command.screenX - DRAG_FOLLOW_OFFSET.x),
+        y: Math.round(command.screenY - DRAG_FOLLOW_OFFSET.y),
+        width: bounds.width,
+        height: bounds.height
+      })
+      // 拖动期间必须压在最上层：源窗口的 focusActive 会把它盖住（老项目的教训）。
+      follow.setTopmost(true)
+      dragFollow = {
+        follow,
+        source,
+        tabId: detached.tab.id,
+        sourceIndex: detached.index,
+        offsetX: DRAG_FOLLOW_OFFSET.x,
+        offsetY: DRAG_FOLLOW_OFFSET.y
+      }
+      dragFollowStarting = false
+      // 建窗期间就松手了：立刻把这次收尾补上，别留一个没人管的窗口。
+      if (dragFollowPending !== undefined) {
+        const pending = dragFollowPending
+        dragFollowPending = undefined
+        finishDragFollow(pending === 'cancel' ? 'cancel' : undefined, pending === 'cancel' ? undefined : pending)
+      }
+      return { ok: true, state: follow.snapshot() }
+    } catch (error) {
+      dragFollowStarting = false
+      dragFollowPending = undefined
+      // 建窗失败：标签已经摘下来了，必须还回去，否则直接丢。
+      if (source.isAlive()) source.adoptTab(detached.tab, detached.index)
+      console.error('拖动期建跟随窗口失败，标签已退回原窗口。', error)
+      return fail('tearoff-failed')
+    }
+  }
+
+  const session = dragFollow
+  if (!session) {
+    // 建窗还没完成：把收尾意图记下来，建好后立刻补上。
+    if (dragFollowStarting && command.phase !== 'move') {
+      dragFollowPending = command.phase === 'cancel' ? 'cancel' : (command.zone ?? 'outside')
+    }
+    return { ok: true, state: source.snapshot() }
+  }
+
+  if (command.phase === 'move') {
+    session.follow.moveTo(command.screenX - session.offsetX, command.screenY - session.offsetY)
+    return { ok: true, state: session.follow.snapshot() }
+  }
+
+  const state = finishDragFollow(command.phase === 'cancel' ? 'cancel' : undefined, command.zone)
+  return { ok: true, state: state ?? source.snapshot() }
+}
+
+/**
+ * 结束跟随：`'cancel'` 或落在标签栏带/壳层上 → 标签回源窗口原位；
+ * 其余 → 窗口就地落定（只关掉置顶）。
+ */
+function finishDragFollow(
+  cancel: 'cancel' | undefined,
+  zone: TabDropZone | undefined
+): BrowserState | undefined {
+  const session = stopDragFollow()
+  if (!session) return undefined
+  const reverts = cancel === 'cancel' || zone === 'tabs' || zone === 'chrome'
+  if (!reverts) return session.follow.snapshot()
+  revertDragFollow(session)
+  return session.source.isAlive() ? session.source.snapshot() : session.follow.snapshot()
 }
 
 /**

@@ -193,6 +193,73 @@ async function dragTabToClientX(shell, fromTitle, clientX, yOffset = 0) {
 }
 
 /**
+ * 按一条路径拖动：`points` 里每一项是 `{ x, yOffset }`（窗口内坐标 + 相对标签栏中线的纵向偏移）。
+ * 松手落在最后一个点上。用于"先拖进页面区、再拖回标签栏"这类必须多段移动的用例。
+ *
+ * `options.release === false` 时不发 `pointerup`，把派发能力留在页面上交给
+ * `dragTabMove` / `releaseDragPath`：用于验证"左键仍按住"时的中间状态。
+ */
+async function dragTabPath(shell, fromTitle, points, options = {}) {
+  await shell.evaluate(({ fromTitle, points, release }) => {
+    const find = (title) => [...document.querySelectorAll('.tab')].find(
+      (tab) => tab.querySelector('.tab-title')?.getAttribute('title') === title)
+    const dragged = find(fromTitle)
+    if (!dragged) throw new Error(`找不到标签：${fromTitle}`)
+    for (const animation of document.getAnimations()) animation.finish()
+    const stripEl = document.querySelector('.tabs')
+    const strip = stripEl.getBoundingClientRect()
+    const from = dragged.getBoundingClientRect()
+    const centreY = window.screenY + strip.top + strip.height / 2
+    const init = { bubbles: true, cancelable: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }
+    /*
+     * move/up 派发在**标签栏容器**上，不是在标签元素上：detach 之后那个元素会从 DOM 消失，
+     * 派发给它的事件既不会冒泡到容器、也不对应真实指针捕获的行为（真实情况下捕获在容器上，
+     * 事件就落在容器上）。
+     */
+    const fire = (type, x, y) => stripEl.dispatchEvent(new PointerEvent(type, {
+      ...init, screenX: window.screenX + x, screenY: y, clientX: x, clientY: y - window.screenY
+    }))
+    dragged.dispatchEvent(new PointerEvent('pointerdown', {
+      ...init, screenX: window.screenX + from.left + from.width / 2, screenY: centreY,
+      clientX: from.left + from.width / 2, clientY: centreY - window.screenY
+    }))
+    for (const point of points) fire('pointermove', point.x, centreY + point.yOffset)
+    const last = points[points.length - 1]
+    if (release) {
+      fire('pointerup', last.x, centreY + last.yOffset)
+      return
+    }
+    // 不松手：后续由 `dragTabMove` / `releaseDragPath` 继续派发。
+    window.__baoDragFire = fire
+    window.__baoDragCentreY = centreY
+    window.__baoDragLast = { x: last.x, y: centreY + last.yOffset }
+  }, { fromTitle, points, release: options.release !== false })
+}
+
+/** 左键仍按住时再走一步（配合 `dragTabPath` 的 `release: false`）。 */
+async function dragTabMove(shell, x, yOffset = 0) {
+  await shell.evaluate(({ x, yOffset }) => {
+    if (!window.__baoDragFire) throw new Error('没有按住中的拖动路径')
+    const y = window.__baoDragCentreY + yOffset
+    window.__baoDragFire('pointermove', x, y)
+    window.__baoDragLast = { x, y }
+  }, { x, yOffset })
+}
+
+/** 松手：以最后一次位置为释放点，并清掉挂在页面上的派发能力。 */
+async function releaseDragPath(shell) {
+  await shell.evaluate(() => {
+    const fire = window.__baoDragFire
+    const last = window.__baoDragLast
+    if (!fire || !last) throw new Error('没有待松手的拖动路径')
+    delete window.__baoDragFire
+    delete window.__baoDragCentreY
+    delete window.__baoDragLast
+    fire('pointerup', last.x, last.y)
+  })
+}
+
+/**
  * 换位判据与 Chromium 对齐的回归：**与被拖标签矩形比，重叠一半就换**，不是等指针压过邻居中线。
  *
  * 抓点在标签中心时，被拖标签左缘 = 指针 − 半个标签宽，所以"越过第二个标签左缘 1px"就该换位；
@@ -305,6 +372,86 @@ test('快捷键与撤销关闭恢复导航栈', { timeout: 180_000 }, async () =
     const activeBefore = (await snapshot(shell)).activeId
     await pressShortcut(app, 'Tab', ['control'])
     await waitFor(async () => (await snapshot(shell)).activeId !== activeBefore, { message: 'Ctrl+Tab 未切换标签。' })
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+/**
+ * 拖动期跟随窗口（Chromium 的 detach）：离开标签栏带就把标签摘进一个新窗口，
+ * 松手定位置；中途拖回标签栏带则回挂源窗口。
+ *
+ * 窗口数必须用主进程的事实（`BrowserWindow.getAllWindows()`）—— Playwright 的
+ * `app.windows()` 看不到 primary 后来新建的窗口。
+ */
+test('拖动中摘到跟随窗口：落在页面区留下窗口，拖回标签栏则回挂', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/one': page('第一个页面'), '/two': page('第二个页面') })
+  const { app, shell, close } = await launchApp()
+  const windowsInMain = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+  const titles = async () => (await snapshot(shell)).tabs.map((tab) => tab.title)
+  try {
+    await navigate(shell, `${server.baseUrl}/one`, '第一个页面')
+    await addTab(shell)
+    await navigate(shell, `${server.baseUrl}/two`, '第二个页面')
+    await waitForOrder(shell, ['第一个页面', '第二个页面'])
+
+    // 拖进页面区再拖回标签栏：跟随窗口必须被收掉，标签回到原位，一切都当没发生。
+    const before = await windowsInMain()
+    await dragTabPath(shell, '第一个页面', [{ x: 400, yOffset: 120 }, { x: 120, yOffset: 0 }])
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    assert.deepEqual(
+      { titles: await titles(), windows: await windowsInMain() },
+      { titles: ['第一个页面', '第二个页面'], windows: before },
+      '拖回标签栏后应回挂源窗口，且不留下跟随窗口'
+    )
+
+    // 拖进页面区松手：跟随窗口就地落定，源窗口少一个标签。
+    await dragTabPath(shell, '第一个页面', [{ x: 400, yOffset: 120 }])
+    await waitFor(async () => {
+      const list = await titles()
+      return list.join('|') === '第二个页面' ? true : null
+    }, { message: '在页面区松手应把标签留在跟随窗口里' })
+    assert.equal(await windowsInMain(), before + 1, '页面区松手后应多出一个窗口')
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+/**
+ * 用户口径的回归：发生 tearoff 后**左键仍按住**，把指针指回标签栏带就应立刻取消，
+ * 不等松手（Chromium 的 reattach）。分三段验证：先确认跟随窗口真的建出来了，
+ * 再在不发 `pointerup` 的前提下指回标签栏，最后才松手 —— 避免"什么都没发生"被误判成通过。
+ */
+test('按住左键指回标签栏立即取消 tearoff，不等松手', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/one': page('第一个页面'), '/two': page('第二个页面') })
+  const { app, shell, close } = await launchApp()
+  const windowsInMain = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+  const titles = async () => (await snapshot(shell)).tabs.map((tab) => tab.title)
+  try {
+    await navigate(shell, `${server.baseUrl}/one`, '第一个页面')
+    await addTab(shell)
+    await navigate(shell, `${server.baseUrl}/two`, '第二个页面')
+    await waitForOrder(shell, ['第一个页面', '第二个页面'])
+
+    const before = await windowsInMain()
+    // 只拖进页面区，先不松手：等跟随窗口真的出现。
+    await dragTabPath(shell, '第一个页面', [{ x: 400, yOffset: 120 }], { release: false })
+    await waitFor(async () => (await windowsInMain()) === before + 1, {
+      message: '拖进页面区应先把标签摘进跟随窗口'
+    })
+
+    // 左键仍按住、指回标签栏带：跟随窗口当场收掉，标签回到源窗口原位。
+    await dragTabMove(shell, 120, 0)
+    await waitFor(async () => (await windowsInMain()) === before, {
+      message: '按住左键指回标签栏后应立即取消 tearoff 并收掉跟随窗口'
+    })
+    assert.deepEqual(await titles(), ['第一个页面', '第二个页面'], '指回标签栏后标签应立即回挂原位')
+
+    await releaseDragPath(shell)
+    assert.deepEqual(await titles(), ['第一个页面', '第二个页面'], '松手不应再改变标签顺序')
+    assert.equal(await windowsInMain(), before, '松手不应再留下跟随窗口')
   } finally {
     await close()
     await server.close()

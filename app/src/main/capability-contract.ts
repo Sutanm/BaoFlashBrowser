@@ -109,6 +109,7 @@ const POLICIES: Record<CapabilityActionName, ActionPolicy> = {
   'tab.setEngine': { target: 'browser', actors: ALL_ACTORS },
   'tab.keepAwake': { target: 'browser', actors: ALL_ACTORS },
   'tab.tearoff': { target: 'browser', actors: ['human-ui'] },
+  'tab.dragDetach': { target: 'browser', actors: ['human-ui'] },
   'tab.discard': { target: 'browser', actors: ['agent', 'workflow', 'system'] },
   'shell.invoke': { target: 'shell', actors: ALL_ACTORS }
 }

@@ -128,9 +128,12 @@ test('标签操作：复制、固定排序、静音迁移与拖出判定', { tim
     const dragged = (await run(shell, { type: 'snapshot' })).tabs.find((tab) => tab.title === 'one')
     assert.ok(dragged, '找不到要拖出的标签')
     const dragTab = shell.getByRole('button', { name: 'one', exact: true }).first()
-    await dragTab.dispatchEvent('pointerdown', { button: 0, pointerId: 1, screenX: bounds.x + 40, screenY: bounds.y + 20 })
-    await dragTab.dispatchEvent('pointermove', { button: 0, pointerId: 1, screenX: bounds.x + 300, screenY: bounds.y + 400 })
-    await dragTab.dispatchEvent('pointerup', { button: 0, pointerId: 1, screenX: bounds.x + 300, screenY: bounds.y + 400 })
+    // move/up 派发在**标签栏容器**上：拖到页面区会立刻 detach，被拖标签从 DOM 消失。
+    const strip = shell.locator('.tabs')
+    const pointer = { button: 0, pointerId: 1 }
+    await dragTab.dispatchEvent('pointerdown', { ...pointer, screenX: bounds.x + 40, screenY: bounds.y + 20 })
+    await strip.dispatchEvent('pointermove', { ...pointer, screenX: bounds.x + 300, screenY: bounds.y + 400 })
+    await strip.dispatchEvent('pointerup', { ...pointer, screenX: bounds.x + 300, screenY: bounds.y + 400 })
     await waitFor(async () => {
       const tabs = (await run(shell, { type: 'snapshot' })).tabs
       return tabs.length === orderBefore.length - 1 ? tabs : null
