@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict')
+const { spawn } = require('node:child_process')
 const { test } = require('node:test')
+const { resolve } = require('node:path')
 const { launchApp, page, startFixtureServer, waitFor, waitForTabLabel } = require('./helpers.cjs')
 
 /**
@@ -141,5 +143,49 @@ test('自编译运行时启动无边框外壳并保持单标签、导航与焦�
   } finally {
     await close()
     await server.close()
+  }
+})
+
+/**
+ * 单实例：第二个进程拿不到锁就退出，并在**已运行实例**里开出一个新窗口
+ * （Chrome / Edge 语义：再双击一次图标 = 再开一个窗口，不是聚焦旧窗口）。
+ *
+ * 锁按 `userData` 目录分裂，所以这里必须复用同一个 `profilePath` —— 正常冒烟用例
+ * 每个都拿独立临时目录，并行跑不会互相抢锁。
+ */
+test('单实例：二次启动在新进程里退出，并在已运行实例里新开窗口', { timeout: 90_000 }, async () => {
+  const executable = process.env.ELECTRON_EXEC_PATH
+  assert.ok(executable, '请设置 ELECTRON_EXEC_PATH 为自编译 Electron 的绝对路径。')
+  const { app, profilePath, close } = await launchApp()
+  try {
+    // 用主进程的事实计数，别依赖 Playwright 的页面清单（新窗口不一定立刻被它收进来）。
+    const windowsInMain = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+    const before = await windowsInMain()
+    // 顺带记一下事件到底有没有到：`second-instance` 没触发和"触发了但建窗失败"是两回事。
+    await app.evaluate(({ app: electronApp }) => {
+      globalThis.__secondInstanceHits = 0
+      electronApp.on('second-instance', () => { globalThis.__secondInstanceHits += 1 })
+    })
+    // 本机 shell 常驻 `ELECTRON_RUN_AS_NODE=1`，不摘掉的话子进程会变成纯 Node 进程。
+    const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = process.env
+    const child = spawn(executable, [resolve(__dirname, '../..'), `--user-data-dir=${profilePath}`], {
+      env,
+      stdio: 'ignore'
+    })
+    const code = await new Promise((done, fail) => {
+      const timer = setTimeout(() => fail(new Error('第二实例没有退出：可能没拿到锁却继续常驻。')), 30_000)
+      child.on('exit', (value) => {
+        clearTimeout(timer)
+        done(value)
+      })
+    })
+    assert.equal(code, 0, '第二实例应直接退出')
+    const hits = await app.evaluate(() => globalThis.__secondInstanceHits)
+    assert.ok(hits >= 1, '已运行实例没有收到 second-instance 事件')
+    await waitFor(async () => ((await windowsInMain()) === before + 1 ? true : null), {
+      message: '第二实例没有在已运行实例里开新窗口'
+    })
+  } finally {
+    await close()
   }
 })

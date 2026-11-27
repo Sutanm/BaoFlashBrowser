@@ -15,6 +15,22 @@ import { backgroundSmoke, hiddenSmoke } from './automation'
 
 app.setName('BaoFlashBrowser Next')
 
+/**
+ * 单实例 + 二次启动开新窗口（Chrome / Edge 语义）。
+ *
+ * 为什么必须单实例：多开时两个进程共用同一份 `userData`——session 库、设置、Flash 缓存
+ * 都是同一份。两边都会 `markSessionExit()` 并各自节流写 session，最后谁写算谁的，
+ * 「上次打开的标签」会被另一个实例覆盖。
+ *
+ * 二次启动**不是**聚焦旧窗口：浏览器语义是再开一个窗口（命令行带 http(s) 地址时，
+ * 用它当新窗口的第一个标签）。这一点与老项目 `BaoFlashBrowser` 一致。
+ *
+ * 锁按 `userData` 目录分裂：冒烟每个用例都用 `--user-data-dir=<临时目录>`
+ * （`tests/smoke/helpers.cjs`），所以并行跑不会互相抢锁。
+ */
+const primaryInstance = app.requestSingleInstanceLock()
+if (!primaryInstance) app.quit()
+
 // 浏览器外壳不挂 Electron 默认应用菜单：否则 Ctrl+W / Ctrl+R 等快捷键会被
 // 默认菜单的 accelerator 抢走，标签级快捷键无法生效（架构 §3 商标交互沿用 Chrome 式目标）。
 Menu.setApplicationMenu(null)
@@ -46,18 +62,26 @@ function shellDocument(): string {
   return devUrl ? new URL(devUrl).href : pathToFileURL(join(__dirname, '../renderer/index.html')).href
 }
 
-/** 命令行里第一个 http(s) 参数作为首个标签的地址（`BaoFlashBrowser Next.exe <网址>`）。 */
-function initialAddress(): string | undefined {
-  const args = process.argv.slice(app.isPackaged ? 1 : 2)
+/**
+ * 命令行里第一个 http(s) 参数作为首个标签的地址（`BaoFlashBrowser Next.exe <网址>`）。
+ *
+ * 传 `argv` 是为了二次启动：`second-instance` 给的是**新实例**的命令行，形状与
+ * `process.argv` 一致（打包后第 0 项是 exe，开发态前两项是 electron 与 app 目录）。
+ */
+function initialAddress(argv: readonly string[] = process.argv): string | undefined {
+  const args = argv.slice(app.isPackaged ? 1 : 2)
   return args.find((arg) => /^https?:\/\/\S+$/i.test(arg))
 }
 
-async function openShellWindow(session?: { crashSession?: SessionSnapshot; initialSession?: SessionSnapshot }): Promise<void> {
+async function openShellWindow(
+  session?: { crashSession?: SessionSnapshot; initialSession?: SessionSnapshot },
+  address: string | undefined = initialAddress()
+): Promise<void> {
   await createBrowserWindow({
     shellUrl: shellDocument(),
     flash: flash.enabled,
     flashHint: flash.hint,
-    initialAddress: initialAddress(),
+    initialAddress: address,
     ...session
   })
 }
@@ -77,8 +101,11 @@ async function openShellWindow(session?: { crashSession?: SessionSnapshot; initi
  * 无论哪种模式，启动时都先把标记改回 `crash` 武装（本次若再崩溃，下次能识别），
  * 命令行显式带网址时则不恢复也不提示（用户当下要打开的东西优先）。
  */
-app.whenReady()
+const started = app.whenReady()
   .then(async () => {
+    // 第二实例：拿到锁失败后什么都不做 —— 不读会话、不武装退出标记、不建窗口。
+    // 建窗由第一实例在 `second-instance` 里完成。
+    if (!primaryInstance) return
     await initStorage()
     const saved = initialAddress() ? undefined : storedSession()
     /**
@@ -109,6 +136,20 @@ app.whenReady()
     app.exit(1)
   })
 
+/**
+ * 二次启动：在新窗口里打开（Chrome / Edge 语义）。命令行带地址时用它当首个标签。
+ *
+ * 等 `started` 再建窗：第二实例可能赶在首次启动的 `initStorage()` 之前到达，
+ * 那时候设置还没应用、主题也没就位。
+ */
+app.on('second-instance', (_event, argv) => {
+  if (!primaryInstance) return
+  const address = initialAddress(argv)
+  void started
+    .then(() => openShellWindow(undefined, address))
+    .catch((error: unknown) => console.error('二次启动新建窗口失败。', error))
+})
+
 /** 正常退出：先冻结会话内容，再把退出标记改成 `clean`（硬杀时这两步都来不及）。 */
 app.on('before-quit', () => {
   flushSession()
@@ -130,7 +171,7 @@ appEvents.on('bao-next:open-window', () => {
 })
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
+  if (primaryInstance && BrowserWindow.getAllWindows().length === 0) {
     void openShellWindow().catch((error: unknown) => console.error('新建窗口失败。', error))
   }
 })
