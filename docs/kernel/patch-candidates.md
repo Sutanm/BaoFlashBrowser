@@ -70,6 +70,18 @@
   它在**隐藏模式下自动跳过**（预热在自动化模式被 `canPrewarm()` 主动禁用，避免干扰"页面视图计数"断言），
   所以实际运行命令是 `npm run smoke:foreground`。2026-11-25 实测：前台通过，当前**没有**空白缺陷。
 - 何时再看：上面那条用例在**前台**跑挂时，先按 #52844 定位，再决定是否值得重打 Chromium patch 集。
+- **2026-11-27 补记（两次实测后收窄口径）**：
+  1. **这三条都不是"最小化→还原白屏"的修复**。真机探针确认那次白屏是
+     [`layout()` 在最小化期间套用 `getContentSize()=0×0`](../../reports/2026-11-27-host-restore-white-screen.md)
+     导致的应用层缺陷，与 `SetBackgroundThrottling` 无关（页面视图从不调用它）。
+  2. **硬规则：页面视图禁止设 `backgroundThrottling:false`**。那是 #52844 / #42378 的入场券
+     （隐藏期间关节流 → `WasShown()` 绕过视图 → 表面永不嵌入），而 39 线**永远不会**拿到修复
+     （#42378 由维护者以"Addressed via #52844，请在 42.x/43.x 复测"关闭；#54311/#54090 只回 43/44/45）。
+     关节流要等到回拣 #52844 之后再做（"关流挂机"B2-⑤ 的前置）。
+  3. **三条回拣成本不同**：#52844 **只动 `electron/shell/`**（E39 现状就是修复前形态，
+     `ShowWithVisibility` / `kHiddenButPainting` / `IsRenderWidgetHostViewChildFrame` 在 142 里都有），
+     `git apply` 手写 ~15 行 + 增量编译即可；#54311 / #54090 要改 `patches/chromium/*`，
+     必须和现有 11 条补丁（PPAPI 3 条 + E39 回拣 8 条）一起重打与回归，**别和 #52844 混批**。
 
 ### #54936 拖动区只归最前视图 —— ⏸ 待复现
 

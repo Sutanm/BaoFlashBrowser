@@ -123,7 +123,7 @@ npm run dev
 | `npm run smoke:file -- --only=a,b` | **只跑指定用例**（改完一个模块的日常验证，通常 8–25 s）。名字可写 `quick-settings`、`tests/smoke/quick-settings.test.cjs` 任一种；前台专用用例要加 `--foreground`（否则会按隐藏模式跳过）。 |
 | `npm run smoke:changed` | **按 `git diff` 自动选用例**。映射表在 `scripts/test-map.cjs`（手写的近似依赖：改 `shell-overlays.ts` → 叠加层与快捷设置；改 `activity-lease.ts` → 休眠与拖出）。碰到 `browser-window.ts`、`package.json`、`preload/index.ts` 这类全局文件、或 `src/` 里没有规则的新模块，会自动退回全量。改动只在文档/记忆时不跑用例。 |
 | 构建缓存 | `test.cjs` 会先算 `src/scripts/tests/package.json/配置文件` 的指纹，没变就跳过 typecheck + build（约省 6–7 s）；`BAO_FORCE_BUILD=1` 强制重建，`BAO_SKIP_TYPECHECK=1` 只构建不检查类型。 |
-| `npm run smoke:foreground` | 显式前台验收：**会弹出真实窗口并抢焦点**，覆盖最大化/全屏、指针锁、DevTools、Ruffle 画布焦点、叠加层预热（`overlay.prewarm` 开关，含"关掉即释放/再开即升温"）与原生 Flash。期望 **70 用例全过、0 跳过**；期间不要切走焦点。 |
+| `npm run smoke:foreground` | 显式前台验收：**会弹出真实窗口并抢焦点**，覆盖最大化/全屏、指针锁、DevTools、Ruffle 画布焦点、叠加层预热（`overlay.prewarm` 开关，含"关掉即释放/再开即升温"）、宿主最小化→还原与原生 Flash。2026-11-27 实测 **115 个用例 / 113 通过 / 0 跳过 / 2 失败**，其中 `overlay-prewarm-policy` 的「开关」子用例在 `76e34f9`（本次修复前）同样失败，属**既有问题**，与最小化还原无关；期间不要切走焦点。 |
 | `node scripts/test.cjs unit` | 单元层（vitest，纯 Node，不启动 Electron）：设置校验与回落、引擎与站点规则、站点边界（公共后缀）、日晷日夜换算、`bao://` 地址解析。45 个用例约 1 s；`npm run test:unit`。 |
 | `node scripts/test.cjs data` | 无窗口跑存储合同用例：设置落库与跨重启、非法值拒绝、`engine-rules.json` 一次性迁移与幂等、坏值回落、硬杀后数据完整、写失败不应用。终端可用 `npm run test:data`。 |
 | `npm run runtime:check` | 校验 `.runtime/win-x64` 的内核与插件 SHA-256（按 `scripts/runtime-manifest.json`），失败时给出拷贝/重建两条恢复路径。 |
@@ -175,7 +175,7 @@ npm run dev
 - **自动化窗口模式**：测试入口默认使用 `BAO_SMOKE_HIDDEN=1`（不调用 `show()`）。成品冒烟还会传入自动化命令行开关；普通启动成品不受测试环境变量影响。需要真实窗口或焦点的用例会明确标记跳过，可用 `npm run smoke:foreground` 验收。
 - **观测量（2026-11-26，含同日修正）**：主进程每 100 ms 向**外壳渲染线程**发一次心跳——回执必须在渲染线程上发出，所以 RTT 基本等于被阻塞的时长（空闲 ~2 ms；浮层里跑 400 ms 忙循环时 ~400 ms）。**但启动期不适用**：外壳是新渲染进程，首帧之前 ping 只能排队，第一次往返必然被抬到 100–350 ms，而 Chromium 启动 tracing 显示这段时间**没有**超过 54 ms 的单个任务（解析尾部 54 ms、首次 style/layout 34 ms）——它是"进程还没起来 + 首帧还没画"，不是卡顿。所以 preload 在首帧后（两次 rAF）发 `bao:heartbeat:ready`，此前只记 `boot`（`console.info` 一行冷启动），此后才按 `stallMs` 记卡顿；RTT 里含主进程自身的一段（`mainLag` 一并统计，告警文案会写清是哪一侧）。`BAO_HEARTBEAT_TRACE` / `BAO_OVERLAY_TRACE` 指定文件时，把**每一跳**的 `sample`、冷启动 `boot`、运行期 `stall` 与浮层长任务（带 `sourceURL`）落盘。成品只在 `BAO_HEARTBEAT=1` 时启用，开发态默认开；`heartbeat.test.cjs` 三条用例覆盖空闲、被阻塞、以及浮层长任务的**跨窗口归因**（LoAF 的 `windowAttribution` 按帧树分档，浮层是另一个顶层窗口，外壳侧 observer 拿不到），单测覆盖冷启动样本不进卡顿统计。
 - **窗口出现时机（2026-11-26 实测改）**：普通窗口在 `ready-to-show`（渲染层画出首帧）之后才 `show`，不再在 `loadURL` 解析后立刻显示。此前 show 落在首帧前 200–300 ms，用户先看到一个空窗口、这段时间里点齿轮开飞窗也只能排在启动任务后面（体感"一起动就卡一下"）。兜底 1500 ms，避免隐藏窗口的首帧被节流时窗口永不出现。**例外是接管窗口**（拖出标签 / 跨窗移交通道）：那类窗口要跟手，仍然立刻 `show`。
-- **两套跑法（2026-11-25 定）**：日常用隐藏并行（快、不抢焦点、覆盖后台路径）；**每次换内核后必须跑一次前台** `npm run smoke:foreground --serial`（**85 通过 / 0 跳过**）作为闸门。不把用例整体改成前台——那会丢掉后台状态覆盖并只能串行。
+- **两套跑法（2026-11-25 定）**：日常用隐藏并行（快、不抢焦点、覆盖后台路径）；**每次换内核后必须跑一次前台** `npm run smoke:foreground --serial` 作为闸门（2026-11-27 实测 **115 个用例 / 113 通过 / 2 失败**，两条失败都在修复前就存在）。不把用例整体改成前台——那会丢掉后台状态覆盖并只能串行。
 - **flaky 排查**：`waitFor()` 超时会自动 dump 现场（进程分布、外壳页状态、标签栏文案），失败的报错里带 `[超时现场]`；
   「等标签出现」一律用 `waitForTabLabel()`（DOM 轮询）而不是 Playwright 的可见性等待。
   第一轮治理记录见 [`docs/reports/2026-11-25-smoke-flake.md`](../docs/reports/2026-11-25-smoke-flake.md)。
