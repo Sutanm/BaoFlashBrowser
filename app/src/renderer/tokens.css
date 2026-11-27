@@ -4,6 +4,15 @@
   --shell-stroke: 1px;
   --motion-fast: 120ms;
   --motion-normal: 180ms;
+  /*
+   * 标签位移（拖动让位 / 松手归位）：照抄 Chromium —— 时长 200ms
+   * （`chrome/browser/ui/views/tabs/tab_container_impl.cc` 的
+   * `RichAnimationDuration(base::Milliseconds(200))`），缓动是 `bounds_animator` 默认的
+   * `EASE_OUT`，即 `ui/gfx/animation/tween.cc` 的 `1 - (1-t)²`；二次曲线的三次等价写法
+   * 是 `cubic-bezier(1/3, 2/3, 2/3, 1)`。
+   */
+  --motion-tab-move: 200ms;
+  --ease-tab-move: cubic-bezier(.33, .67, .67, 1);
 
   --tab-radius: 10px;
   --button-radius: var(--radius-control);

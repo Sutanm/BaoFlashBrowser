@@ -88,18 +88,6 @@ test('标签操作：复制、固定排序、静音迁移与拖出判定', { tim
     assert.equal(state.tabs[0].pinned, true, '未固定标签被排到了固定标签之前')
     state = await run(shell, { type: 'pin', id: copyId })
 
-    // 竖直拖出不应被当成排序（审计 P2：原来只看 X）。
-    const windowHandle = await app.browserWindow(shell)
-    const bounds = await windowHandle.evaluate((window) => window.getBounds())
-    const orderBefore = (await run(shell, { type: 'snapshot' })).tabs.map((tab) => tab.id)
-    const dragTab = shell.getByRole('button', { name: 'one', exact: true }).first()
-    await dragTab.dispatchEvent('pointerdown', { button: 0, pointerId: 1, screenX: bounds.x + 40, screenY: bounds.y + 20 })
-    await dragTab.dispatchEvent('pointermove', { button: 0, pointerId: 1, screenX: bounds.x + 300, screenY: bounds.y + 400 })
-    await dragTab.dispatchEvent('pointerup', { button: 0, pointerId: 1, screenX: bounds.x + 300, screenY: bounds.y + 400 })
-    await new Promise((done) => setTimeout(done, 600))
-    const orderAfter = (await run(shell, { type: 'snapshot' })).tabs.map((tab) => tab.id)
-    assert.deepEqual(orderAfter, orderBefore, '竖直拖出被当成了排序')
-
     // 方向键切标签后焦点留在标签栏，才能连续浏览（审计 P2）。
     await shell.evaluate(() => document.querySelector('.tab-title')?.focus())
     await shell.keyboard.press('ArrowRight')
@@ -126,6 +114,33 @@ test('标签操作：复制、固定排序、静音迁移与拖出判定', { tim
     const engineRecord = capability.find((entry) => entry.action === 'tab.setEngine')
     assert.ok(engineRecord, '缺少 tab.setEngine 的记录')
     assert.ok(!JSON.stringify(engineRecord).includes('ruffle'), '调用记录写入了动作参数')
+
+    /*
+     * 竖直拖到页面区 = 拖出（Chrome 语义：落在内容区就 detach），但**绝不能变成排序**
+     * ——审计 P2 的老问题是"只看 X，竖直拖动也被当成换位"。
+     *
+     * 放在最后：这条会真的把标签移交到新窗口，后面所有依赖标签数的断言（方向键连续切、
+     * 固定组前缀）都不该再跟着跑。
+     */
+    const windowHandle = await app.browserWindow(shell)
+    const bounds = await windowHandle.evaluate((window) => window.getBounds())
+    const orderBefore = (await run(shell, { type: 'snapshot' })).tabs.map((tab) => tab.id)
+    const dragged = (await run(shell, { type: 'snapshot' })).tabs.find((tab) => tab.title === 'one')
+    assert.ok(dragged, '找不到要拖出的标签')
+    const dragTab = shell.getByRole('button', { name: 'one', exact: true }).first()
+    await dragTab.dispatchEvent('pointerdown', { button: 0, pointerId: 1, screenX: bounds.x + 40, screenY: bounds.y + 20 })
+    await dragTab.dispatchEvent('pointermove', { button: 0, pointerId: 1, screenX: bounds.x + 300, screenY: bounds.y + 400 })
+    await dragTab.dispatchEvent('pointerup', { button: 0, pointerId: 1, screenX: bounds.x + 300, screenY: bounds.y + 400 })
+    await waitFor(async () => {
+      const tabs = (await run(shell, { type: 'snapshot' })).tabs
+      return tabs.length === orderBefore.length - 1 ? tabs : null
+    }, { message: '竖直拖到页面区应把标签拖出窗口' })
+    const orderAfter = (await run(shell, { type: 'snapshot' })).tabs.map((tab) => tab.id)
+    assert.deepEqual(
+      orderAfter,
+      orderBefore.filter((id) => id !== dragged.id),
+      '竖直拖出被当成了排序：被拖的标签应从源窗口移出，其余标签顺序不变'
+    )
 
   } finally {
     await close()

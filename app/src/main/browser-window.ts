@@ -3208,7 +3208,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
           type: 'tearoff',
           id: tab.id,
           screenX: invocation.action.screenX,
-          screenY: invocation.action.screenY
+          screenY: invocation.action.screenY,
+          zone: invocation.action.zone
         })
       default:
         return fail('invalid-command')
@@ -3309,7 +3310,12 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         // 拖出是显式动作（ADR-0004 §3b：不需要 save→ack），但同样要过能力层的身份与策略校验。
         return runCapability({
           context: uiContext(),
-          action: { name: 'tab.tearoff', screenX: command.screenX, screenY: command.screenY },
+          action: {
+            name: 'tab.tearoff',
+            screenX: command.screenX,
+            screenY: command.screenY,
+            zone: command.zone
+          },
           target: { tabId: command.id }
         })
       case 'undo-close':
@@ -4116,9 +4122,19 @@ async function tearOffTab(
 ): Promise<BrowserResult> {
   if (!source.isAlive()) return fail('window-closed')
   const bounds = source.bounds()
-  const inside = command.screenX >= bounds.x && command.screenX < bounds.x + bounds.width &&
-    command.screenY >= bounds.y && command.screenY < bounds.y + bounds.height
-  if (inside) return { ok: true, state: source.snapshot() }
+  /**
+   * 落点分区由外壳给（见 `TabDropZone`）：标签栏要排序、外壳要取消，这两种都不该开新窗。
+   *
+   * 以前只看"释放点在不在窗口矩形内"就静默返回 `ok`：最大化时窗口铺满工作区，
+   * 于是"拖到页面上想拖出"永远被吞掉，界面表现为"松手复原"。
+   */
+  if (command.zone === 'tabs' || command.zone === 'chrome') return fail('tearoff-zone')
+  if (!command.zone) {
+    // 没有分区信息的调用方（脚本/测试）：沿用旧判据，落在本窗口内就不处理。
+    const inside = command.screenX >= bounds.x && command.screenX < bounds.x + bounds.width &&
+      command.screenY >= bounds.y && command.screenY < bounds.y + bounds.height
+    if (inside) return { ok: true, state: source.snapshot() }
+  }
 
   const detached = source.detachTab(command.id)
   if (!detached) return fail('unknown-tab')
@@ -4130,8 +4146,9 @@ async function tearOffTab(
       flash: source.flash,
       adopt: tab,
       adoptIndex: detached.index,
-      x: command.screenX,
-      y: command.screenY,
+      // 窗口矩形是整数 DIP：小数会被截断，150% 缩放下与物理像素取整方向可能相反。
+      x: Math.round(command.screenX),
+      y: Math.round(command.screenY),
       width: bounds.width,
       height: bounds.height
     })

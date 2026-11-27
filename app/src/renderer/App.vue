@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { TAB_BAR_HEIGHT, TOOLBAR_HEIGHT, BOOKMARK_BAR_HEIGHT } from '../shared/browser'
-import type { BrowserCommand, BrowserTab } from '../shared/browser'
+import type { BrowserCommand, BrowserTab, TabDropZone } from '../shared/browser'
 import {
   BOOKMARK_BAR_ROOT, bookmarkForAddress, childrenOf, isBookmarkableAddress
 } from '../shared/bookmarks'
@@ -17,9 +17,31 @@ import type { FlyoutAnchor } from '../shared/overlay-geometry'
 import ShellIcon from './ShellIcon.vue'
 import { applyShellTheme } from './theme'
 import { useBrowserStore } from './stores/browser'
-import { dropSlotIndex, finalDropIndex } from './tab-drag'
+import { dragShift, insertionIndex } from './tab-drag'
+import type { TabMetrics } from './tab-drag'
 
 const DRAG_THRESHOLD = 6
+/** 落位动画的 `id`：下次按下时要能找到并收尾（见 `startTabDrag`）。 */
+const TAB_SETTLE_ANIMATION = 'tab-settle'
+
+/**
+ * 标签位移的时长与缓动：从 `tokens.css` 读，和 `.tab` 的 CSS 过渡共用一份定义
+ * （Chromium 的 200ms + `EASE_OUT`，出处见 tokens.css 注释）。
+ */
+function tabMoveTiming(): { duration: number; easing: string } {
+  const style = getComputedStyle(document.documentElement)
+  const duration = Number.parseFloat(style.getPropertyValue('--motion-tab-move'))
+  const easing = style.getPropertyValue('--ease-tab-move').trim()
+  return {
+    duration: Number.isFinite(duration) ? duration : 200,
+    easing: easing || 'ease-out'
+  }
+}
+
+/** 系统开了"减少动态"就别滑（Chromium 对应 `RichAnimationDuration` 归零）。 */
+function prefersReducedMotion(): boolean {
+  return matchMedia('(prefers-reduced-motion: reduce)').matches
+}
 
 const shellStyle = {
   '--tab-bar-height': `${TAB_BAR_HEIGHT}px`,
@@ -33,19 +55,43 @@ const { snapshot: state, message, active } = storeToRefs(store)
 const address = ref('')
 const addressField = ref<HTMLInputElement>()
 const tabStrip = ref<HTMLElement>()
+const addTabSlot = ref<HTMLElement>()
 
 interface TabDrag {
   id: number
   startX: number
   startY: number
+  /**
+   * 按下时指针在标签内的偏移。落点判据用的是**被拖标签的左缘**（指针减偏移），
+   * Chromium 同样按矩形算（`GetInsertionIndexForDraggedBounds`），不是指针坐标。
+   */
+  grabOffset: number
   screenX: number
   screenY: number
   moved: boolean
+  /**
+   * 越过阈值那一刻量到的**布局**位置（不含 transform）。
+   * 只在这一刻量：此后标签带着 transform，`getBoundingClientRect` 量到的是视觉位置。
+   */
+  metrics: TabMetrics[]
 }
 
 let tabDrag: TabDrag | undefined
 let suppressSelect = false
 const draggingId = ref<number>()
+/** 被拖标签的位移（跟指针走）；松手后由一次 FLIP 动画把它滑进槽位。 */
+const dragDelta = ref(0)
+/** 其余标签的让位位移，按标签 id 记账（按序号记账会在重排后错位）。 */
+const dragShiftMap = ref<ReadonlyMap<number, number>>(new Map())
+/**
+ * 提交那一帧禁用位移动画。
+ *
+ * 松手时两件事必须同帧发生：DOM 按新顺序重排、其余标签的 transform 清零。两者叠加后
+ * 视觉位置不变；但只要带上 200ms 过渡，CSS 会先把 transform 从 ±宽度 补到 0，而布局
+ * 已经跳过去了 —— 表现出来就是先回弹再前进。Chromium 没有这个问题（它拖动中就把模型
+ * 排好了，落定无需补间），我们只有这一帧的机会。
+ */
+const motionless = ref(false)
 
 /**
  * 地址栏里是否有**用户自己敲的、尚未提交**的草稿。
@@ -656,41 +702,154 @@ watch(barEl, (element) => {
   if (element) barObserver.observe(element)
 }, { flush: 'post' })
 
+/** 标签栏内各标签的布局位置（`translateX` 已扣除，量到的是布局而不是视觉位置）。 */
+function measureTabs(strip: HTMLElement, shiftOf: (id: number) => number): TabMetrics[] {
+  return [...strip.querySelectorAll<HTMLElement>('.tab')].map((element) => {
+    const box = element.getBoundingClientRect()
+    const id = Number(element.dataset.tabId)
+    return { id, left: box.left - shiftOf(id), width: box.width }
+  })
+}
+
+/**
+ * 拖拽区：标签栏可用宽度，**到 `+` 号左缘为止**（`+` 在 `.tabs` 外面，是兄弟节点）。
+ *
+ * Chromium 的拖拽区是 `max(标签容器可用宽度, 标签栏宽度)`（`tab_strip.cc:491-504`），
+ * 不是"最后一个标签的右缘"。用 `.tabs` 盒子的 `max-content` 宽度当拖拽区，会让指针
+ * 一越过最后一个标签就被判成"出栏"——邻居当场弹回、拖拽标签被滚动容器裁掉。
+ */
+function dragArea(): { left: number; right: number } | undefined {
+  const strip = tabStrip.value
+  if (!strip) return undefined
+  const rect = strip.getBoundingClientRect()
+  const addTab = addTabSlot.value?.getBoundingClientRect()
+  return { left: rect.left, right: addTab ? addTab.left : rect.right }
+}
+
+/** 被拖标签夹在拖拽区里之后的左缘：Chromium `GetAttachedDragPoint` 的 `std::clamp`。 */
+function clampDraggedLeft(area: { left: number; right: number }, width: number, left: number): number {
+  const max = Math.max(area.left, area.right - width)
+  return Math.min(Math.max(left, area.left), max)
+}
+
+/** 标签当前挂着的 transform 位移：量布局位置时要减掉它。 */
+function tabShiftOf(id: number, draggingId: number | undefined): number {
+  if (id === draggingId) return dragDelta.value
+  return dragShiftMap.value.get(id) ?? 0
+}
+
+/**
+ * 拖动反馈的内联样式：被拖项跟指针，其余项按插点让位。
+ *
+ * 判定用 `draggingId` 而不是 `tabDrag`：松手后 `tabDrag` 立刻作废，但位移要一直挂到
+ * 提交那两帧渲染走完 —— 否则会先闪回原位再重排。
+ */
+function tabDragStyle(tab: BrowserTab): Record<string, string> | undefined {
+  if (draggingId.value === undefined) return undefined
+  const shift = tabShiftOf(tab.id, draggingId.value)
+  return shift ? { transform: `translateX(${shift}px)` } : undefined
+}
+
 /** 拖出窗口（架构 §3「拖出窗口」）：指针捕获保证移出窗口后仍能拿到释放点。 */
 function startTabDrag(tab: BrowserTab, event: PointerEvent): void {
   suppressSelect = false
   if (event.button !== 0) return
   if ((event.target as HTMLElement | null)?.closest('.close-tab')) return
+  // 上一段"落位"动画还在跑就先把它们收尾：拖动中量布局（`getBoundingClientRect`）
+  // 会把动画中间态一起量进去，落点会偏一个尾巴。
+  for (const animation of tabStrip.value?.getAnimations({ subtree: true }) ?? []) {
+    if (animation.id === TAB_SETTLE_ANIMATION) animation.finish()
+  }
+  const element = event.currentTarget as HTMLElement
   tabDrag = {
     id: tab.id,
     startX: event.screenX,
     startY: event.screenY,
+    grabOffset: (event.screenX - window.screenX) - element.getBoundingClientRect().left,
     screenX: event.screenX,
     screenY: event.screenY,
-    moved: false
+    moved: false,
+    metrics: []
   }
   draggingId.value = tab.id
+  dragDelta.value = 0
+  dragShiftMap.value = new Map()
   try {
-    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+    element.setPointerCapture(event.pointerId)
   } catch {
     // 合成事件或指针已释放：不阻断拖动逻辑
   }
 }
 
+/**
+ * 拖动反馈：被拖项跟指针，其余项按插点让位（Chromium 的 `LayoutDraggedViewsAt`
+ * + `AnimateToIdealBounds` 在渲染层的等价物）。
+ *
+ * 位置全部走 `transform`，不碰 `left`/`width` —— 布局属性每帧重排会掉帧，而且标签是
+ * `flex: 0 1` 的连续布局，改一个宽度会连锁改所有标签。
+ */
 function moveTabDrag(event: PointerEvent): void {
-  if (!tabDrag) return
-  tabDrag.screenX = event.screenX
-  tabDrag.screenY = event.screenY
-  if (!tabDrag.moved &&
-      Math.hypot(event.screenX - tabDrag.startX, event.screenY - tabDrag.startY) >= DRAG_THRESHOLD) {
-    tabDrag.moved = true
+  const drag = tabDrag
+  if (!drag) return
+  drag.screenX = event.screenX
+  drag.screenY = event.screenY
+  const clientX = event.screenX - window.screenX
+  const clientY = event.screenY - window.screenY
+  if (!drag.moved) {
+    if (Math.hypot(event.screenX - drag.startX, event.screenY - drag.startY) < DRAG_THRESHOLD) return
+    drag.moved = true
+    const strip = tabStrip.value
+    // 这一刻所有标签都还没有 transform，量到的就是布局位置。
+    drag.metrics = strip ? measureTabs(strip, () => 0) : []
   }
+  applyDragFeedback(drag, clientX, clientY)
 }
 
+/**
+ * 释放点的落点分区：`tabs`（标签栏带）/ `chrome`（工具栏、横条）/ `content`（页面区）/
+ * `outside`（窗口外）。判据全是布局矩形 —— 指针压在 `WebContentsView` 上时外壳文档拿不到
+ * 命中（`elementFromPoint` 只会返回壳层自己的元素），老项目靠 `.workspace-main` 占位判的
+ * 那条路在我们这儿不成立。
+ *
+ * 三条语义与 Chrome 一致：落在标签栏带 → 排序；落在壳层其它地方 → 取消；落在页面区或
+ * 窗口外 → 拖出。主进程按同一个分区裁决（`tearOffTab` 只接受 `content`/`outside`）。
+ */
+function dropZone(clientX: number, clientY: number): TabDropZone {
+  if (clientX < 0 || clientX > window.innerWidth ||
+      clientY < 0 || clientY > window.innerHeight) return 'outside'
+  // 标签栏那一条横带：包含右侧空白与 `+` 号（`+` 是 `.tabs` 的兄弟节点，同属这条带）。
+  if (clientY <= TAB_BAR_HEIGHT) return 'tabs'
+  const chromeHeight = TAB_BAR_HEIGHT + TOOLBAR_HEIGHT +
+    (barVisible.value ? BOOKMARK_BAR_HEIGHT : 0)
+  return clientY <= chromeHeight ? 'chrome' : 'content'
+}
+
+/**
+ * 按指针重算拖动反馈：被拖标签位移 + 其余标签让位 + 当前插入位。
+ *
+ * 三条与 Chromium 对齐的规则：
+ * 1. 被拖标签的左缘 = 指针 − 抓点偏移（不是指针本身），夹在拖拽区里
+ *    （`GetAttachedDragPoint` 的 `std::clamp`），所以它顶到 `+` 号前就停住；
+ * 2. 插入位由**被拖标签矩形**决定（`GetInsertionIndexForDraggedBounds`），
+ *    等宽时即"与目标槽重叠一半就换"；
+ * 3. 指针还在窗口里就一律按排序处理（横向越界只是夹取，落在 `+` 号、工具栏或页面空白处都算排序）。
+ */
+function applyDragFeedback(drag: TabDrag, clientX: number, clientY: number): void {
+  const area = dragArea()
+  const source = drag.metrics.find((metric) => metric.id === drag.id)
+  if (!area || !source) return
+  const left = clampDraggedLeft(area, source.width, clientX - drag.grabOffset)
+  dragDelta.value = left - source.left
+  // 离开标签栏带就不再显示让位（被拖项仍跟手）：与"拖出/取消"的语义一致。
+  dragShiftMap.value = dropZone(clientX, clientY) === 'tabs'
+    ? dragShift(drag.metrics, drag.id, insertionIndex(drag.metrics, drag.id, left))
+    : new Map()
+}
+
+/** 被拖标签的落位：布局挪到新槽后，先把位移扣回去让它视觉上原地不动，再归零滑进去。 */
 async function endTabDrag(event: PointerEvent): Promise<void> {
   const drag = tabDrag
   tabDrag = undefined
-  draggingId.value = undefined
   const target = event.currentTarget
   if (target instanceof HTMLElement) {
     try {
@@ -699,16 +858,58 @@ async function endTabDrag(event: PointerEvent): Promise<void> {
       // 捕获已释放
     }
   }
-  if (!drag?.moved) return
+  if (!drag?.moved) {
+    draggingId.value = undefined
+    dragDelta.value = 0
+    dragShiftMap.value = new Map()
+    return
+  }
   suppressSelect = true
   const screenX = event.screenX || drag.screenX
   const screenY = event.screenY || drag.screenY
-  const index = dropIndex(screenX, screenY, drag.id)
-  if (index !== undefined) {
-    await run({ type: 'move', id: drag.id, index })
-    return
+  const clientX = screenX - window.screenX
+  const clientY = screenY - window.screenY
+  // 落点先算：此后 `tabDrag` 已经作废，落点只能靠拖动开始时那份布局快照。
+  const index = dropIndex(screenX, screenY, drag)
+  const element = tabStrip.value?.querySelector<HTMLElement>(`.tab[data-tab-id="${drag.id}"]`)
+  const delta = dragDelta.value
+  // 松手瞬间的**视觉**左边界 = 布局左边界（快照那份）+ 指针位移。
+  // 不用 `getBoundingClientRect`：合成指针事件连发时渲染还没跑，量到的会是不带 transform 的布局值。
+  const before = (drag.metrics.find((metric) => metric.id === drag.id)?.left ?? 0) + delta
+  /*
+   * 提交分两步渲染，都不带过渡：
+   *   ① 新顺序落地（此刻旧位移还挂着，视觉不变）；
+   *   ② 位移全部清零（布局已经就位，视觉仍不变）。
+   * 然后才用 FLIP 把被拖项从"松手时的视觉位置"滑进槽里 —— 显式给定起止值，
+   * 不依赖"上一帧已经画出 transform"这种前提（隐藏窗口里 rAF/过渡都可能不跑）。
+   */
+  const zone = dropZone(clientX, clientY)
+  motionless.value = true
+  if (index !== undefined) await run({ type: 'move', id: drag.id, index })
+  else if (zone === 'content' || zone === 'outside') {
+    await run({ type: 'tearoff', id: drag.id, screenX, screenY, zone })
   }
-  await run({ type: 'tearoff', id: drag.id, screenX, screenY })
+  // `chrome`：取消 —— 什么都不发，标签按下面的 FLIP 滑回原位（Chrome 同款）。
+  await nextTick()
+  const settles = element?.isConnected === true
+  dragShiftMap.value = new Map()
+  dragDelta.value = 0
+  draggingId.value = undefined
+  await nextTick()
+  motionless.value = false
+  if (settles && element) {
+    // 隐藏/最小化窗口里动画帧不推进，动画会冻在起始关键帧上：既看不到，又会让下一次
+    // 拖动量到"动画中间位置"。没有可见收益，直接跳过（同 `prefers-reduced-motion`）。
+    const visible = document.visibilityState === 'visible'
+    const from = before - element.getBoundingClientRect().left
+    if (visible && Math.abs(from) >= 1 && !prefersReducedMotion()) {
+      const timing = tabMoveTiming()
+      element.animate(
+        [{ transform: `translateX(${from}px)` }, { transform: 'translateX(0)' }],
+        { duration: timing.duration, easing: timing.easing, id: TAB_SETTLE_ANIMATION }
+      )
+    }
+  }
 }
 
 function selectTab(tab: BrowserTab, event: MouseEvent): void {
@@ -767,6 +968,8 @@ function cancelTabDrag(event: PointerEvent): void {
   if (!tabDrag) return
   tabDrag = undefined
   draggingId.value = undefined
+  dragDelta.value = 0
+  dragShiftMap.value = new Map()
   suppressSelect = true
   const target = event.currentTarget
   if (target instanceof HTMLElement) {
@@ -779,31 +982,25 @@ function cancelTabDrag(event: PointerEvent): void {
 }
 
 /**
- * 释放点在标签栏内时给出目标序号；栏外（横或纵）返回 undefined，交给 tearoff 判定。
+ * 释放点落在**标签栏带**里时给出 `move` 的目标索引；其余分区返回 `undefined`（`chrome`
+ * 由调用方按取消处理，`content`/`outside` 交给 tearoff）。
  *
- * 返回值符合 `move` IPC 的语义：**移除被拖项之后的最终索引**。指针落点本身数的是
- * 「含被拖项」的插槽，向右拖时会多算被拖项自己那一格，所以必须用 `finalDropIndex`
- * 换算一次（否则横向拖拽会偏一位）。
+ * 分区见 `dropZone()`，必须与主进程 `tearOffTab` 的守卫一致：那边只接受 `content`/`outside`，
+ * 收到 `tabs`/`chrome` 会回 `tearoff-zone`。两边不一致时表现为"拖了没反应"——旧实现按
+ * "释放点在不在窗口矩形内"判，最大化窗口下把"拖到页面上"全判成"还在本窗口"，就是这个死区。
+ *
+ * 一律用拖动开始时量到的**布局**（`drag.metrics`）来算，不重新 `getBoundingClientRect`：
+ * 那些元素此刻挂着 `translateX`，transform 是否已经落到 DOM 取决于渲染跑没跑过
+ * （合成指针事件在同一个任务里连发时就没有），量到的是视觉位置还是布局位置并不确定。
  */
-function dropIndex(screenX: number, screenY: number, id: number): number | undefined {
-  const strip = tabStrip.value
-  if (!strip) return undefined
-  const rect = strip.getBoundingClientRect()
+function dropIndex(screenX: number, screenY: number, drag: TabDrag): number | undefined {
+  const area = dragArea()
+  const source = drag.metrics.find((metric) => metric.id === drag.id)
+  if (!area || !source) return undefined
   const clientX = screenX - window.screenX
   const clientY = screenY - window.screenY
-  // 审计 P2：原实现只看 X，竖直拖出会被当成排序。两个轴都要在标签栏范围内。
-  if (clientY < rect.top - 4 || clientY > rect.bottom + 4) return undefined
-  if (clientX < rect.left - 4 || clientX > rect.right + 4) return undefined
-  const items = [...strip.querySelectorAll<HTMLElement>('.tab')]
-  const boxes = items.map((item) => {
-    const box = item.getBoundingClientRect()
-    return { left: box.left, width: box.width }
-  })
-  const slot = dropSlotIndex(boxes, clientX)
-  // 渲染顺序与主进程 `tabs` 一致：用快照里的位置把插槽换算成移除后的最终索引。
-  // 取不到（拖动途中标签被关掉）时按列表首位处理，越界由主进程的 `unknown-tab` 兜底。
-  const from = state.value?.tabs.findIndex((tab) => tab.id === id) ?? -1
-  return finalDropIndex(slot, from)
+  if (dropZone(clientX, clientY) !== 'tabs') return undefined
+  return insertionIndex(drag.metrics, drag.id, clampDraggedLeft(area, source.width, clientX - drag.grabOffset))
 }
 
 async function addTab(): Promise<void> {
@@ -825,6 +1022,7 @@ onBeforeUnmount(() => store.disconnect())
       <div
         ref="tabStrip"
         class="tabs"
+        :class="{ 'is-motionless': motionless }"
         aria-label="标签页"
         @dblclick="onStripDoubleClick"
         @keydown="onTabStripKeydown"
@@ -834,6 +1032,8 @@ onBeforeUnmount(() => store.disconnect())
           :key="tab.id"
           class="tab"
           :class="{ selected: tab.id === active?.id, crashed: tab.crashed, dragging: tab.id === draggingId, pinned: tab.pinned, muted: tab.muted, sleeping: tab.discarded, awake: tab.keepAwake }"
+          :data-tab-id="tab.id"
+          :style="tabDragStyle(tab)"
           @pointerdown="startTabDrag(tab, $event)"
           @pointermove="moveTabDrag"
           @pointerup="endTabDrag"
@@ -890,7 +1090,7 @@ onBeforeUnmount(() => store.disconnect())
           ><span class="glyph cross" aria-hidden="true"></span></button>
         </div>
       </div>
-      <div class="add-tab-slot">
+      <div ref="addTabSlot" class="add-tab-slot">
         <button type="button" class="icon-button add-tab" aria-label="新建标签页" @click="addTab"><span class="glyph plus" aria-hidden="true"></span></button>
       </div>
     </div>
@@ -1128,7 +1328,24 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 .tab:hover .tab-separator,
 .tab.selected + .tab .tab-separator,
 .tab:hover + .tab .tab-separator { opacity: 0; }
-.tab.dragging { opacity: .6; }
+/*
+ * 拖动中的标签：浮在其他标签之上（选中态是 z-index 1），并且**不参与位移过渡**——
+ * 它的 transform 每帧跟着指针改，带过渡就会拖尾。
+ */
+.tab.dragging {
+  z-index: 3;
+  opacity: .95;
+  transition: none;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+}
+/* 被拖项两侧的分隔线让位（Chrome 同款）。 */
+.tab.dragging .tab-separator,
+.tab.dragging + .tab .tab-separator { opacity: 0; }
+/*
+ * 松手那一帧的提交：DOM 重排与 transform 清零必须同帧且无过渡。
+ * 有过渡会先把 transform 从 ±标签宽补到 0，而布局已经跳过去了 —— 视觉上是先回弹再前进。
+ */
+.tabs.is-motionless .tab { transition: none; }
 .tab.selected {
   z-index: 1;
   color: inherit;
@@ -1181,7 +1398,12 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   border-radius: var(--tab-radius) 0 0 0;
 }
 
-.tab.selected .tab-title { font-weight: 600; }
+/*
+ * 选中态**不加粗**：Chrome/Edge 的标签只靠文字颜色与描边区分选中，字重一律 regular。
+ * 这里原来写了 `font-weight: 600`，但 Windows 的微软雅黑没有 Semibold 字面
+ * （本机只有 msyh.ttc/Light、msyh.ttc/Regular、msyhbd.ttc/Bold），CSS 对 600 会向上取到
+ * Bold 700，12px 中文直接糊成一片——"标签栏不如 Chrome 清晰"的主因就在这一行。
+ */
 .tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .site-icon { color: var(--text-secondary); }
 /* 站点图标：Chromium 的标签图标是 16px、2px 圆角（站点自己就是方形的位图也收个角）。 */
@@ -1221,7 +1443,13 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 .tab.crashed .site-icon { color: var(--text-error); }
 
 @media (prefers-reduced-motion: no-preference) {
-  .tab, .icon-button { transition: background-color var(--motion-fast) ease; }
+  /* 位移过渡只给 `transform`：拖动让位与松手归位都走它（Chromium 的 200ms + EASE_OUT）。 */
+  .tab {
+    transition:
+      background-color var(--motion-fast) ease,
+      transform var(--motion-tab-move) var(--ease-tab-move);
+  }
+  .icon-button { transition: background-color var(--motion-fast) ease; }
   .address-bar { transition: border-color var(--motion-normal) ease; }
 }
 

@@ -16,7 +16,7 @@
  */
 
 import type { BrowserEngine } from './engine'
-import type { BrowserFailureCode } from './browser'
+import type { BrowserFailureCode, TabDropZone } from './browser'
 
 /**
  * 操作者。与 `TargetProducer` 值域相同但**语义不同**，故意分开声明：
@@ -114,7 +114,7 @@ export type CapabilityAction =
   | { name: 'tab.setEngine'; engine: BrowserEngine }
   | { name: 'tab.keepAwake'; value: boolean }
   /** 指针手势的产物：坐标来自屏幕拖动，因此只允许人类操作者（见 capability-contract 的策略表）。 */
-  | { name: 'tab.tearoff'; screenX: number; screenY: number }
+  | { name: 'tab.tearoff'; screenX: number; screenY: number; zone?: TabDropZone }
   /** 显式丢弃指定标签（架构 §7 规则 12）：无人值守省内存的唯一入口，必须说明理由。 */
   | { name: 'tab.discard'; reason: string }
   /** 外壳元素动作：目标是 `ShellRef`，由外壳元素表映射成 Browser/Shell 命令，不是 DOM 点击。 */

@@ -79,6 +79,9 @@ async function dragTab(shell, fromTitle, toTitle, side) {
     const dragged = find(fromTitle)
     const target = find(toTitle)
     if (!dragged || !target) throw new Error(`找不到标签：${fromTitle} → ${toTitle}`)
+    // 上一次落位的位移动画（200ms）若还在跑，量到的坐标是动画中间态。真实用户不会
+    // 在上一次动画没走完时立刻抓下一个标签，测试里连发三次拖动则会 —— 先让它收尾。
+    for (const animation of document.getAnimations()) animation.finish()
     const strip = document.querySelector('.tabs').getBoundingClientRect()
     const from = dragged.getBoundingClientRect()
     const to = target.getBoundingClientRect()
@@ -158,6 +161,110 @@ test('横向拖拽按「移除被拖项后的最终索引」落位，固定前�
     const final = await snapshot(shell)
     assert.equal(final.tabs[0].id, pinnedId, '固定标签应保持在最左前缀')
     assert.equal(final.tabs[0].pinned, true)
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+/**
+ * 拖到指定的窗口内横坐标：用于"换位边界""+ 号区域"这类必须精确落点的用例。
+ * 抓点固定在标签中心（与真实操作一致），纵向留在标签栏里。
+ */
+async function dragTabToClientX(shell, fromTitle, clientX, yOffset = 0) {
+  await shell.evaluate(({ fromTitle, clientX, yOffset }) => {
+    const find = (title) => [...document.querySelectorAll('.tab')].find(
+      (tab) => tab.querySelector('.tab-title')?.getAttribute('title') === title)
+    const dragged = find(fromTitle)
+    if (!dragged) throw new Error(`找不到标签：${fromTitle}`)
+    // 上一次落位的位移动画若还在跑，量到的坐标是动画中间态。
+    for (const animation of document.getAnimations()) animation.finish()
+    const strip = document.querySelector('.tabs').getBoundingClientRect()
+    const from = dragged.getBoundingClientRect()
+    const init = { bubbles: true, cancelable: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }
+    const fire = (type, screenX, screenY) => dragged.dispatchEvent(new PointerEvent(type, {
+      ...init, screenX, screenY, clientX: screenX - window.screenX, clientY: screenY - window.screenY
+    }))
+    const y = window.screenY + strip.top + strip.height / 2 + yOffset
+    fire('pointerdown', window.screenX + from.left + from.width / 2, y)
+    fire('pointermove', window.screenX + clientX, y)
+    fire('pointerup', window.screenX + clientX, y)
+  }, { fromTitle, clientX, yOffset })
+}
+
+/**
+ * 换位判据与 Chromium 对齐的回归：**与被拖标签矩形比，重叠一半就换**，不是等指针压过邻居中线。
+ *
+ * 抓点在标签中心时，被拖标签左缘 = 指针 − 半个标签宽，所以"越过第二个标签左缘 1px"就该换位；
+ * 差 1px 则不该换。旧实现要指针走到第二个标签中线上才换，这两条都会挂。
+ */
+test('拖拽换位按「与目标槽重叠一半」判定，落在 + 号区域仍是排序', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({
+    '/one': page('第一个页面'),
+    '/two': page('第二个页面'),
+    '/three': page('第三个页面')
+  })
+  const { app, shell, close } = await launchApp()
+  try {
+    await navigate(shell, `${server.baseUrl}/one`, '第一个页面')
+    await addTab(shell)
+    await navigate(shell, `${server.baseUrl}/two`, '第二个页面')
+    await addTab(shell)
+    await navigate(shell, `${server.baseUrl}/three`, '第三个页面')
+    await waitForOrder(shell, ['第一个页面', '第二个页面', '第三个页面'])
+
+    const boxes = await shell.evaluate(() => {
+      const box = (element) => {
+        const rect = element.getBoundingClientRect()
+        return { left: rect.left, width: rect.width }
+      }
+      const tabs = [...document.querySelectorAll('.tab')]
+      return { second: box(tabs[1]), plus: box(document.querySelector('.add-tab-slot')) }
+    })
+
+    // 差 1px：被拖标签还没盖住第二个的一半 → 顺序不变。
+    await dragTabToClientX(shell, '第一个页面', boxes.second.left - 1)
+    // 这里断言的是"没发生变化"，只能等一次落定再读。
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.deepEqual(
+      (await snapshot(shell)).tabs.map((tab) => tab.title),
+      ['第一个页面', '第二个页面', '第三个页面'],
+      '未越过半格就换了位（判据退化回"指针压中线"）'
+    )
+
+    // 越过 1px：与第二个换位。
+    await dragTabToClientX(shell, '第一个页面', boxes.second.left + 1)
+    await waitForOrder(shell, ['第二个页面', '第一个页面', '第三个页面'])
+
+    // 指针压在 + 号上松手：仍按排序处理（落到末尾），且不会拖出窗口。
+    await dragTabToClientX(shell, '第一个页面', boxes.plus.left + 4)
+    await waitForOrder(shell, ['第二个页面', '第三个页面', '第一个页面'])
+    assert.equal((await snapshot(shell)).tabs.length, 3, '+ 号区域松手不该把标签拖出窗口')
+
+    // 指针还在 41px 的标签栏带里（只是偏下）：仍算排序。
+    await dragTabToClientX(shell, '第一个页面', boxes.second.left - 1, 12)
+    await waitForOrder(shell, ['第一个页面', '第二个页面', '第三个页面'])
+    assert.equal((await snapshot(shell)).tabs.length, 3, '标签栏带内松手不该走 tearoff')
+
+    // 落到工具栏（`chrome` 分区）：取消 —— 顺序不变，也不建新窗。
+    // 落点特意取"如果按排序处理就会换位"的位置（越过第二个标签中线），才能区分二者。
+    await dragTabToClientX(shell, '第一个页面', boxes.second.left + boxes.second.width * 0.8, 40)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.deepEqual(
+      (await snapshot(shell)).tabs.map((tab) => tab.title),
+      ['第一个页面', '第二个页面', '第三个页面'],
+      '工具栏落点应取消：既不排序也不拖出'
+    )
+
+    // 落到页面区（`content` 分区）：拖出 —— 源窗口少一个标签，标签去新窗口。
+    await dragTabToClientX(shell, '第一个页面', boxes.plus.left + 4, 120)
+    await waitFor(async () => (await snapshot(shell)).tabs.length === 2, {
+      message: '落到页面区应把标签拖出窗口'
+    })
+    assert.ok(
+      !(await snapshot(shell)).tabs.some((tab) => tab.title === '第一个页面'),
+      '被拖出的标签不应留在源窗口'
+    )
   } finally {
     await close()
     await server.close()

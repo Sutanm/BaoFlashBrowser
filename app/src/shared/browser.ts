@@ -28,6 +28,20 @@ export const browserChannels = {
   changed: 'browser:changed'
 } as const
 
+/**
+ * 标签拖拽释放点的落点分区（外壳按布局矩形算，主进程据此决定"排序 / 取消 / 拖出"）。
+ *
+ * 为什么需要它：主进程不能只看"释放点是否在窗口矩形内"。最大化时窗口铺满工作区，
+ * 那条判据会把"拖到页面上想拖出"全判成"还在本窗口"→ 静默什么都不做（旧实现的死区）。
+ * 老项目（Electron 11）用同一套三分解决过这个问题：渲染层给 zone，主进程裁决。
+ *
+ * - `tabs`：标签栏那一条横带（含 `+` 号与右侧空白）→ 排序；
+ * - `chrome`：工具栏、收藏夹横条等外壳——不排序也不拖出，按取消处理；
+ * - `content`：页面内容区 → 拖出（Chrome 语义）；
+ * - `outside`：指针在窗口外 → 拖出。
+ */
+export type TabDropZone = 'tabs' | 'chrome' | 'content' | 'outside'
+
 export type BrowserCommand =
   | { type: 'snapshot' | 'add' | 'back' | 'forward' | 'reload' | 'undo-close' | 'remember-engine' | 'forget-engine' }
   /** 打开（或切到已存在的）设置标签页（`bao://settings`，Edge 语义）。 */
@@ -52,8 +66,14 @@ export type BrowserCommand =
    * 插槽算落点，发 IPC 前必须先换算，否则向右拖会偏一位。
    */
   | { type: 'move'; id: number; index: number }
-  /** 把标签拖出窗口：`screenX/screenY` 是释放点的屏幕坐标（架构 §3「拖出窗口」）。 */
-  | { type: 'tearoff'; id: number; screenX: number; screenY: number }
+  /**
+   * 把标签拖出窗口：`screenX/screenY` 是释放点的屏幕坐标（架构 §3「拖出窗口」）。
+   *
+   * `zone` 是释放点的**落点分区**（由外壳按布局矩形算，见 `TabDropZone`）：主进程据此
+   * 判断这次到底算不算"拖出"。缺省时退回旧判据（释放点在窗口矩形内 → 静默不处理），
+   * 供脚本/测试直接调用；界面一律带上。
+   */
+  | { type: 'tearoff'; id: number; screenX: number; screenY: number; zone?: TabDropZone }
   /** 引擎切换（架构 §3 引擎）：用新 WebContents 重建标签并恢复导航栈。 */
   | { type: 'set-engine'; engine: BrowserEngine }
   /**
@@ -123,6 +143,8 @@ export type BrowserFailureCode =
   | 'tearoff-failed'
   | 'tearoff-source-closed'
   | 'tearoff-page-lost'
+  /** 释放点落在标签栏或外壳上：这不是"拖出窗口"，按取消处理。 */
+  | 'tearoff-zone'
   | 'nothing-to-undo'
   | 'engine-switch-failed'
   | 'engine-switch-cancelled'
@@ -149,6 +171,7 @@ export const browserFailureText: Record<BrowserFailureCode, string> = {
   'tearoff-failed': '无法在新窗口打开此标签页，已退回原窗口',
   'tearoff-source-closed': '新窗口未能创建，原窗口已关闭，标签已关闭',
   'tearoff-page-lost': '新窗口未能创建，标签页面已失效，标签已关闭',
+  'tearoff-zone': '这个位置不能把标签拖出窗口',
   'nothing-to-undo': '没有可恢复的标签页',
   'engine-switch-failed': '引擎切换失败，已保留原引擎与原视图',
   'engine-switch-cancelled': '引擎切换已取消，未提交任何变更',
