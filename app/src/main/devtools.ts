@@ -29,9 +29,9 @@ import { sessionPartition } from './sessions'
  *    回调 0 次）。只能在前端文档里装 keydown 捕获，再桥回主进程关闭。
  *
  * 于是这里的策略：
- * - 停靠侧：**不再强制**。分区里还没有记录时（首次）给一次下部停靠，此后一律交给 Electron
- *   沿用 `currentDockState`（`bottom` / `left` 实测可恢复；`right` 是本内核的例外，见
- *   `togglePageDevTools()` 的说明）。同一分区内的所有标签页共用这份记忆。
+ * - 停靠侧：**每次都显式传 `mode`**（不带 mode 会落到独立窗口，见 `dockModeOf()`）。
+ *   取值照抄分区里的 `currentDockState`，首次给下部；`right` 因本内核的例外（会变成独立窗口）
+ *   退回下部停靠。偏好每次现读，用户刚改过就立刻生效。
  * - 语言：分区里从没处理过语言时，写入 `language = browserLanguage`
  *   （= 跟随 Chromium 的界面语言，而不是写死某个语言），并让前端重载一次生效。
  *   用户自己点过提示条（`language` 或 `disable-locale-info-bar` 已存在）就一律尊重，不再插手。
@@ -42,16 +42,16 @@ import { sessionPartition } from './sessions'
  */
 
 /** 停靠侧的首次默认值：与 2026-11-22 起的既有手感一致（下部）。 */
-const FIRST_RUN_DOCK_MODE = 'bottom'
+const FIRST_RUN_DOCK_MODE: DockMode = 'bottom'
 
-interface DevToolsPrefs {
+interface StoredPrefs {
   /** 分区里记下的停靠侧（`bottom` / `left` / `right` / `undocked` …），没有则为 `undefined`。 */
   dockState: string | undefined
   /** 分区里是否已经对语言做过决定（`language` 或 `disable-locale-info-bar`）。 */
   languageDecided: boolean
 }
 
-const prefsCache = new Map<string, DevToolsPrefs>()
+const NO_PREFS: StoredPrefs = { dockState: undefined, languageDecided: false }
 
 /** `persist:bao-next-pages` → `<userData>/Partitions/bao-next-pages/Preferences`。 */
 function preferencesFile(session: Session): string | undefined {
@@ -71,42 +71,64 @@ function parseStoredValue(raw: string | undefined): string | undefined {
   }
 }
 
-function readPrefs(session: Session): DevToolsPrefs {
-  const partition = sessionPartition(session) ?? ''
-  const cached = prefsCache.get(partition)
-  if (cached) return cached
-
-  let prefs: DevToolsPrefs = { dockState: undefined, languageDecided: false }
+/** 现读分区偏好（**不缓存停靠侧**：用户刚改过就要立刻生效，见 `togglePageDevTools()`）。 */
+function readPrefs(session: Session): StoredPrefs {
   const file = preferencesFile(session)
-  if (file) {
-    try {
-      const raw = JSON.parse(readFileSync(file, 'utf8')) as {
-        electron?: { devtools?: { preferences?: Record<string, string> } }
-      }
-      const stored = raw.electron?.devtools?.preferences ?? {}
-      prefs = {
-        dockState: parseStoredValue(stored.currentDockState),
-        languageDecided: stored.language !== undefined || stored['disable-locale-info-bar'] !== undefined
-      }
-    } catch {
-      // 文件不存在 / 被 Chromium 正在写 / 结构变了：都按"没记录"处理（见文件头）。
+  if (!file) return NO_PREFS
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as {
+      electron?: { devtools?: { preferences?: Record<string, string> } }
     }
+    const stored = raw.electron?.devtools?.preferences ?? {}
+    return {
+      dockState: parseStoredValue(stored.currentDockState),
+      languageDecided: stored.language !== undefined || stored['disable-locale-info-bar'] !== undefined
+    }
+  } catch {
+    // 文件不存在 / 被 Chromium 正在写 / 结构变了：都按"没记录"处理（见文件头）。
+    return NO_PREFS
   }
-  prefsCache.set(partition, prefs)
-  return prefs
+}
+
+/** 语言是否已经处理过：播种成功后由我们置位，避免同一分区重复 reload。 */
+const languageSeeded = new Set<string>()
+
+function languageDecided(session: Session): boolean {
+  const partition = sessionPartition(session) ?? ''
+  if (languageSeeded.has(partition)) return true
+  return readPrefs(session).languageDecided
+}
+
+/** 停靠侧的合法取值（Electron `OpenDevToolsOptions['mode']`）。 */
+type DockMode = 'bottom' | 'left' | 'right' | 'undocked' | 'detach'
+
+const DOCK_MODES = new Set<string>(['bottom', 'left', 'right', 'undocked', 'detach'])
+
+/**
+ * 决定这次用哪个 `mode`。
+ *
+ * **每次都显式传 `mode`**，不用"不带 mode 让 Electron 恢复"：
+ * 2026-11-28 复现到不带 mode 会落在**独立窗口**（`DevTools is undocked`），
+ * 即使同一进程里刚刚才停靠过（用户报的"设置好停靠后，再次 F12 打开的却是弹窗"）。
+ * 显式 `mode` 是确定性的；不确定的只有 `right`（见下）。
+ *
+ * `right` 在本内核（E39.8.10 + 本仓库补丁）下两种走法都会变成"取消停靠"：
+ * `mode: 'right'` 与"恢复 right 偏好"落到同一个结果，而 DevTools 自带的停靠菜单
+ * （Electron 的原生上下文菜单）里选右侧是能停靠的。没有可选的手段去复现那条路径，
+ * 因此 `right` 记忆退回下部停靠——**保持"停靠"成立**，绝不弹成独立窗口。
+ */
+function dockModeOf(dockState: string | undefined): { mode: DockMode; degraded: boolean } {
+  if (dockState === undefined) return { mode: FIRST_RUN_DOCK_MODE, degraded: false }
+  if (dockState === 'right') return { mode: FIRST_RUN_DOCK_MODE, degraded: true }
+  if (DOCK_MODES.has(dockState)) return { mode: dockState as DockMode, degraded: false }
+  return { mode: FIRST_RUN_DOCK_MODE, degraded: false }
 }
 
 /**
  * 开关页面视图的 DevTools（F12 与 `Ctrl+Shift+I` 共用）。
  *
- * 停靠侧不再由我们写死：
- * - 分区里有记忆 → 不传 `mode`，让 Electron 按记忆恢复（实测 `bottom` / `left` 都能恢复）；
- * - 没有记忆（首次）→ 给一次下部停靠，保持既有手感，之后由用户的选择接管。
- *
- * **`right` 是例外**：本内核（E39.8.10 + 本仓库补丁）下 `mode: 'right'` 与"恢复 right 偏好"
- * 都会退化成**取消停靠**（实测矩阵：left→左停靠、bottom→下停靠、right/undocked/不带 mode→取消停靠，
- * 窗口加宽到 1600×1000 同样如此）；而在 DevTools 菜单里手动选右侧是能停靠的。
- * 所以记忆是 `right` 时退回下部停靠——**保持"停靠"这件事成立**，比把面板弹成独立窗口更不打扰。
+ * 停靠侧照抄分区里的记忆（`currentDockState`），首次给下部；`right` 因内核例外退回下部。
+ * 偏好**每次现读**，不缓存：用户刚在 DevTools 里改过停靠侧，下一次按 F12 就要按新值开。
  */
 export function togglePageDevTools(contents: WebContents): void {
   if (contents.isDestroyed()) return
@@ -114,19 +136,11 @@ export function togglePageDevTools(contents: WebContents): void {
     contents.closeDevTools()
     return
   }
-  const prefs = readPrefs(contents.session)
-  if (prefs.dockState === undefined) {
-    contents.openDevTools({ mode: FIRST_RUN_DOCK_MODE })
-    prefs.dockState = FIRST_RUN_DOCK_MODE
-    return
+  const { mode, degraded } = dockModeOf(readPrefs(contents.session).dockState)
+  if (degraded) {
+    console.info('[devtools] 本内核无法恢复 right 停靠（会变成独立窗口），改用下部停靠')
   }
-  if (prefs.dockState === 'right') {
-    console.info('[devtools] 本内核无法恢复 right 停靠（会退化成取消停靠），改用下部停靠')
-    contents.openDevTools({ mode: FIRST_RUN_DOCK_MODE })
-    prefs.dockState = FIRST_RUN_DOCK_MODE
-    return
-  }
-  contents.openDevTools()
+  contents.openDevTools({ mode })
 }
 
 /**
@@ -150,8 +164,7 @@ const BROWSER_LANGUAGE_SCRIPT = `(() => {
 })()`
 
 function seedLanguage(session: Session, front: WebContents): void {
-  const prefs = readPrefs(session)
-  if (prefs.languageDecided) return
+  if (languageDecided(session)) return
   const run = (): void => {
     if (front.isDestroyed()) return
     void front.executeJavaScript(BROWSER_LANGUAGE_SCRIPT).then((result) => {
@@ -160,7 +173,7 @@ function seedLanguage(session: Session, front: WebContents): void {
        * **写成功之后**才标记已处理：用户可能在播种还没跑完时就关掉 DevTools（前端随之销毁），
        * 那一次什么都没写成；标记必须留给下一次打开重试，否则这个分区的语言会永远是默认英文。
        */
-      prefs.languageDecided = true
+      languageSeeded.add(sessionPartition(session) ?? '')
       if (!front.isDestroyed()) front.reload()
     }).catch(() => { /* 前端结构变了就放弃，不影响 DevTools 正常使用 */ })
   }

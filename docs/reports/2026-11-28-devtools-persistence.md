@@ -37,10 +37,12 @@ Electron **没有** DevTools 偏好的公开 API（`electron.d.ts` 里没有 `se
 
 | # | 现象 | 根因 | 修法 |
 | --- | --- | --- | --- |
-| 4 | 关掉重开又回下部 | 我们每次 `openDevTools({ mode: 'bottom' })`，把分区里的 `currentDockState` 覆盖掉 | 分区**没有**记忆时给一次下部（保持既有手感），有记忆就**不传 `mode`**，让 Electron 按记忆恢复 |
+| 4 | 关掉重开又回下部 | 我们每次 `openDevTools({ mode: 'bottom' })`，把分区里的 `currentDockState` 覆盖掉 | **每次显式传 `mode`**，取值照抄分区记忆；首次给下部。见 §3.4 为什么不能"不传 mode 让 Electron 恢复" |
 | 3 | 换标签页又变英文 | 语言偏好是分区级的，我们从不播种；网页分区永远是默认英文 | 分区从未处理过语言时，写入 `language = browserLanguage` + `disable-locale-info-bar`，并重载一次前端生效 |
 | 2 | 焦点在 DevTools 里按 F12 不关 | 按键落在 DevTools 自己的 WebContents 上，Electron **不为其发** `before-input-event` | 在 DevTools 前端文档里装 keydown 捕获 → `console.log` 标记 → 主进程 `console-message` → 延后一拍关闭 |
 | — | （埋点）上一条会静默失效 | `devtools-opened` 触发时 `devToolsWebContents` 还是 `null` | 轮询等它就绪再绑定（最多 1 s） |
+| 6 | 停靠后重开变**弹窗** | 第一版改成"不传 mode 让 Electron 恢复"，实测会落到独立窗口；且偏好被缓存，`right` 分支根本没机会跑 | 显式 `mode` + 停靠偏好**每次现读**（不缓存） |
+| 7 | 部分站点"裁剪"页面、关闭留白边 | **未定位**：本地满屏页面复现不出来，开关前后 `capturePage()` 尺寸始终与视图一致 | 保守补救：`devtools-closed` 后把视图矩形改 1px 再改回，逼一次重算/重绘（见 §3.6） |
 
 三个细节，都是实测踩出来的：
 
@@ -70,9 +72,48 @@ Electron **没有** DevTools 偏好的公开 API（`electron.d.ts` 里没有 `se
 | 不带 mode | 1100×673 | 已取消停靠 |
 
 再加一条：分区里预置 `currentDockState = left` 后**不带 mode**打开 → 恢复到左侧（545×673）。
-即"不带 mode = 按记忆恢复"成立，但 **`right` 在本内核恒等于取消停靠**（加大窗口同样如此），
+即"不带 mode 在**进程启动时**能读到偏好"，但 **`right` 在本内核恒等于取消停靠**（加大窗口同样如此），
 而用户在 DevTools 菜单里手动选右侧是能停靠的——这是 Electron/内核侧的问题，不是我们能绕的。
 因此记忆是 `right` 时退回下部停靠（`console.info` 留痕），保证"面板始终是停靠的"而不是突然变成浮窗。
+
+### 3.4 为什么最终改成"每次显式传 mode"
+
+第一版实现用的是"有记忆就不传 mode，让 Electron 按记忆恢复"，用户随后报：**在真实页面设置好停靠，
+再按 F12 打开的却是独立窗口**。复现（`probe-devtools-dock-popup.cjs`，预置语言、首开 `mode:'bottom'`）：
+
+```text
+打开后:      dockText=开发者工具已停靠至bottom   viewport=1100x373
+关闭后:      dockText=null                      viewport=1100x673
+再次打开:    dockText=已取消停靠开发者工具        viewport=1100x673   ← 弹窗
+```
+
+只要**不传 mode**，即使同一进程里刚刚才停靠过，也会落到独立窗口。加上偏好被缓存（首开时缓存的是
+`bottom`，用户后来改成 `right` 也不重读），`right` 的降级分支根本没机会执行——两个缺陷叠在一起，
+就是用户看到的弹窗。修法：**显式 `mode` + 每次现读偏好**。
+
+### 3.5 停靠侧记忆：`right` 仍然拿不到（内核级）
+
+`mode: 'right'`、以及"偏好是 right 时不传 mode"，都落到"取消停靠"；只有 DevTools 自带菜单
+（Electron 的原生上下文菜单）里选右侧能真的停靠。没有公开手段复现那条路径，所以 `right` 记忆退回下部。
+**代价要说清楚**：用户选了右侧，下次打开会得到下部——这是当前唯一"保持停靠"的选择，好过弹成独立窗口。
+
+### 3.6 "裁剪页面 + 关闭留白边"：没能定位，只做了保守补救
+
+用户报告里还有一条：**部分网站**打开 F12 不是挤压而是裁剪页面，关闭后底部留白边、内容不重绘，
+必须刷新才恢复。本地复现尝试（`probe-devtools-dock-popup.cjs`，满屏 `100vh` 页面）：
+
+| 时刻 | 视图矩形 | `capturePage()` | 页面视口 |
+| --- | --- | --- | --- |
+| 基线 | 1100×673 | 1650×1010 | 1100×673 |
+| 打开后 | 1100×673 | 1650×**560** | 1100×**373** |
+| 关闭后 | 1100×673 | 1650×1010 | 1100×673 |
+
+`capturePage()` 的尺寸始终等于"视图矩形 × 1.5（设备缩放）"，关闭后也确实回到了全尺寸——
+**没能复现渲染表面停在旧尺寸**，因此没有拿到根因。只做了最小补救：`devtools-closed` 的下一拍把视图矩形
+**改 1px 再改回**，逼渲染进程重算一次尺寸并重绘（净变化 0，相同矩形 `setBounds` 是空操作，所以必须先动再回）。
+这条补救对正常路径无行为变化（开关前后页面视口与捕获尺寸的对照表不受影响）。
+
+如果再次遇到，希望拿到：站点 URL、当时窗口是否最大化、停靠侧（下/左/右）、以及是否"第一次在该分区打开"。
 
 ### 3.2 真实按键时间线（`SendKeys` 驱动真窗口，非注入）
 
@@ -91,20 +132,26 @@ Electron **没有** DevTools 偏好的公开 API（`electron.d.ts` 里没有 `se
 | `DevTools：焦点落进 DevTools 后，F12 仍然能把它关掉` | 先断言**焦点确实进了 DevTools**（否则用例退化），再连按 F12 直到关闭；关不掉即失败 |
 | `DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言` | 预置 `currentDockState=left` 的 profile 启动 → F12 后页面视口变窄；关掉重开仍变窄；DevTools 文案语言与应用 locale 一致 |
 
-**反证**：把 `togglePageDevTools()` 临时改回"永远 `mode: 'bottom'`"、并关掉语言播种，
-第三条用例立刻失败并指名 `停靠侧没有沿用分区偏好：页面宽度仍是 1100（期望小于 1100）`——
-说明它咬的是停靠行为本身，不是别的什么顺带通过。
+**反证**（两次，都是把代码改回"旧行为"再跑）：
 
-前台串行连跑 3 轮 `--only=tab-ops --foreground --serial`：**4/4 通过 × 3**（12/12）。
-隐藏全量 `node scripts/test.cjs smoke`：**36 个文件 / 0 失败**（127.5 s）。
-同一天更早一轮隐藏全量出现过 2 条失败，都在与本次无关的既有 flake 上——
+1. `togglePageDevTools()` 改回"永远 `mode: 'bottom'`"、并关掉语言播种 →
+   第三条用例失败并指名 `停靠侧没有沿用分区偏好：页面宽度仍是 1100（期望小于 1100）`；
+2. `right` 的降级改成直接传 `mode: 'right'`（= 用户遇到弹窗的那条路径）→
+   同一条用例失败并指名 `偏好为 right 时弹成了独立窗口（页面宽度仍是 1100，期望小于 1100）`。
+
+也就是说这两条断言咬的是"停靠"与"不弹窗"本身，不是别的什么顺带通过。
+
+前台串行连跑 `--only=tab-ops --foreground --serial`：**4/4 通过**（含两次反证后恢复）。
+隐藏全量 `node scripts/test.cjs smoke`：**36 个文件 / 0 失败**。
+更早一轮隐藏全量出现过 2 条失败，都在与本次无关的既有 flake 上——
 `tabs.test.cjs` 的 `Animation.finish()`（"Cannot finish Animation with an infinite target effect end"）
 与 `engine-switch.test.cjs` 等 toast 超时；复跑即绿，符合 [`2026-11-25-smoke-flake.md`](2026-11-25-smoke-flake.md) 记录的既有 flake 面。
 
 探针留档（都在 `app/scripts/`，按需手工跑）：
 
-- `probe-devtools-behavior.cjs`：固定 profile，验证停靠偏好沿用 + 语言跟随 + 跨重启（本文 §3.2 的数据来源）；
+- `probe-devtools-behavior.cjs`：固定 profile，验证停靠偏好沿用 + 语言跟随 + 跨重启；
 - `probe-devtools-modes.cjs`：`openDevTools({mode})` 各值的实际停靠结果（§3.1 的矩阵，复现 `right` 例外）；
+- `probe-devtools-dock-popup.cjs`：复现"停靠后重开变弹窗"，并量 `capturePage()` 与视图矩形（§3.4 / §3.6）；
 - `probe-devtools-realkeys.cjs`：真实按键时间线，需要外部 `SendKeys` 配合（验证"焦点在 DevTools 里 F12 能关"）。
 
 ## 4. 刻意没做的事
@@ -117,14 +164,19 @@ Electron **没有** DevTools 偏好的公开 API（`electron.d.ts` 里没有 `se
 
 ## 5. 遗留
 
-1. **`right` 停靠不可恢复**：本内核下 `mode: 'right'` 与偏好恢复都落到"取消停靠"。
-   需要在 Electron/内核侧确认（是否与 `0006-53031-detached-view-bounds` / `0008-frameless-resize-band-dpi`
-   两条补丁有关）；确认前记忆为 `right` 时退回下部。登记到 [`docs/kernel/patch-candidates.md`](../kernel/patch-candidates.md) 时再复核。
-2. **外壳与主进程的 DevTools 入口仍缺**（用户第 5 条）：目前只有页面视图能开。外壳/飞窗共用外壳渲染进程，
+1. **`right` 停靠不可恢复**：本内核下 `mode: 'right'` 与"偏好为 right"都落到"取消停靠"（= 独立窗口），
+   现在退回下部停靠。需要在 Electron/内核侧确认（是否与
+   [`0006-53031-detached-view-bounds`](../kernel/upstream/upstream-53031-detached-view-setBounds.patch) /
+   [`0008-frameless-resize-band-dpi`](../kernel/0008-frameless-resize-band-dpi.patch) 两条补丁有关）。
+2. **"部分站点打开 F12 是裁剪页面、关闭后留白边"未能定位**（§3.6）：只加了"改 1px 再改回"的补救。
+   下一次复现请带上站点 URL、停靠侧、是否首次在该分区打开——有了这些再决定是查内核还是查页面侧。
+3. **外壳与主进程的 DevTools 入口仍缺**（用户第 5 条）：目前只有页面视图能开。外壳/飞窗共用外壳渲染进程，
    主进程本身要走 `--inspect`，两者都需要单独设计入口与权限面。
-3. **弹窗窗口（带 `features` 的 `window.open`）仍没有任何标签级快捷键**，F12 也一样，见上一份报告的遗留。
-4. **语言播种的第一次打开会重载一次前端**（约 0.5–1 s）。只发生在一个分区第一次开 DevTools 时；
+4. **弹窗窗口（带 `features` 的 `window.open`）仍没有任何标签级快捷键**，F12 也一样，见上一份报告的遗留。
+5. **语言播种的第一次打开会重载一次前端**（约 0.5–1 s）。只发生在一个分区第一次开 DevTools 时；
    要消掉它需要能"在前端加载前写偏好"的 API，Electron 目前没有。
+6. **每次打开都读一次分区 `Preferences` 文件**（几 KB 的 JSON，同步读）。只在按 F12 时发生一次，
+   比"缓存后拿到用户改过的旧值"划算；如果以后发现它落在关键路径上，再换成 watch。
 
 ## 6. 回填
 

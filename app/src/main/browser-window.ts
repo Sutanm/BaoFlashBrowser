@@ -1435,6 +1435,25 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     })
     // F12 / Ctrl+Shift+I 关 DevTools、语言播种（见 devtools.ts 的文件头：为什么必须在这里做）。
     bindDevToolsSupport(contents)
+    /**
+     * DevTools 收起后给页面一次"尺寸确实变过"的脉冲。
+     *
+     * 用户 2026-11-28 报告：部分站点上打开 DevTools 是**裁剪**页面而不是挤压，关闭后底部留一条
+     * 白边、内容不重绘，必须刷新才恢复。本地用满屏（100vh）页面没能稳定复现——开关前后
+     * `capturePage()` 的像素尺寸始终与视图一致，所以不假装找到了根因，只做最保守的补救：
+     * 收起后的下一拍把矩形改 1px 再改回，逼渲染进程重算一次尺寸并重绘。
+     * 净变化为 0，对布局无副作用（相同矩形 `setBounds` 是空操作，所以必须先动再回）。
+     */
+    contents.on('devtools-closed', () => {
+      if (!live() || contents.isDestroyed()) return
+      const bounds = view.getBounds()
+      if (bounds.width < 2 || bounds.height < 2) return
+      view.setBounds({ ...bounds, height: bounds.height - 1 })
+      setTimeout(() => {
+        if (!live() || contents.isDestroyed()) return
+        view.setBounds(bounds)
+      }, 50)
+    })
     guardContents(contents, {
       engine: () => tab.engine,
       openerUrl: () => safe(() => contents.getURL(), ''),

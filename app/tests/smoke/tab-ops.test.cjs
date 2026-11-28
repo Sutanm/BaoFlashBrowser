@@ -357,6 +357,32 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
       if (!text) return null
       return expectChinese === /[\u4e00-\u9fa5]/.test(text) ? true : null
     }, { timeout: 30_000, message: `DevTools 语言没有跟随应用语言（locale=${locale}）` })
+
+    /**
+     * 用户 2026-11-28 第二条报告：在真实页面把停靠侧设成右侧后，**再次按 F12 打开的却是独立窗口**。
+     * 这里把偏好改成 `right`（就是用户在 DevTools 里选右侧后落盘的值），然后关掉重开：
+     * 要求仍然是**停靠**（页面视口比基线小），不能是独立窗口（视口不变）。
+     * 本内核下 `right` 会退回下部停靠——见 `app/src/main/devtools.ts` 的 `dockModeOf()`。
+     */
+    await writeFile(prefsFile, JSON.stringify({
+      electron: { devtools: { preferences: {
+        currentDockState: '"right"',
+        language: '"browserLanguage"',
+        'disable-locale-info-bar': 'true'
+      } } }
+    }))
+    for (let attempt = 0; attempt < 12 && (await opened()); attempt += 1) {
+      await press('focused')
+      await waitFor(async () => (await opened()) ? null : true,
+        { timeout: 1_500, message: 'F12 没能关闭 DevTools' }).catch(() => {})
+    }
+    assert.equal(await opened(), false, '准备阶段没能关掉 DevTools')
+    await press(pageViewId)
+    await waitFor(async () => (await opened()) ? true : null, { message: '偏好为 right 时 F12 没能打开 DevTools' })
+    await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null, {
+      timeout: 15_000,
+      message: `偏好为 right 时弹成了独立窗口（页面宽度仍是 ${await pageWidth()}，期望小于 ${baseline}）`
+    })
   } finally {
     await close()
     await server.close()
