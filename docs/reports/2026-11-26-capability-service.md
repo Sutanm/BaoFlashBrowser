@@ -100,7 +100,15 @@ assert.ok(capability.some((entry) =>
 | `set-engine` | `tab.setEngine` | `switchEngine(tab, engine)` |
 | `tearoff` | `tab.tearoff` | `tearOffTab(controller, …)` |
 
-不进能力层的两个：`tab-menu`（纯外壳交互，不改变浏览器状态）、`snapshot`（只读投影）。
+不进能力层的**只有一个**：`snapshot`（只读投影）。
+
+> **2026-11-28 审计更正**：本文原先把 `tab-menu` 也列成"纯外壳交互，不改变浏览器状态"，
+> 那是不对的——`tab-menu` 只是「弹出菜单」这一下，**菜单项回调改的是标签状态**
+> （重载 / 复制 / 固定 / 静音 / 保持活跃 / 关闭）。旧实现让它们直接调内部函数，于是策略校验
+> 与调用记录只对 Vue/IPC 那条路生效。现在 `showTabMenu()` 的每一项都经
+> `dispatchTabAction()` → `runCapability`，与外壳路径完全一致；用例见
+> `tests/smoke/tab-ops.test.cjs` 的「标签右键菜单：菜单项走能力入口」。
+
 没有 UI 生产者的三个：`tab.discard`（架构 §7 规则 12 只给自动化）、`tab.list`、`shell.invoke`
 （外壳元素表随指认 UI 落地）。
 
