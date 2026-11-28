@@ -73,19 +73,32 @@ function shellDocument(): string {
 }
 
 /**
- * 命令行里第一个 http(s) 参数作为首个标签的地址（`BaoFlashBrowser Next.exe <网址>`）。
+ * 命令行里第一个 http(s) 参数（`BaoFlashBrowser Next.exe <网址>`）。
+ *
+ * **不要给 `argv` 默认值**：`address: string | undefined = initialAddress()` 这种写法在实参
+ * 显式传 `undefined` 时仍会求值，于是「二次启动没带网址」会落回首实例的 `process.argv`——
+ * 打开上次启动时那个网址，而不是空白新标签页（2026-11-28 审计 P2）。两个入口因此分开：
+ * 首实例用 `startupAddress()`，二次启动用 `firstWebAddress(argv)`。
  *
  * 传 `argv` 是为了二次启动：`second-instance` 给的是**新实例**的命令行，形状与
  * `process.argv` 一致（打包后第 0 项是 exe，开发态前两项是 electron 与 app 目录）。
  */
-function initialAddress(argv: readonly string[] = process.argv): string | undefined {
-  const args = argv.slice(app.isPackaged ? 1 : 2)
-  return args.find((arg) => /^https?:\/\/\S+$/i.test(arg))
+function firstWebAddress(argv: readonly string[]): string | undefined {
+  return argv.slice(app.isPackaged ? 1 : 2).find((arg) => /^https?:\/\/\S+$/i.test(arg))
+}
+
+/** 首实例启动时的地址（只从 `process.argv` 读）。 */
+function startupAddress(): string | undefined {
+  return firstWebAddress(process.argv)
 }
 
 async function openShellWindow(
   session?: { crashSession?: SessionSnapshot; initialSession?: SessionSnapshot },
-  address: string | undefined = initialAddress()
+  /**
+   * 首个标签的地址。`undefined` 明确表示**空白新标签页**——不再隐式回落到启动地址，
+   * 所以「新建窗口」与「二次启动不带网址」开出来的都是空白页。
+   */
+  address?: string
 ): Promise<void> {
   await createBrowserWindow({
     shellUrl: shellDocument(),
@@ -117,7 +130,7 @@ const started = app.whenReady()
     // 建窗由第一实例在 `second-instance` 里完成。
     if (!primaryInstance) return
     await initStorage()
-    const saved = initialAddress() ? undefined : storedSession()
+    const saved = startupAddress() ? undefined : storedSession()
     /**
      * `'pending'` = 上次的恢复提示**没人回答**（用户直接退出或关掉了提示窗口）。
      *
@@ -139,7 +152,8 @@ const started = app.whenReady()
       await openShellWindow({ crashSession: saved })
       return
     }
-    await openShellWindow()
+    // 命令行显式带网址：用它当首个标签（`startupAddress()` 只在这里读，不再当默认值）。
+    await openShellWindow(undefined, startupAddress())
   })
   .catch((error: unknown) => {
     console.error('浏览器外壳启动失败。', error)
@@ -154,7 +168,8 @@ const started = app.whenReady()
  */
 app.on('second-instance', (_event, argv) => {
   if (!primaryInstance) return
-  const address = initialAddress(argv)
+  // 只认**新实例**的命令行：没有网址就是 `undefined` → 空白新标签页。
+  const address = firstWebAddress(argv)
   void started
     .then(() => openShellWindow(undefined, address))
     .catch((error: unknown) => console.error('二次启动新建窗口失败。', error))

@@ -4,10 +4,11 @@ import { DEFAULT_SETTINGS, sanitizeSetting } from '../shared/settings'
 import type { SettingKey, Settings } from '../shared/settings'
 import type { BrowserEngine, EngineRules } from '../shared/engine'
 import type { BookmarkNode } from '../shared/bookmarks'
+import type { BookmarkChanges } from '../shared/bookmarks'
 import type { SessionSnapshot } from '../shared/session'
 import {
   addBookmark, clearBookmarks, clearEngineRules, clearSession, deleteBookmark, deleteRule, importBookmarks, moveBookmark, openStore,
-  readBookmarks, renameBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting
+  readBookmarks, renameBookmark, updateBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting
 } from './db/store'
 import type { AddBookmarkInput, OpenedStore, SessionExitState } from './db/store'
 import { parseBookmarksHtml } from '../shared/bookmark-import'
@@ -110,32 +111,34 @@ export function removeBookmarkData(id: string): boolean {
 /**
  * 改名 / 改地址 / 移动（编辑气泡的「完成」、完整编辑器的「保存」，以及名称框失焦时的即时保存）。
  *
- * 三件事都在存储层做，因为它们改的是同一份数据、而且必须一起进一个结果快照：只改一半会让
- * 界面显示"名字变了但还在原来的文件夹"。与 Chromium 一致：标题为空串时不写
- * （`renameBookmark` 会拒），移动用 `moveBookmark` 做环检测与重排。
+ * 三件事必须**一起成功或一起不做**：完整编辑器一次提交 title/url/parentId，旧实现是三条
+ * 各自提交的 SQL，于是「把文件夹当网址改」会先移动、再改名，最后才在改地址时失败——
+ * 用户看到「保存失败」，库里的名字和位置却已经变了（2026-11-28 审计 P1）。
+ *
+ * 现在由 `db/store.ts` 的 `updateBookmark()` 保证：**先整体校验、再单事务写入**。
+ * 返回值收敛成界面能分别说清楚的几种原因，不再一律「保存失败」。
  */
-export function updateBookmarkData(
-  id: string,
-  changes: { title?: string; url?: string; parentId?: string }
-): boolean {
-  if (!store) return false
+export type BookmarkUpdateResult = 'ok' | 'placement' | 'invalid-url' | 'invalid-title' | 'unavailable'
+
+export function updateBookmarkData(id: string, changes: BookmarkChanges): BookmarkUpdateResult {
+  if (!store) return 'unavailable'
   try {
-    if (changes.parentId !== undefined) {
-      // 放到目标文件夹末尾：`moveBookmark` 会把 index 夹到同级长度，这里给一个足够大的值。
-      moveBookmark(store.db, id, changes.parentId, Number.MAX_SAFE_INTEGER)
-      store.bookmarks = readBookmarks(store.db)
-    }
-    if (changes.title !== undefined) {
-      store.bookmarks = renameBookmark(store.db, id, changes.title)
-    }
-    if (changes.url !== undefined) {
-      store.bookmarks = updateBookmarkUrl(store.db, id, changes.url)
-    }
-    return true
+    store.bookmarks = updateBookmark(store.db, id, changes)
+    return 'ok'
   } catch (error) {
+    const code = toDatabaseError(error).code
+    // 失败时把内存快照与库对齐（事务已回滚，重新读到的就是真值）。回读本身也可能失败，
+    // 但它只是刷新投影——不能让一次回读失败把「保存失败」升级成 IPC 未处理异常。
+    try {
+      store.bookmarks = readBookmarks(store.db)
+    } catch (readError) {
+      console.error('[storage] 收藏更新失败后回读快照也失败。', readError)
+    }
+    if (code === 'BOOKMARK_PLACEMENT') return 'placement'
+    if (code === 'BOOKMARK_URL') return 'invalid-url'
+    if (code === 'BOOKMARK_TITLE') return 'invalid-title'
     console.error('[storage] 收藏更新失败。', error)
-    store.bookmarks = readBookmarks(store.db)
-    return false
+    return 'unavailable'
   }
 }
 

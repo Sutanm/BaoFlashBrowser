@@ -154,6 +154,51 @@ export function checkPlacement(
 }
 
 /**
+ * 一次「编辑收藏」里可以同时改的三件事。
+ *
+ * 完整编辑器（`BookmarkEditorPanel.vue`）是一起提交 title/url/parentId 的，所以校验必须
+ * **整体**做一遍再动手：只校验一部分，就会出现「移动、改名都成功了，改 URL 才失败」——
+ * 用户看到「保存失败」，库里的名字和位置却已经变了（2026-11-28 审计 P1）。
+ */
+export interface BookmarkChanges {
+  title?: string
+  url?: string
+  parentId?: string
+}
+
+export type BookmarkUpdateRefusal =
+  | PlacementRefusal
+  | 'missing'
+  | 'title-empty'
+  | 'url-empty'
+  | 'url-on-folder'
+
+/**
+ * 收藏编辑的**纯校验**：全部判据都在这里，一次算完。
+ *
+ * 与 `checkPlacement` 的分工：位置规则（环、永久根、父节点类型）已经在那里了，这里只补齐
+ * 「改的是什么字段」这一层，并把结果收敛成调用方能直接映射到界面文案的稳定拒绝码。
+ */
+export function checkBookmarkUpdate(
+  nodes: readonly BookmarkNode[],
+  id: string,
+  changes: BookmarkChanges
+): { ok: true } | { ok: false; reason: BookmarkUpdateRefusal } {
+  const node = nodes.find((entry) => entry.id === id)
+  if (!node) return { ok: false, reason: 'missing' }
+  if (changes.title !== undefined && changes.title.trim().length === 0) return { ok: false, reason: 'title-empty' }
+  if (changes.url !== undefined) {
+    if (node.kind !== 'url') return { ok: false, reason: 'url-on-folder' }
+    if (changes.url.trim().length === 0) return { ok: false, reason: 'url-empty' }
+  }
+  if (changes.parentId !== undefined) {
+    const placement = checkPlacement(nodes, id, changes.parentId)
+    if (!placement.ok) return { ok: false, reason: placement.reason }
+  }
+  return { ok: true }
+}
+
+/**
  * 标题回落：Chromium 里书签标题为空时显示地址。
  *
  * 我们按 host 显示（`example.com`），因为横条上像素有限、而且用户认的是站点而不是长 URL；

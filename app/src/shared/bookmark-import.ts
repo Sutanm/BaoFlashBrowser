@@ -84,13 +84,23 @@ export function decodeBookmarkFile(bytes: Uint8Array): string {
 /** HTML 实体反转义：书签标题里 `&amp;` / `&#39;` / `&#x2F;` 都真实出现过。 */
 export function decodeEntities(text: string): string {
   return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (whole, entity: string) => {
+    /**
+     * 数字实体必须先校验是不是**合法的 Unicode 码点**再交给 `fromCodePoint`。
+     *
+     * 旧实现只判了 `Number.isFinite`：`&#x110000;` / `&#9999999;` 会让 `fromCodePoint`
+     * 抛 `RangeError`，而调用方把解析异常当成"整份文件读不了"——一条畸形实体就让几百条
+     * 收藏全部导入失败（2026-11-28 审计 P2）。孤立代理项（`&#xD800;`）不抛异常但会产出
+     * 一个渲染不出来的半字符，同样按"认不出"原样保留。
+     */
+    const valid = (code: number): boolean =>
+      Number.isFinite(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
     if (entity.startsWith('#x') || entity.startsWith('#X')) {
       const code = Number.parseInt(entity.slice(2), 16)
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole
+      return valid(code) ? String.fromCodePoint(code) : whole
     }
     if (entity.startsWith('#')) {
       const code = Number.parseInt(entity.slice(1), 10)
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole
+      return valid(code) ? String.fromCodePoint(code) : whole
     }
     const named: Record<string, string> = {
       amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'"
@@ -186,12 +196,33 @@ export function parseBookmarksHtml(html: string): ParsedBookmarks {
 
   const current = (): ImportedNode[] => levels[levels.length - 1].children
 
+  /**
+   * 把「已经读到、但还没遇到它自己的 `<DL>`」的文件夹落地。
+   *
+   * 空文件夹就是 `<H3>` 后面直接跟下一个条目；这时它应当作为**空文件夹**留在当前层。
+   * 旧实现只在 `<DL>` 与文件结束时落地，于是连续两个 `<H3>`（截断的导出、手工编辑、
+   * 别家导出器）会把前一个静默覆盖——丢文件夹，而且不计入 `skipped`（2026-11-28 审计 P2）。
+   */
+  const landPending = (): void => {
+    if (!pending) return
+    const node = pending.node
+    if (pending.toolbar) {
+      // 书签栏那一层不进树：内容直接作为 `bar`（见 `barContainer` 的说明）。
+      barContainer = barContainer ?? (node.children as ImportedNode[])
+    } else {
+      current().push(node)
+    }
+    pending = undefined
+  }
+
   for (const raw of html.split(/\r?\n/)) {
     const line = cleanLine(raw)
     if (!line) continue
 
     const folder = folderFromLine(line)
     if (folder) {
+      // 新文件夹到来 = 上一个 `pending` 是空文件夹，先落地再换人。
+      landPending()
       pending = {
         node: { kind: 'folder', title: folder.title, children: [] },
         toolbar: folder.toolbar
@@ -238,13 +269,7 @@ export function parseBookmarksHtml(html: string): ParsedBookmarks {
   }
 
   // 没等到 <DL> 的文件夹也要收（文件被截断，或空文件夹只有 <H3>）。
-  if (pending) {
-    if (pending.toolbar) {
-      barContainer = barContainer ?? (pending.node.children as ImportedNode[])
-    } else {
-      current().push(pending.node)
-    }
-  }
+  landPending()
 
   // 兜底：属性缺失时按标题认书签栏（只在顶层文件夹上认）。
   let bar = barContainer

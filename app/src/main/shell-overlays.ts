@@ -153,6 +153,7 @@ export function createShellOverlays(
   ])
 
   function hide(item: HostedView): void {
+    const wasBubble = item.kind === 'bubble'
     // 先告诉文档「我要隐藏了」：视图 detach 后页面仍报告 visible，不主动通知的话
     // 里面的动画和定时器会一直跑（实测隐藏时仍有 1 个 24h 动画 + 15s 轮询）。
     if (item.view.getVisible()) send(item.view.webContents, { type: 'overlay-hidden' })
@@ -166,6 +167,14 @@ export function createShellOverlays(
     shownTarget = undefined
     item.view.setVisible(false)
     if (!window.isDestroyed()) window.contentView.removeChildView(item.view)
+    /**
+     * 气泡收起（被回答、被 Esc、或投影消失）之后，把排队等它的程序化提示补上。
+     *
+     * 用 `setImmediate` 而不是同步补：回答气泡会触发控制器建标签/丢会话并广播投影，
+     * 外壳紧接着还会发一次 `set-bubble(null)`。等这一圈走完再显示，才能保证
+     * 「不是又被一个新的气泡挡住」，也不会和 `set-bubble` 抢同一个视图。
+     */
+    if (wasBubble) setImmediate(flushProgrammatic)
   }
 
   function close(kind: OverlayKind, restoreFocus: boolean): boolean {
@@ -485,14 +494,83 @@ export function createShellOverlays(
     return item
   }
 
+  /**
+   * 被崩溃恢复气泡挡下的**程序化**浮层（toast / notice）：等气泡有结论再显示。
+   *
+   * 为什么排队而不是直接顶掉气泡：toast 可能是状态 watcher 自动弹的（外壳消息、标签 notice），
+   * 它不代表「用户去干别的了」，不能替用户回答"要不要恢复上次的标签"——那等于悄悄丢掉整份
+   * 崩溃会话并解除写盘保护（2026-11-28 审计 P1）。
+   */
+  let pendingProgrammatic: {
+    kind: OverlayKind
+    bounds: OverlayBounds
+    quick?: QuickView
+    target?: string
+    text?: string
+    at: number
+  } | undefined
+
+  /**
+   * 气泡收起之后补上被挡住的程序化提示（只保留最后一条）。
+   *
+   * 超过 toast 自然寿命（6.5 s，见外壳的 `showToast`）就丢掉：一条迟到的提示比没有更糟。
+   */
+  function flushProgrammatic(): void {
+    const pending = pendingProgrammatic
+    if (!pending) return
+    pendingProgrammatic = undefined
+    if (Date.now() - pending.at > 6_000) return
+    const item = host()
+    if (!item) return
+    if (pending.text !== undefined) item.text = pending.text
+    if (!showOverlay(pending.kind, pending.bounds, pending.quick, pending.target, 'programmatic')) return
+    // `sync()` 不给 toast 发文字（那条消息只由 `set-toast` 发），所以排队过的这里补一次。
+    if (pending.kind === 'toast' && pending.text !== undefined && item.ready) {
+      send(item.view.webContents, { type: 'toast', text: pending.text })
+    }
+  }
+
   /** 打开（或换内容并重新定位）叠加层。panel / quick / toast / bubble 用同一个视图。 */
-  function showOverlay(kind: OverlayKind, bounds: OverlayBounds, quick?: QuickView, target?: string): boolean {
+  function showOverlay(
+    kind: OverlayKind,
+    bounds: OverlayBounds,
+    quick?: QuickView,
+    target?: string,
+    /**
+     * 这一层是**谁**要开的。
+     *
+     * `'user'`：用户点了工具栏/右键菜单（panel、quick）。按 Chromium 口径「气泡关闭即已确认」，
+     * 用户主动跑去干别的，等于放弃了这次恢复提示。
+     * `'programmatic'`：程序按状态自动弹的提示（toast / notice）。它**不是**回答，只能排队。
+     */
+    origin: 'user' | 'programmatic' = 'user'
+  ): boolean {
     // 度量：记录点击那一刻视图处于哪种状态（cold / warming / warm）。
     const state = flyout ? (flyout.ready ? 'warm' : 'warming') : 'cold'
+    /**
+     * 气泡被顶掉有两种截然不同的含义，必须分开（2026-11-28 审计 P1）：
+     * - 用户主动开飞窗/面板 → 视为已回答（丢弃会话），沿用 Chromium 口径；
+     * - 程序化 toast/notice → 不回答，排队等气泡有结论。
+     */
+    if (flyout?.kind === 'bubble' && kind !== 'bubble') {
+      if (origin === 'user') {
+        if (answerBubble(false)) return false
+      } else {
+        // 文字在 `set-toast` 里已经写进同一个 HostedView：这里必须**拷走**，
+        // 因为 `hide()` 收起气泡时会把 `item.text` 清掉。
+        pendingProgrammatic = {
+          kind,
+          bounds,
+          quick,
+          target,
+          ...(kind === 'toast' ? { text: flyout.text } : {}),
+          at: Date.now()
+        }
+        return false
+      }
+    }
+    // 真正要显示了才开始度量：被挡下的那次没有"打开"，不该记一条样本。
     pendingOpen = beginOpen(kind, state)
-    // 气泡被别的浮层顶掉 = 用户明确去干别的了。按 Chromium 的口径「气泡关闭即已确认」
-    // 处理（丢弃会话），而不是把提示留在后台——否则它会以"没回答"的状态一直挂着。
-    if (flyout?.kind === 'bubble' && kind !== 'bubble') answerBubble(false)
     // toast 与飞窗互斥：先按正常路径关掉当前那种（会通知外壳），再切内容。
     if (flyout?.kind && flyout.kind !== kind && flyout.kind !== 'toast') close(flyout.kind, false)
     const item = host()
@@ -609,7 +687,8 @@ export function createShellOverlays(
         if (!item) return false
         const updated = item.text !== text
         item.text = text
-        if (!showOverlay('toast', bounds)) return false
+        // 程序化提示：气泡在的时候排队，不代表「用户已回答」（见 `showOverlay` 的 `origin`）。
+        if (!showOverlay('toast', bounds, undefined, undefined, 'programmatic')) return false
         if (item.ready && updated) send(item.view.webContents, { type: 'toast', text })
         return true
       }

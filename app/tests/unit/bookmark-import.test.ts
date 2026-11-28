@@ -173,6 +173,72 @@ describe('导入的边角规则', () => {
     expect(decodeEntities('&unknown;')).toBe('&unknown;')
   })
 
+  /**
+   * 越界码点不能让整份文件解析失败（2026-11-28 审计 P2）。
+   *
+   * `String.fromCodePoint` 对 > 0x10FFFF 会抛 `RangeError`，而调用方把解析异常当成
+   * "这份文件读不了"——一条畸形实体就会让几百条收藏全部导入失败。
+   */
+  it('decodeEntities 对非法码点原样保留，不抛异常', () => {
+    expect(() => decodeEntities('&#x110000;')).not.toThrow()
+    expect(decodeEntities('坏&#x110000;实体')).toBe('坏&#x110000;实体')
+    expect(() => decodeEntities('&#9999999;')).not.toThrow()
+    expect(decodeEntities('&#9999999;')).toBe('&#9999999;')
+    // 孤立代理项不抛异常，但会渲染成半个字符：同样按"认不出"处理。
+    expect(decodeEntities('&#xD800;')).toBe('&#xD800;')
+    expect(decodeEntities('&#0;')).toBe('&#0;')
+    // 边界值仍然要能解。
+    expect(decodeEntities('&#x10FFFF;')).toBe(String.fromCodePoint(0x10ffff))
+    expect(decodeEntities('&#x1F600;')).toBe('😀')
+  })
+
+  /**
+   * 连续两个 `<H3>`：前一个是空文件夹，不能丢（2026-11-28 审计 P2）。
+   *
+   * Chromium 自己的导出不会写成这样，但截断的导出、手工编辑、别家导出器都会。
+   * 旧实现用单槽 `pending` 直接覆盖，结果是**静默丢文件夹**且不计入 `skipped`。
+   */
+  it('连续 <H3> 时前一个空文件夹先落地，不被覆盖', () => {
+    const html = [
+      '<DL><p>',
+      '<DT><H3>第一个空夹</H3>',
+      '<DT><H3>第二个夹</H3>',
+      '<DL><p>',
+      '<DT><A HREF="https://a.example/">A</A>',
+      '</DL><p>',
+      '</DL><p>',
+      ''
+    ].join('\n')
+    const parsed = parseBookmarksHtml(html)
+    expect(parsed.other.map((entry) => entry.title)).toEqual(['第一个空夹', '第二个夹'])
+    expect(parsed.other[0].children).toEqual([])
+    expect(parsed.other[1].children).toHaveLength(1)
+    expect(parsed.counts.folders).toBe(2)
+    expect(parsed.counts.skipped).toBe(0)
+  })
+
+  it('文件截断在 <H3> 之后：空文件夹仍然收进来', () => {
+    const html = [
+      '<DL><p>',
+      '<DT><H3>截断的夹</H3>'
+    ].join('\n')
+    const parsed = parseBookmarksHtml(html)
+    expect(parsed.other.map((entry) => entry.title)).toEqual(['截断的夹'])
+  })
+
+  it('<H3> 没有闭合标签时忽略该行，不吞掉后面的条目', () => {
+    const html = [
+      '<DL><p>',
+      '<DT><H3>没闭合',
+      '<DT><A HREF="https://after.example/">后来的</A>',
+      '</DL><p>'
+    ].join('\n')
+    const parsed = parseBookmarksHtml(html)
+    expect(parsed.counts.urls).toBe(1)
+    expect(parsed.other).toHaveLength(1)
+    expect(parsed.other[0].title).toBe('后来的')
+  })
+
   it('uniqueFolderTitle 冲突时追加序号（Chromium 的「已导入 (1)」）', () => {
     const nodes = [
       node({ id: 'bar', parentId: null }),

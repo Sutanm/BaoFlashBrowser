@@ -18,7 +18,8 @@ import {
   openStore,
   readBookmarks,
   readSettings,
-  renameBookmark
+  renameBookmark,
+  updateBookmark
 } from '../../src/main/db/store'
 import type { OpenedStore } from '../../src/main/db/store'
 import { parseBookmarksHtml } from '../../src/shared/bookmark-import'
@@ -200,6 +201,70 @@ describe('改名', () => {
     renameBookmark(store.db, node.id, '新名字')
     expect(readBookmarks(store.db).find((entry) => entry.id === node.id)?.title).toBe('新名字')
     expect(() => renameBookmark(store.db, node.id, '   ')).toThrow()
+  })
+})
+
+/**
+ * 一次提交三个字段（2026-11-28 审计 P1）。
+ *
+ * 旧实现是三条各自提交的 SQL，于是"文件夹 + 改名 + 改 URL"会先移动、再改名，最后才在改
+ * 地址时失败：用户看到保存失败，库里的名字和位置却已经变了。这些用例钉住的是
+ * **要么全做、要么全不做**。
+ */
+describe('编辑收藏：预校验 + 单事务', () => {
+  it('把文件夹当网址改：库里的名字与位置都不许变', async () => {
+    const store = await openTemp()
+    const folder = addBookmark(store.db, { parentId: BOOKMARK_OTHER_ROOT, kind: 'folder', title: '原文件夹' })
+    const host = addBookmark(store.db, { parentId: BOOKMARK_BAR_ROOT, kind: 'folder', title: '目标夹' })
+    const before = readBookmarks(store.db).map((node) => ({ id: node.id, title: node.title, parentId: node.parentId }))
+
+    expect(() => updateBookmark(store.db, folder.id, {
+      title: '新名字',
+      url: 'https://should-not-land.example/',
+      parentId: host.id
+    })).toThrow(/url-on-folder/)
+
+    const after = readBookmarks(store.db).map((node) => ({ id: node.id, title: node.title, parentId: node.parentId }))
+    expect(after).toEqual(before)
+  })
+
+  it('合法的三个字段一次生效', async () => {
+    const store = await openTemp()
+    const host = addBookmark(store.db, { parentId: BOOKMARK_BAR_ROOT, kind: 'folder', title: '目标夹' })
+    const node = addBookmark(store.db, { parentId: BOOKMARK_OTHER_ROOT, kind: 'url', title: '旧名', url: 'https://old.example/' })
+
+    const nodes = updateBookmark(store.db, node.id, {
+      title: '新名',
+      url: 'https://new.example/',
+      parentId: host.id
+    })
+    const updated = nodes.find((entry) => entry.id === node.id)
+    expect(updated?.title).toBe('新名')
+    expect(updated?.url).toBe('https://new.example/')
+    expect(updated?.parentId).toBe(host.id)
+  })
+
+  it('环 / 空标题 / 空地址都在写盘前被拒', async () => {
+    const store = await openTemp()
+    const folder = addBookmark(store.db, { parentId: BOOKMARK_BAR_ROOT, kind: 'folder', title: '夹' })
+    const inner = addBookmark(store.db, { parentId: folder.id, kind: 'folder', title: '子夹' })
+    const url = addBookmark(store.db, { parentId: BOOKMARK_BAR_ROOT, kind: 'url', title: 'a', url: 'https://a.com/' })
+
+    expect(() => updateBookmark(store.db, folder.id, { parentId: inner.id })).toThrow(/into-descendant/)
+    expect(() => updateBookmark(store.db, url.id, { title: '  ' })).toThrow(/title-empty/)
+    expect(() => updateBookmark(store.db, url.id, { url: '   ' })).toThrow(/url-empty/)
+    expect(() => updateBookmark(store.db, 'no-such-id', { title: 'x' })).toThrow(/missing/)
+  })
+
+  it('不存在的字段不动：只改标题时位置与地址保持原样', async () => {
+    const store = await openTemp()
+    const node = addBookmark(store.db, { parentId: BOOKMARK_OTHER_ROOT, kind: 'url', title: 'a', url: 'https://a.com/' })
+    const nodes = updateBookmark(store.db, node.id, { title: '只改名字' })
+    const updated = nodes.find((entry) => entry.id === node.id)
+    expect(updated?.title).toBe('只改名字')
+    expect(updated?.url).toBe('https://a.com/')
+    expect(updated?.parentId).toBe(BOOKMARK_OTHER_ROOT)
+    expect(updated?.position).toBe(node.position)
   })
 })
 

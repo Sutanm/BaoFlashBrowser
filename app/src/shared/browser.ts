@@ -177,6 +177,8 @@ export type BrowserFailureCode =
   | 'bookmark-missing'
   /** 放不下：拖进了自己的子孙、或目标不是文件夹（`checkPlacement()` 的判定结果）。 */
   | 'bookmark-placement'
+  /** 地址只能加在收藏上：完整编辑器把一个文件夹当网址改（`checkBookmarkUpdate()` 的判定）。 */
+  | 'bookmark-url-kind'
   | 'storage-unavailable'
   | 'no-session'
   /** 统一能力层拒绝（A1-c）：详情看调用记录里的稳定码，界面只显示一句通用文案。 */
@@ -204,6 +206,7 @@ export const browserFailureText: Record<BrowserFailureCode, string> = {
   'bookmark-save-failed': '收藏未能保存，原有收藏未更改',
   'bookmark-missing': '这条收藏已不存在',
   'bookmark-placement': '不能把文件夹移到它自己或它的子文件夹里',
+  'bookmark-url-kind': '文件夹没有网址，网址只能加在收藏上',
   'storage-unavailable': '设置存储不可用，本次无法保存',
   'no-session': '没有可恢复的上次会话',
   'capability-denied': '该操作被浏览器能力层拒绝'

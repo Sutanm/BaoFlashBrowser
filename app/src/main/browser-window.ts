@@ -44,7 +44,7 @@ import type { TabLifecycleKind } from './tab-registry'
 import { CapabilityCallLog, validateCapabilityCall } from './capability-contract'
 import type { CapabilityTabSnapshot, CapabilityWorld } from './capability-contract'
 import { DEFAULT_PROFILE_ID, browserCodeFor, capabilityFailureText, isShellRef } from '../shared/capability'
-import type { ActionContext, CapabilityInvocation } from '../shared/capability'
+import type { ActionContext, CapabilityAction, CapabilityInvocation } from '../shared/capability'
 import { SESSION_VERSION, sessionTabCount } from '../shared/session'
 import type { SessionSnapshot, SessionTab, SessionWindow } from '../shared/session'
 
@@ -243,6 +243,8 @@ interface WindowController extends TabHost {
     id: number
     engine: BrowserEngine
     binding: number
+    /** 主文档导航代际：断言"哪些事件真的推进了它"（子 frame 不该推进）。 */
+    navigation: number
     viewId?: number
     viewAlive: boolean
     pendingEngine?: BrowserEngine
@@ -373,22 +375,30 @@ const SESSION_SAVE_DEBOUNCE_MS = 800
  * 站点图标（favicon）缓存
  *
  * 进程级共享：同一个图标地址被多少个窗口/标签用到，都只该抓一次。
- * 缓存键是**图标 URL**（不是 origin）：同一个站点下不同页面可以用不同图标
- * （`<link rel=icon>` 完全可能指到别处），按 origin 缓存会把 A 页的图标画到 B 页上。
- * 真实站点的图标地址通常就那一个（`/favicon.ico`），所以去重照样生效。
  *
- * 值的两种"空"要分开（`Map.has` 区分）：
- * - **没查过**：发请求；
- * - **查过但没拿到**（`undefined`）：不再发——否则每个页面都会重复一次注定失败的请求。
+ * **两张表的键域是刻意分开的**（2026-11-28 审计 P2）：
+ * - `iconByUrl`：键 = **图标 URL**，只用于抓取去重。同一个站点下不同页面可以用不同图标
+ *   （`<link rel=icon>` 完全可能指到别处），按 origin 去重会把 A 页的图标画到 B 页上；
+ * - `originFavicons`：键 = **站点 origin**，只用于投影给外壳——收藏夹横条/面板拿到的是
+ *   "一条书签的地址"，它只会算 origin，所以这张表必须按 origin 存。
+ *
+ * 旧实现把两者混在一起（用 `undefined` 当"在飞"占位）：一次瞬时失败会在 origin 表里留下
+ * 永久 `undefined` 占位，`has()` 之后永远为真 → 该站点的图标再也不会重试。现在
+ * **值表只放成功值，失败只清在飞表**，一次网络抖动不会变成永久结论。
  * ------------------------------------------------------------------ */
-const faviconCache = new Map<string, string | undefined>()
+
+/** `图标 URL → data URL`（只放成功值）。 */
+const iconByUrl = new Map<string, string>()
+/** 在飞的图标请求：同一 URL 只发一次，失败即摘除（下一轮还能重试）。 */
+const iconInflight = new Map<string, Promise<string | undefined>>()
 /**
  * `origin → 图标 data URL`：投影给外壳用（收藏夹横条/面板按书签地址查）。
  *
- * 与 `faviconCache` 分开：那张表的键是**图标 URL**（去重用），这张表的键是**站点**
- * （界面查表用）。只保留真的拿到的那些——没图标的站点不进投影，界面就不画占位方块。
+ * 只保留真的拿到的那些——没图标的站点不进投影，界面就不画占位方块。
  */
-const originFavicons = new Map<string, string | undefined>()
+const originFavicons = new Map<string, string>()
+/** 在飞的**按站点**请求（书签兜底路径：`<origin>/favicon.ico`）。 */
+const originInflight = new Map<string, Promise<string | undefined>>()
 /** 缓存上限：几百个站点的 data URL 也就几十 KB，超了整表丢掉重来（比 LRU 简单且够用）。 */
 const FAVICON_CACHE_LIMIT = 256
 /** 图标大小上限：`favicon.ico` 可以到几百 KB，标签上那 16px 不需要。 */
@@ -1297,8 +1307,34 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     try {
       const response = await pageSession.fetch(url, { signal: AbortSignal.timeout(FAVICON_TIMEOUT_MS) })
       if (!response.ok) return undefined
-      const bytes = Buffer.from(await response.arrayBuffer())
-      if (bytes.byteLength === 0 || bytes.byteLength > FAVICON_MAX_BYTES) return undefined
+      // 先看服务端声明的长度：超大图标连读都不用读。
+      // 旧实现是 `arrayBuffer()` 之后才判上限——64 KiB 只约束了"接受"，没约束"读取"，
+      // 一个异常大的响应会被完整拉进主进程内存（2026-11-28 审计 P2）。
+      const declared = Number(response.headers.get('content-length') ?? '')
+      if (Number.isFinite(declared) && declared > FAVICON_MAX_BYTES) return undefined
+      const body = response.body
+      if (!body) return undefined
+      const reader = body.getReader()
+      const chunks: Buffer[] = []
+      let total = 0
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value || value.byteLength === 0) continue
+          total += value.byteLength
+          // 边读边数：超限立刻取消，内存里最多留 FAVICON_MAX_BYTES。
+          if (total > FAVICON_MAX_BYTES) {
+            await reader.cancel().catch(() => {})
+            return undefined
+          }
+          chunks.push(Buffer.from(value))
+        }
+      } finally {
+        try { reader.releaseLock() } catch { /* 已取消/已结束：无所谓 */ }
+      }
+      const bytes = Buffer.concat(chunks, total)
+      if (bytes.byteLength === 0) return undefined
       const type = sniffImageType(bytes)
       if (!type) return undefined
       return `data:${type};base64,${bytes.toString('base64')}`
@@ -1309,54 +1345,69 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   /**
+   * 抓一次图标：`iconByUrl` 记忆 + `iconInflight` 单飞。
+   *
+   * **失败不写记忆**：旧实现用 `undefined` 占位并把失败也"缓存"下来，于是同站点一次抖动
+   * 就等于永久没有图标（2026-11-28 审计 P2）。
+   */
+  function loadIcon(url: string): Promise<string | undefined> {
+    const cached = iconByUrl.get(url)
+    if (cached) return Promise.resolve(cached)
+    const inflight = iconInflight.get(url)
+    if (inflight) return inflight
+    if (iconByUrl.size >= FAVICON_CACHE_LIMIT) iconByUrl.clear()
+    const task = fetchFavicon(url)
+      .then((dataUrl) => {
+        if (dataUrl) iconByUrl.set(url, dataUrl)
+        return dataUrl
+      })
+      .finally(() => {
+        if (iconInflight.get(url) === task) iconInflight.delete(url)
+      })
+    iconInflight.set(url, task)
+    return task
+  }
+
+  /**
    * 抓一个站点图标并投给标签（Chromium 的 `FaviconTabHelper` + `FaviconService` 的简化版）。
    *
    * 三个真实约束：
    * 1. **按图标 URL 去重**：页面会因为 `<link rel=icon>`、`/favicon.ico` 回落等原因多次上报，
-   *    同一地址只抓一次；
-   * 2. **只在还停在这个站点时应用**：图标是异步来的，等它回来时标签可能已经导航走了——
-   *    那会把上一个站点的图标画到新页面上（`tab.favicon` 的注释）；
-   * 3. **失败也要缓存**：没有图标的站点（大量内网页）否则每次导航都发一次注定失败的请求。
+   *    同一地址只抓一次（见 `loadIcon`）；
+   * 2. **只在还是同一份文档时应用**：图标是异步来的，等它回来时标签可能已经导航走了——
+   *    只比 origin 不够，同源换页（SPA 或普通导航）会把上一页的图标画到新页面上。
+   *    所以冻结 `binding + navigation` 两个代际，回来时对不上就不投给标签（2026-11-28 审计 P2）；
+   * 3. **投影按站点存**：收藏夹拿到的是"一条书签的地址"，它只会算 origin——所以
+   *    `originFavicons` 的键必须是**页面**的 origin，而不是图标自己所在的 origin
+   *    （图床/CDN 上的图标否则永远进不了收藏夹投影）。
    *
    * 抓取走**页面会话**（`pageSession.fetch`），所以 cookie/代理/证书策略与实际页面一致；
    * 不新开无痕会话，也不碰 `net.fetch` 的进程级默认。
    */
   async function applyFavicon(tab: Tab, url: string): Promise<void> {
-    let origin = ''
+    let iconOrigin = ''
     try {
-      origin = new URL(url).origin
+      iconOrigin = new URL(url).origin
     } catch {
       return
     }
-    if (!origin || origin === 'null') return
-    const key = url
-    if (faviconCache.has(key)) {
-      const cached = faviconCache.get(key)
-      if (cached && tab.favicon !== cached) {
-        tab.favicon = cached
-        tab.host?.notify(tab)
-      }
-      return
+    if (!iconOrigin || iconOrigin === 'null') return
+    const pageUrl = safe(() => (tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents.getURL() : ''), '')
+    let pageOrigin = ''
+    try {
+      pageOrigin = pageUrl ? new URL(pageUrl).origin : ''
+    } catch {
+      pageOrigin = ''
     }
-    if (faviconCache.size >= FAVICON_CACHE_LIMIT) faviconCache.clear()
-    // 先占位：同一个图标 URL 的多次上报只发一次请求。
-    faviconCache.set(key, undefined)
-    const dataUrl = await fetchFavicon(url)
+    const fence = { binding: bindingOf(tab), navigation: navigationOf(tab) }
+    const dataUrl = await loadIcon(url)
     if (!dataUrl) return
-    faviconCache.set(key, dataUrl)
-    // 站点 → 图标：收藏夹横条/面板按书签地址查这张表。
-    originFavicons.set(origin, dataUrl)
-    // 图标回来时标签可能已经走了：只有还在这个 origin 上才画。
-    const current = tab.view && !tab.view.webContents.isDestroyed()
-      ? safe(() => tab.view?.webContents.getURL() ?? '', '')
-      : ''
-    let currentOrigin = ''
-    try {
-      currentOrigin = current ? new URL(current).origin : ''
-    } catch {
-      currentOrigin = ''
-    }
-    if (currentOrigin !== origin) return
+    // 站点 → 图标：这一层与"这一页还在不在"无关，抓到了就该给收藏夹用。
+    if (pageOrigin && pageOrigin !== 'null') originFavicons.set(pageOrigin, dataUrl)
+    // 文档换过、视图重建过、或已经换了宿主窗口：这个图标不属于当前页面。
+    if (bindingOf(tab) !== fence.binding || navigationOf(tab) !== fence.navigation) return
+    if (!tab.view || tab.view.webContents.isDestroyed()) return
+    if (tab.favicon === dataUrl) return
     tab.favicon = dataUrl
     tab.host?.notify(tab)
   }
@@ -1375,25 +1426,29 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     } catch {
       return
     }
-    if (!origin || origin === 'null' || originFavicons.has(origin)) return
-    if (originFavicons.size >= FAVICON_CACHE_LIMIT) originFavicons.clear()
-    // 占位：同一站点的多个书签只发一次请求。
-    originFavicons.set(origin, undefined)
-    const iconUrl = `${origin}/favicon.ico`
-    if (faviconCache.has(iconUrl)) {
-      const cached = faviconCache.get(iconUrl)
-      if (cached) {
-        originFavicons.set(origin, cached)
-        publish()
-      }
+    if (!origin || origin === 'null') return
+    // 已经有值就不必再抓。注意**只看值表**：旧实现把 `undefined` 占位也当成"查过了"，
+    // 一次瞬时失败之后这个站点就再也不会重试（2026-11-28 审计 P2）。
+    if (originFavicons.has(origin)) return
+    const inflight = originInflight.get(origin)
+    if (inflight) {
+      await inflight
       return
     }
-    faviconCache.set(iconUrl, undefined)
-    const dataUrl = await fetchFavicon(iconUrl)
-    if (!dataUrl) return
-    faviconCache.set(iconUrl, dataUrl)
-    originFavicons.set(origin, dataUrl)
-    publish()
+    if (originFavicons.size >= FAVICON_CACHE_LIMIT) originFavicons.clear()
+    const iconUrl = `${origin}/favicon.ico`
+    const task = loadIcon(iconUrl)
+      .then((dataUrl) => {
+        if (!dataUrl) return dataUrl
+        originFavicons.set(origin, dataUrl)
+        publish()
+        return dataUrl
+      })
+      .finally(() => {
+        if (originInflight.get(origin) === task) originInflight.delete(origin)
+      })
+    originInflight.set(origin, task)
+    await task
   }
 
   /**
@@ -1423,6 +1478,98 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     return out
   }
 
+  /** 每个页面视图的 DevTools 摘挂绑定（`contents.id → 解绑`）：重复绑定前先摘掉旧的。 */
+  const devToolsSurfaceBindings = new Map<number, () => void>()
+  /**
+   * 合并同一窗口内的连续触发：`devtools-opened` 在 Electron 里**可能连发两次**
+   * （2026-11-28 实测同一次打开打出两行 `opened` 日志），而每次刷新都要摘挂视图 + 还焦点，
+   * 连做两遍会多一次渲染表面重建与焦点抖动。所以整个窗口只留一个定时器、只保留最后一次。
+   */
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  /**
+   * 摘挂延迟：正常 150 ms。
+   *
+   * `BAO_DEVTOOLS_REFRESH_MS` 只给冒烟用：把时间窗放大到秒级，才能稳定验证
+   * 「切走标签之后这一拍不该再动手」——否则用例得和 150 ms 抢时序，注定偶发。
+   * 与 `BAO_DISCARD_TTL_MS` / `BAO_TEAROFF_INIT_DELAY_MS` 同类（默认不设，行为不变）。
+   */
+  const devtoolsRefreshDelay = (): number => {
+    const forced = Number(process.env.BAO_DEVTOOLS_REFRESH_MS)
+    return Number.isFinite(forced) && forced > 0 ? forced : 150
+  }
+  /**
+   * 给某个标签的页面视图装上「DevTools 开/关时摘掉再挂回去」的自愈。
+   *
+   * 为什么需要它：用户 2026-11-28 报告 `https://www.4399.com/` 窗口化时打开 DevTools 不是挤压而是
+   * **裁剪**页面，关闭后右侧留一条白边、内容不重绘，要刷新才恢复。本地按同一站点、1600×1000、
+   * dpr 1.5、左右两种停靠、以及"焦点在 DevTools 里按 F12 关闭"的真实路径各跑了一遍，**都没能复现**，
+   * 所以不猜根因，改成「摘挂一次原生嵌入表面」这种确定性动作 + 把实际尺寸打进日志当证据。
+   *
+   * 为什么归属判据要写在这里、而不是复用 `bind()` 的 `live()`（2026-11-28 审计 P1）：
+   * 1. `detachTab`/`adoptTab` 跨窗口移交时**不递增 binding**（身份与代际都不变），
+   *    所以 `live()` 在移交之后仍然为真——旧窗口的闭包会去 `addChildView` 一个已经属于新窗口的视图；
+   * 2. 监听器挂在 WebContents 上、跟着标签走，所以移交后新窗口必须**重新绑定**，
+   *    否则这条自愈对拖出标签永远不生效。
+   * 因此 `bind()` 与 `adoptTab()` 各调一次，`owns()` 用**现解析**的 `tab.host` 判归属。
+   */
+  function bindDevToolsSurface(tab: Tab, view: WebContentsView): void {
+    const contents = view.webContents
+    // 同一视图可能被绑定多次（`bind` 之后又跨窗口 `adoptTab`）：先摘掉旧的一对监听器。
+    devToolsSurfaceBindings.get(contents.id)?.()
+    /**
+     * 这一拍还该不该由本窗口代劳：视图/归属/账本/窗口都还在，且标签仍是活动标签。
+     *
+     * `tab === active` 不是可选项：切走之后 `select()` 会按新活动标签重新挂载视图并恢复焦点，
+     * 这里再插手就会把旧视图挂到新标签的矩形上（页面、标签栏、输入路由三者错配）。
+     */
+    const owns = (): boolean =>
+      tab.view === view && tab.host === controller && tabs.includes(tab) &&
+      tab === active && !contents.isDestroyed() && !window.isDestroyed()
+
+    const schedule = (reason: string): void => {
+      if (refreshTimer) clearTimeout(refreshTimer)
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined
+        if (!owns()) return
+        const bounds = pageBounds(tab)
+        if (bounds.width <= 0 || bounds.height <= 0) return
+        /**
+         * 摘挂视图会**把焦点清空**（2026-11-28 实测：`devtools-opened` 后 150 ms 摘挂页面视图，
+         * 焦点从 DevTools 变成 `getFocusedWebContents() === null`）。焦点一没，按键就没有落点：
+         * 用户看到的就是"F12 打开后按 F12 关不掉"。所以摘挂前后要把焦点原样还回去。
+         *
+         * 但**只在窗口本来是前台时**还：后台窗口（自动化、被别的窗口盖住）不能因为这条自愈
+         * 抢走用户正在打字的地方——这是 `focusContents()` 立的合同，这里必须一致。
+         */
+        const focusedBefore = window.isFocused() ? webContents.getFocusedWebContents() : undefined
+        if (window.contentView.children.includes(view)) window.contentView.removeChildView(view)
+        view.setBounds(bounds)
+        window.contentView.addChildView(view)
+        view.setVisible(!tab.error)
+        overlays.setActivePage(contents)
+        if (focusedBefore && !focusedBefore.isDestroyed()) focusedBefore.focus()
+        else focusContents(contents)
+        console.info(`[devtools] ${reason}: reattached page surface ${bounds.width}x${bounds.height}`)
+        void contents.executeJavaScript(
+          'window.dispatchEvent(new Event("resize")); requestAnimationFrame(() => window.dispatchEvent(new Event("resize")))',
+          true
+        ).catch(() => { /* 页面已不可执行（崩溃/导航中）就算了 */ })
+      }, devtoolsRefreshDelay())
+    }
+    const onOpened = (): void => schedule('opened')
+    const onClosed = (): void => schedule('closed')
+    const dispose = (): void => {
+      contents.off('devtools-opened', onOpened)
+      contents.off('devtools-closed', onClosed)
+      if (devToolsSurfaceBindings.get(contents.id) === dispose) devToolsSurfaceBindings.delete(contents.id)
+    }
+    devToolsSurfaceBindings.set(contents.id, dispose)
+    // 视图销毁（关标签、引擎切换取消、窗口关闭）时把登记摘掉，避免 map 随会话无限增长。
+    contents.once('destroyed', dispose)
+    contents.on('devtools-opened', onOpened)
+    contents.on('devtools-closed', onClosed)
+  }
+
   function bind(tab: Tab, view: WebContentsView, generation?: number): void {
     ensureRegistered(tab)
     const binding = generation ?? bindingOf(tab)
@@ -1435,60 +1582,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     })
     // F12 / Ctrl+Shift+I 关 DevTools、语言播种（见 devtools.ts 的文件头：为什么必须在这里做）。
     bindDevToolsSupport(contents)
-    /**
-     * DevTools 收起后检查页面视口是否真的恢复了，没恢复就强制整窗重排一次。
-     *
-     * 用户 2026-11-28 报告：`https://www.4399.com/` 窗口化时打开 DevTools 不是挤压而是**裁剪**页面，
-     * 关闭后右侧留一条白边、内容不重绘，要刷新才恢复。本地按同一站点、1600×1000、dpr 1.5、
-     * 左右两种停靠、以及"焦点在 DevTools 里按 F12 关闭"的真实路径各跑了一遍，**都没能复现**：
-     * 关闭后 `innerWidth` 都回到 1601、截图肉眼干净。所以不猜根因，改成**检测 + 自愈**：
-     * 等一拍读 `innerWidth`，明显小于视图宽度（说明布局/渲染表面停在停靠时的窄尺寸）才动手，
-     * 并把实际数字打进 `console.warn`——下次真出现时，日志里直接有证据。
-     *
-     * 用窗口级 1px 抖动而不是只动视图矩形：页面视口没跟着恢复时，只改视图 `setBounds`
-     * 不会触发渲染进程重算（实测 same-bounds 是空操作，±1px 也可能被吞），窗口级改动一定会走完整重排。
-     */
-    /**
-     * DevTools 改变原生分割尺寸时，强制刷新页面 WebContentsView 的嵌入表面。
-     *
-     * 合并同一窗口内的连续触发：`devtools-opened` 在 Electron 里**可能连发两次**
-     * （2026-11-28 实测同一次打开打出两行 `opened` 日志），而每次刷新都要摘挂视图 + 还焦点，
-     * 连做两遍会多一次渲染表面重建与焦点抖动。所以这里只保留最后一次。
-     */
-    let refreshTimer: ReturnType<typeof setTimeout> | undefined
-    const refreshPageSurface = (reason: string): void => {
-      if (refreshTimer) clearTimeout(refreshTimer)
-      refreshTimer = setTimeout(() => {
-        refreshTimer = undefined
-        if (!live() || contents.isDestroyed() || window.isDestroyed()) return
-        const bounds = pageBounds(tab)
-        if (bounds.width <= 0 || bounds.height <= 0) return
-        /**
-         * 摘挂视图会**把焦点清空**（2026-11-28 实测：`devtools-opened` 后 150 ms 摘挂页面视图，
-         * 焦点从 DevTools 变成 `getFocusedWebContents() === null`）。焦点一没，按键就没有落点：
-         * 用户看到的就是"F12 打开后按 F12 关不掉"。所以摘挂前后要把焦点原样还回去。
-         */
-        const focusedBefore = webContents.getFocusedWebContents()
-        const mounted = window.contentView.children.includes(view)
-        if (mounted) window.contentView.removeChildView(view)
-        view.setBounds(bounds)
-        window.contentView.addChildView(view)
-        view.setVisible(!tab.error)
-        overlays.setActivePage(contents)
-        if (focusedBefore && !focusedBefore.isDestroyed()) {
-          focusedBefore.focus()
-        } else if (!contents.isDestroyed()) {
-          contents.focus()
-        }
-        console.info(`[devtools] ${reason}: reattached page surface ${bounds.width}x${bounds.height}`)
-        void contents.executeJavaScript(
-          'window.dispatchEvent(new Event("resize")); requestAnimationFrame(() => window.dispatchEvent(new Event("resize")))',
-          true
-        ).catch(() => { /* 页面已不可执行（崩溃/导航中）就算了 */ })
-      }, 150)
-    }
-    contents.on('devtools-opened', () => refreshPageSurface('opened'))
-    contents.on('devtools-closed', () => refreshPageSurface('closed'))
+    // DevTools 停靠尺寸变化后摘挂一次页面视图（见 `bindDevToolsSurface` 的说明）。
+    bindDevToolsSurface(tab, view)
     guardContents(contents, {
       engine: () => tab.engine,
       openerUrl: () => safe(() => contents.getURL(), ''),
@@ -1577,8 +1672,17 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       tab.requestedUrl = undefined
       tab.host?.notify(tab)
     })
-    contents.on('did-navigate-in-page', () => {
-      if (!live()) return
+    /**
+     * 页内导航（anchor / `hashchange` / `pushState`）。
+     *
+     * **只有主帧**才推进主文档代际（2026-11-28 审计）：`did-navigate-in-page` 对子 frame 也会发，
+     * 而 iframe 里一次 `location.hash`（广告位、播放器、第三方统计都会做）会让主文档代际凭空 +1，
+     * 于是引擎切换在提交阶段（`navigationOf(tab) === navVersion`）把自己判成"用户已经导航过"而取消。
+     *
+     * 地址栏也不需要跟着子 frame 变：它显示的是主文档地址。所以 `notify` 同样收进 `isMainFrame`。
+     */
+    contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+      if (!live() || !isMainFrame) return
       advanceNavigation(tab)
       tab.host?.notify(tab)
     })
@@ -2119,6 +2223,58 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   /** 扫描不可重入：Flash 判定是异步的，两轮重叠会重复探测、重复决策。 */
   let sweepInFlight = false
 
+  /**
+   * 休眠资格判定返回的拒绝原因（`undefined` = 现在可以睡）。只用于诊断日志。
+   */
+  type DiscardRefusal =
+    | 'closing'
+    | 'discard-off'
+    | 'replaced'
+    | 'active'
+    | 'internal'
+    | 'pinned'
+    | 'engine-switch'
+    | 'lease'
+    | 'destroyed'
+    | 'crashed'
+    | 'loading'
+    | 'audible'
+    | 'not-web'
+    | 'no-background-since'
+    | 'ttl'
+    | 'navigated'
+
+  /**
+   * 休眠资格的**唯一**判据（2026-11-28 审计 P2）。
+   *
+   * 为什么必须提成函数：`flashContentOf()` 是跨帧异步探测，等它回来的那几百毫秒里，
+   * 用户可以授予租约（下载/播放）、固定标签、把 `tab.discard` 改成 never、发起引擎切换、
+   * 把标签拖到别的窗口……旧实现只在探测**前**判一次、探测**后**补三条（view/active/loading），
+   * 于是"探测前合格、探测后不合格"的标签仍然会被 `discardTab()` 睡掉。
+   *
+   * 对 Flash 浏览器来说错误休眠 = 游戏进度丢失，ADR-0004 把这条列为最高优先级硬门禁，
+   * 所以这里**同一份判据跑两遍**，两次都通过才允许睡。
+   */
+  function discardVerdict(tab: Tab, contents: WebContents | undefined, now: number): DiscardRefusal | undefined {
+    if (closing || closeRequested || window.isDestroyed()) return 'closing'
+    if (currentSettings().tabDiscard === 'never') return 'discard-off'
+    // 视图被重建/移交（`tab.view` 换人）时，手上这个 contents 已经不是该睡的那个。
+    if (!contents || tab.view?.webContents !== contents) return 'replaced'
+    if (tab === active) return 'active'
+    if (tab.internal) return 'internal'
+    if (tab.pinned) return 'pinned'
+    if (tab.engineSwitch) return 'engine-switch'
+    if (activityLeases.blocksDiscard(tab.id, now)) return 'lease'
+    if (contents.isDestroyed()) return 'destroyed'
+    if (contents.isCrashed()) return 'crashed'
+    if (contents.isLoading()) return 'loading'
+    if (safe(() => contents.isCurrentlyAudible(), false)) return 'audible'
+    if (!isWebAddress(safe(() => contents.getURL(), ''))) return 'not-web'
+    if (tab.backgroundSince === undefined) return 'no-background-since'
+    if (now - tab.backgroundSince < DISCARD_TTL_MS) return 'ttl'
+    return undefined
+  }
+
   async function sweepDiscard(): Promise<void> {
     if (sweepInFlight || closing || window.isDestroyed()) return
     sweepInFlight = true
@@ -2128,34 +2284,36 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       activityLeases.sweepExpired(now)
       if (currentSettings().tabDiscard === 'never') return
       for (const tab of tabs) {
-        if (!tab.view || tab === active || tab.internal || tab.pinned) continue
-        if (activityLeases.blocksDiscard(tab.id, now)) {
+        const contents = tab.view?.webContents
+        if (!contents) continue
+        const first = discardVerdict(tab, contents, now)
+        if (first === 'lease') {
           // 租约期间不计入后台时长：休眠资格从租约结束时刻重新计时，
           // 否则「挂了 1 小时的标签被下载租约保护 2 分钟」会在租约一结束就被立刻丢弃。
           tab.backgroundSince = now
           continue
         }
-        const contents = tab.view.webContents
-        if (contents.isDestroyed() || contents.isCrashed()) continue
         // 正在做两阶段引擎切换的标签先不睡：切换是用户/自动化**刚发起**的动作，而
         // `discardTab()` 第一件事就是 `cancelEngineSwitch()`——睡掉它等于把用户的操作取消掉。
         // 候选准备最长 15 s，睡晚一轮没有代价。
-        if (tab.engineSwitch) {
+        if (first === 'engine-switch') {
           noteDiscardBlocked(tab, 'engine-switch-pending')
           continue
         }
         // ADR-0004 硬门禁①：加载中的标签不睡（否则连首屏都回不来，更别说页面里的游戏）。
-        if (contents.isLoading()) {
+        if (first === 'loading') {
           noteDiscardBlocked(tab, 'loading')
           continue
         }
-        if (safe(() => contents.isCurrentlyAudible(), false)) continue
-        if (!isWebAddress(safe(() => contents.getURL(), ''))) continue
-        if (tab.backgroundSince === undefined) {
+        // 第一次见到这个后台标签：从"现在"开始计 TTL，这一轮不睡。
+        if (first === 'no-background-since') {
           tab.backgroundSince = now
           continue
         }
-        if (now - tab.backgroundSince < DISCARD_TTL_MS) continue
+        if (first !== undefined) continue
+        // 冻结"这次判定针对哪一个文档"：探测期间发生主帧导航就作废这次结果
+        // （新文档可能带 Flash，旧探测答的是旧文档）。
+        const fence = { binding: bindingOf(tab), navigation: navigationOf(tab) }
         // ADR-0004 硬门禁②：含 Flash 内容的标签永不自动休眠。
         // 只有**真要睡**的标签才付这次跨帧探测：探测放在 TTL 之后，才不会被"早期阴性"骗过
         // （页面可以在首次探测之后才插入播放器）。阳性结果由绑定代际粘住。
@@ -2163,9 +2321,20 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
           noteDiscardBlocked(tab, 'flash-content', ` url=${safe(() => contents.getURL(), '')}`)
           continue
         }
-        // 探测是异步的：期间标签可能被切换、导航、重建或销毁，提交前重新校验。
-        if (closing || tab.view?.webContents !== contents || tab === active) continue
-        if (contents.isDestroyed() || contents.isLoading()) continue
+        // 探测是异步的：**同一份判据**再跑一遍，并额外比对代际。
+        const second = discardVerdict(tab, contents, Date.now())
+        if (second === 'lease') {
+          tab.backgroundSince = Date.now()
+          continue
+        }
+        if (second !== undefined) {
+          traceDiscard(`tab=${tab.id} 探测后不再合格：${second}`)
+          continue
+        }
+        if (bindingOf(tab) !== fence.binding || navigationOf(tab) !== fence.navigation) {
+          traceDiscard(`tab=${tab.id} 探测期间导航/重建，放弃休眠`)
+          continue
+        }
         discardTab(tab)
       }
     } finally {
@@ -2679,36 +2848,68 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     publish()
   }
 
+  /**
+   * 原生菜单项的统一分发（2026-11-28 审计 P2）。
+   *
+   * 右键菜单曾经直接调 `reloadTab` / `closeTab` / `setPinned` / `toggleMuted` / `setKeepAwake`，
+   * 而同一批动作从 Vue/IPC 走的是 `runCapability`。于是「策略覆盖」与调用记录
+   * （`__baoCapabilityCalls`）只对**部分用户路径**生效——文档里那句「标签动作统一走能力入口」
+   * 因此是不成立的。
+   *
+   * 菜单回调是同步的（`click: () => void`），所以这里是"发出去 + 失败回报"：
+   * 结果不能返回给菜单，失败必须自己送回外壳，否则用户看到的就是"点了没反应"。
+   */
+  function dispatchTabAction(tab: Tab, action: CapabilityAction): void {
+    void runCapability({ context: uiContext(), action, target: { tabId: tab.id } })
+      .then((result) => {
+        if (result.ok) return
+        overlays.notifyFailure(browserFailureText[result.code] ?? browserFailureText['invalid-command'])
+      })
+      .catch((error: unknown) => {
+        console.error('标签右键菜单动作失败。', error)
+        overlays.notifyFailure(browserFailureText['invalid-command'])
+      })
+  }
+
   /** 标签右键菜单：原生菜单，光标位置弹出（比自绘菜单更贴合系统习惯）。 */
   function showTabMenu(tab: Tab): void {
     // 读标签的**逻辑**静音状态而不是当前 WebContents：休眠标签根本没有 WebContents，
     // 按实际值取会把「已静音」显示成「静音标签页」，点下去反而取消静音。
     const muted = tab.muted
+    const awake = keptAwake(tab)
     // 内部页没有引擎/静音/复制语义：只留重载、关闭与撤销。
     const template: MenuItemConstructorOptions[] = tab.internal
       ? [
-          { label: '重新加载', click: () => reloadTab(tab) },
+          { label: '重新加载', click: () => dispatchTabAction(tab, { name: 'tab.reload' }) },
           { type: 'separator' },
-          { label: '关闭标签页', click: () => closeTab(tab) },
+          { label: '关闭标签页', click: () => dispatchTabAction(tab, { name: 'tab.close' }) },
           { label: '撤销关闭的标签页', enabled: recentlyClosed.length > 0, click: () => void undoClose() }
         ]
       : [
-          { label: '重新加载', click: () => reloadTab(tab) },
-          { label: '复制标签页', click: () => duplicateTab(tab) },
+          { label: '重新加载', click: () => dispatchTabAction(tab, { name: 'tab.reload' }) },
+          { label: '复制标签页', click: () => dispatchTabAction(tab, { name: 'tab.duplicate' }) },
           { type: 'separator' },
-          { label: tab.pinned ? '取消固定标签页' : '固定标签页', click: () => setPinned(tab, !tab.pinned) },
-          { label: muted ? '取消静音' : '静音标签页', click: () => toggleMuted(tab) },
           {
-            label: keptAwake(tab) ? '允许自动休眠' : '保持活跃（不自动休眠）',
+            label: tab.pinned ? '取消固定标签页' : '固定标签页',
+            click: () => dispatchTabAction(tab, { name: 'tab.pin', value: !tab.pinned })
+          },
+          { label: muted ? '取消静音' : '静音标签页', click: () => dispatchTabAction(tab, { name: 'tab.mute', value: !muted }) },
+          {
+            label: awake ? '允许自动休眠' : '保持活跃（不自动休眠）',
             type: 'checkbox',
-            checked: keptAwake(tab),
-            click: () => setKeepAwake(tab, !keptAwake(tab))
+            checked: awake,
+            click: () => dispatchTabAction(tab, { name: 'tab.keepAwake', value: !awake })
           },
           { type: 'separator' },
-          { label: '关闭标签页', click: () => closeTab(tab) },
+          { label: '关闭标签页', click: () => dispatchTabAction(tab, { name: 'tab.close' }) },
           { label: '撤销关闭的标签页', enabled: recentlyClosed.length > 0, click: () => void undoClose() }
         ]
     Menu.buildFromTemplate(template).popup({ window })
+    // 冒烟诊断（仅未打包）：原生菜单是系统弹窗，Playwright 点不到；把模板留出来，
+    // 用例才能调用某个菜单项的 `click`，验证它真的经过能力入口（见 `__baoCapabilityCalls`）。
+    if (!app.isPackaged) {
+      (globalThis as unknown as Record<string, unknown>).__baoLastTabMenu = template
+    }
   }
 
   /**
@@ -3009,6 +3210,15 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   function adoptTab(tab: Tab, index = 0, options: { wake?: boolean; activate?: boolean } = {}): void {
     // 不递增 binding：现有监听器仍然有效，只是改按新宿主分发。
     tab.host = controller
+    /**
+     * DevTools 自愈跟着标签走（2026-11-28 审计 P1）。
+     *
+     * 监听器挂在 WebContents 上、跟着标签跨窗口走，但**闭包捕获的是建窗时的那个窗口**。
+     * 不移交绑定的话：旧窗口的闭包会在移交后任意时刻把页面重新挂回旧窗口（`live()` 不递增
+     * binding，判不出来）；新窗口则完全没有这条自愈。所以这里重新绑一次，旧闭包随后因
+     * `tab.host` 不再指向它而自然失效。
+     */
+    if (tab.view) bindDevToolsSurface(tab, tab.view)
     tab.error = ''
     const requested = Number.isFinite(index) ? Math.trunc(index) : 0
     const pinnedCount = tabs.filter((item) => item.pinned).length
@@ -3116,6 +3326,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         id: tab.id,
         engine: tab.engine,
         binding: bindingOf(tab),
+        navigation: navigationOf(tab),
         viewId: contents?.id,
         viewAlive: Boolean(contents && !contents.isDestroyed()),
         pendingEngine: tab.engineSwitch?.engine
@@ -3412,7 +3623,13 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       case 'tab-menu': {
         const tab = tabs.find(({ id }) => id === command.id)
         if (!tab) return fail('unknown-tab')
-        // 右键菜单只是外壳交互（不改变浏览器状态），不进能力层。
+        /**
+         * 右键菜单：**弹出**菜单是纯外壳交互（不改变浏览器状态），但菜单项**必须**走能力层。
+         *
+         * 2026-11-28 审计 P2：以前这里把整条 `tab-menu` 都判成"不进能力层"，于是菜单项回调
+         * 直接调 `reloadTab`/`closeTab`/…，策略与审计日志对这条用户路径完全失效。
+         * 现在 `showTabMenu()` 里的每一项都经 `dispatchTabAction()` → `runCapability`。
+         */
         if (command.type === 'tab-menu') {
           showTabMenu(tab)
           break
@@ -3572,7 +3789,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
           ...(url === undefined ? {} : { url }),
           ...(parentId === undefined ? {} : { parentId })
         }
-        if (!updateBookmarkData(command.id, changes)) return fail('bookmark-save-failed')
+        const outcome = updateBookmarkData(command.id, changes)
+        if (outcome !== 'ok') {
+          // 分清楚「哪里不对」：一次提交三个字段时，"整体失败"必须能被用户理解成
+          // "什么都没改" + 具体原因（2026-11-28 审计 P1）。
+          return fail(outcome === 'placement'
+            ? 'bookmark-placement'
+            : outcome === 'invalid-url'
+              ? 'bookmark-url-kind'
+              : outcome === 'invalid-title'
+                ? 'invalid-command'
+                : 'bookmark-save-failed')
+        }
         publishBookmarks()
         break
       }
@@ -4087,9 +4315,24 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const finalSession = sessionWindowSnapshot()
     clearInterval(discardTimer)
     clearTimeout(heartbeatReadyFallback)
+    // DevTools 摘挂的定时器持有窗口闭包：关窗时必须清掉，否则 150 ms 后还会跑一次闭包。
+    clearTimeout(refreshTimer)
     clearInterval(mainLagTimer)
     stopHeartbeat()
     closing = true
+    /**
+     * 拖动中源窗口消失：跟随窗口**留下**（Chromium 同语义，没有"原位"可回），但会话必须清掉
+     * 并取消置顶（2026-11-28 审计 P1）。留着会同时坏三件事：一个永远置顶、无法结束的孤儿窗口；
+     * `dragFollow` 永久非空，之后所有合法拖出都被 `invalid-command` 拒掉；别的窗口事件还能
+     * 操作这个僵尸会话。
+     *
+     * 建窗还在飞的那一段不在这里处理——`runDragFollow` 在 `await` 之后会看到
+     * `source.isAlive() === false` 并就地收尾（见那里的注释）。
+     */
+    if (dragFollow?.source === controller) {
+      const session = stopDragFollow()
+      traceDragFollow(`source window closed during follow tab=${session?.tabId ?? '-'}; follow window keeps the tab`)
+    }
     controllers.delete(shellContentsId)
     overlays.dispose()
     nativeTheme.off('updated', onNativeThemeUpdated)
@@ -4441,8 +4684,11 @@ let dragFollow: DragFollowSession | undefined
  * 渲染层一次 `pointermove` 触发 detach、紧接一次 `pointerup` 触发 drop，是真实会发生的
  * 快拖。不接住的话：drop 找不到会话 → 空操作，随后建好的跟随窗口没人收尾，变成
  * 一个"永远跟着光标、无法结束"的孤儿窗口。
+ *
+ * 记的是**这次手势的归属**而不是一个裸布尔：建窗期间先到的 move/drop/cancel 也必须校验来源，
+ * 否则别的窗口一次 `pointercancel` 就能把这次拖出取消掉（2026-11-28 审计 P1）。
  */
-let dragFollowStarting = false
+let dragFollowStarting: { source: WindowController; tabId: number } | undefined
 /** 建窗期间先到的收尾意图：`'cancel'` 或落点分区。 */
 let dragFollowPending: TabDropZone | 'cancel' | undefined
 /**
@@ -4545,20 +4791,29 @@ async function runDragFollow(
       traceDragFollow(`detach refused tab=${command.id} (last tab in window)`)
       return fail('tearoff-last-tab')
     }
-    dragFollowStarting = true
+    dragFollowStarting = { source, tabId: command.id }
     dragFollowPending = undefined
     dragFollowPendingMove = undefined
     const wasActive = source.snapshot().activeId === command.id
     const detached = source.detachTab(command.id)
     if (!detached) {
-      dragFollowStarting = false
+      dragFollowStarting = undefined
       traceDragFollow(`detach unknown tab=${command.id}`)
       return fail('unknown-tab')
     }
     traceDragFollow(`detach tab=${command.id} at=${command.screenX},${command.screenY} wasActive=${wasActive}`)
     const size = source.transferSize()
+    /**
+     * 建窗成功没有？catch 必须能区分两种失败（2026-11-28 审计 P1）：
+     *
+     * - `follow === undefined`：**建窗失败**，标签没地方去 → 按 `tearOffTab` 已有的三分支回挂/清理；
+     * - `follow !== undefined`：**建窗成功但收尾失败**（`setTopmost`/`moveTo` 撞上刚被销毁的窗口）。
+     *   此时标签**已经在跟随窗口里**（`createBrowserWindow` 的 adopt 已完成），再回挂会让同一个
+     *   `Tab` 同时属于两个控制器，而跟随窗口关闭时已经注销过账本 → 源窗口出现僵尸标签。
+     */
+    let follow: WindowController | undefined
     try {
-      const follow = await createBrowserWindow({
+      follow = await createBrowserWindow({
         shellUrl: source.shellUrl,
         flash: source.flash,
         adopt: detached.tab,
@@ -4573,6 +4828,19 @@ async function runDragFollow(
       // 拖动期间必须压在最上层：源窗口的 focusActive 会把它盖住（老项目的教训）。
       follow.setTopmost(true)
       traceDragFollow(`follow ready tab=${detached.tab.id} bounds=${JSON.stringify(follow.bounds())}`)
+      /**
+       * 建窗期间源窗口没了：**不装会话**，跟随窗口就地成为这个标签的新家
+       * （与 `finishDragFollow` 的落定语义一致）。装会话等于把一个已销毁的源窗口记进
+       * 手势归属里，后面的 move/drop 只会白跑，窗口还会一直置顶（2026-11-28 审计 P1）。
+       */
+      if (!source.isAlive()) {
+        dragFollowStarting = undefined
+        dragFollowPending = undefined
+        dragFollowPendingMove = undefined
+        follow.setTopmost(false)
+        traceDragFollow(`source gone while starting tab=${detached.tab.id}; follow window keeps the tab`)
+        return reply()
+      }
       // 建窗期间攒下的指针位置：先让窗口落到"此刻的指针"，再交给主循环跟手。
       const pendingMove = takePendingMove()
       if (pendingMove) {
@@ -4587,7 +4855,7 @@ async function runDragFollow(
         offsetX: DRAG_FOLLOW_OFFSET.x,
         offsetY: DRAG_FOLLOW_OFFSET.y
       }
-      dragFollowStarting = false
+      dragFollowStarting = undefined
       // 建窗期间就松手了：立刻把这次收尾补上，别留一个没人管的窗口。
       if (dragFollowPending !== undefined) {
         const pending = dragFollowPending
@@ -4596,24 +4864,72 @@ async function runDragFollow(
       }
       return reply()
     } catch (error) {
-      dragFollowStarting = false
+      dragFollowStarting = undefined
       dragFollowPending = undefined
       dragFollowPendingMove = undefined
-      // 建窗失败：标签已经摘下来了，必须还回去，否则直接丢。
-      if (source.isAlive()) source.adoptTab(detached.tab, detached.index)
+      /**
+       * 建窗已成功、只是收尾失败：标签已经在跟随窗口里，就把它**就地留下**（等价于落定）。
+       * 此时会话可能还没装上（`dragFollow` 仍为空），`stopDragFollow()` 是空操作也没关系。
+       */
+      if (follow) {
+        stopDragFollow()
+        traceDragFollow(`dispose after adopt tab=${detached.tab.id} sourceAlive=${source.isAlive()}`)
+        console.error('拖动期收尾失败，标签已留在跟随窗口。', error)
+        return reply()
+      }
+      /**
+       * 建窗失败。这里必须和 `tearOffTab`（`tearoff` 同步路径）用**同一套**三分支：
+       * 源窗口还能收就回挂；收不了就显式销毁，绝不"跳过回挂"了事——那条路径会同时漏掉
+       * WebContents、租约与账本条目，用户看到的是「拖出去，标签没了」。
+       */
+      if (!source.isAlive()) {
+        discardDetachedTab(detached.tab)
+        console.error('拖动期建跟随窗口失败，原窗口已关闭，标签已清理。', error)
+        return fail('tearoff-source-closed')
+      }
+      if (detached.tab.discarded && !detached.tab.view) {
+        source.adoptTab(detached.tab, detached.index, { wake: false })
+        console.error('拖动期建跟随窗口失败，标签处于休眠态，按元数据退回原窗口。', error)
+        return fail('tearoff-failed')
+      }
+      const lostContents = detached.tab.view?.webContents
+      if (!lostContents || lostContents.isDestroyed()) {
+        discardDetachedTab(detached.tab)
+        console.error('拖动期建跟随窗口失败，被移交页面已失效，标签已清理。', error)
+        return fail('tearoff-page-lost')
+      }
+      source.adoptTab(detached.tab, detached.index)
       console.error('拖动期建跟随窗口失败，标签已退回原窗口。', error)
       return fail('tearoff-failed')
     }
   }
 
+  /**
+   * 会话归属校验（2026-11-28 审计 P1）。
+   *
+   * `dragFollow` 是**进程级**状态，而 move/drop/cancel 来自各窗口自己的渲染层。不校验的话，
+   * 窗口 B 的一次 `pointermove` 会移动窗口 A 的跟随窗口，一次 `pointercancel` 会把 A 的会话
+   * 直接结束掉（还会把标签回挂到 A）。按 `(source, tabId)` 认领，对不上的**静默忽略**：
+   * 这不是错误，只是别人的手势。
+   */
   const session = dragFollow
+  if (session && (session.source !== source || session.tabId !== command.id)) {
+    traceDragFollow(`${command.phase} ignored tab=${command.id} (session belongs to tab=${session.tabId})`)
+    return reply()
+  }
   if (!session) {
     /*
      * 建窗还没完成：把"这一刻的状态"记下来，建好后立刻补上。
      * - `move`：只留最后一次坐标（窗口建好要落在当前指针位置上，见 `dragFollowPendingMove`）；
      * - `drop` / `cancel`：留收尾意图（快拖时松手会先于建窗到达）。
+     *
+     * 同样要校验手势归属：建窗期间别的窗口的 drop/cancel 不该改动这次拖出。
      */
     if (dragFollowStarting) {
+      if (dragFollowStarting.source !== source || dragFollowStarting.tabId !== command.id) {
+        traceDragFollow(`${command.phase} ignored while starting tab=${command.id} (starting tab=${dragFollowStarting.tabId})`)
+        return reply()
+      }
       if (command.phase === 'move') {
         dragFollowPendingMove = { screenX: command.screenX, screenY: command.screenY }
       } else {
@@ -4912,4 +5228,17 @@ if (!app.isPackaged) {
   }))
   /** 统一能力层的调用记录（A1-c 的诊断面：断言外壳动作真的过了能力入口）。 */
   globals.__baoCapabilityCalls = () => capabilityCalls.list()
+  /**
+   * 拖动期跟随会话（拖出 / 实时拖出共用）。没有会话时为 `null`。
+   *
+   * 断言的是两件从外面看不见的事：**源窗口关闭后会话有没有被清掉**（否则孤儿窗口会一直置顶、
+   * 后续拖出被永久拒绝），以及**当前会话属于哪个标签**（别的手势不得操作它）。
+   */
+  globals.__baoTearoffDiagnostics = () => (dragFollow === undefined
+    ? null
+    : {
+        tabId: dragFollow.tabId,
+        sourceAlive: dragFollow.source.isAlive(),
+        starting: dragFollowStarting !== undefined
+      })
 }

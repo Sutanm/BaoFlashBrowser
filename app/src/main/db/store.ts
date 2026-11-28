@@ -6,8 +6,8 @@ import { sanitizeSetting, settingsFromRows } from '../../shared/settings'
 import type { SettingKey, SettingValue, Settings } from '../../shared/settings'
 import type { BrowserEngine, EngineRules } from '../../shared/engine'
 import { sanitizeSession, sessionFromPayload } from '../../shared/session'
-import { BOOKMARK_BAR_ROOT, BOOKMARK_OTHER_ROOT, checkPlacement, childrenOf, descendantIds, isPermanentRoot, nextPosition, titleFor } from '../../shared/bookmarks'
-import type { BookmarkKind, BookmarkNode } from '../../shared/bookmarks'
+import { BOOKMARK_BAR_ROOT, BOOKMARK_OTHER_ROOT, checkBookmarkUpdate, checkPlacement, childrenOf, descendantIds, isPermanentRoot, nextPosition, titleFor } from '../../shared/bookmarks'
+import type { BookmarkChanges, BookmarkKind, BookmarkNode } from '../../shared/bookmarks'
 import { IMPORTED_FOLDER_TITLE, uniqueFolderTitle } from '../../shared/bookmark-import'
 import type { ImportedNode as ParsedNode, ParsedBookmarks } from '../../shared/bookmark-import'
 import type { SessionSnapshot } from '../../shared/session'
@@ -616,23 +616,74 @@ export function moveBookmark(db: Database, id: string, parentId: string, index: 
   const nodes = readBookmarks(db)
   const verdict = checkPlacement(nodes, id, parentId)
   if (!verdict.ok) throw new DatabaseError(`不能移动：${verdict.reason}`, 'BOOKMARK_PLACEMENT')
-  const node = nodes.find((entry) => entry.id === id) as BookmarkNode
+  db.transaction(() => { applyMove(db, nodes, id, parentId, index) })
+  return readBookmarks(db)
+}
+
+/**
+ * 移动的实际写盘（**不开事务、不读快照**）：给 `moveBookmark` 与 `updateBookmark` 共用。
+ *
+ * 调用方负责事务边界与 `nodes` 快照的时效性——这正是「编辑收藏」能一次提交三个字段的前提。
+ */
+function applyMove(
+  db: Database,
+  nodes: readonly BookmarkNode[],
+  id: string,
+  parentId: string,
+  index: number
+): void {
+  const node = nodes.find((entry) => entry.id === id) as BookmarkNode | undefined
+  if (!node) throw new DatabaseError(`节点不存在：${id}`, 'BOOKMARK_MISSING')
   const oldParentId = node.parentId as string
   const targetIndex = Number.isFinite(index) ? Math.max(0, Math.trunc(index)) : 0
+  const siblings = (parent: string): string[] =>
+    childrenOf(nodes, parent)
+      .filter((entry) => entry.id !== id)
+      .map((entry) => entry.id)
+  const source = siblings(oldParentId)
+  const target = siblings(parentId)
+  const at = Math.min(targetIndex, target.length)
+  target.splice(at, 0, id)
+  db.run('UPDATE bookmarks SET parent_id = ? WHERE id = ?', parentId, id)
+  writePositions(db, source)
+  writePositions(db, target)
+}
+
+/**
+ * 一次提交「移动 + 改名 + 改地址」（2026-11-28 审计 P1）。
+ *
+ * 旧实现是三条独立 SQL（`storage.updateBookmarkData`）：完整编辑器一次提交三个字段，
+ * 只要最后一个失败（最典型的是「把文件夹当网址改」），前两个**已经落盘**——用户看到
+ * 「保存失败」，库里的名字和位置却变了。
+ *
+ * 现在：**先整体校验**（`checkBookmarkUpdate`，纯函数），再一次事务写完。任何一步失败都
+ * 整体回滚，界面读到的快照与库一致。
+ */
+export function updateBookmark(db: Database, id: string, changes: BookmarkChanges): BookmarkNode[] {
+  const nodes = readBookmarks(db)
+  const verdict = checkBookmarkUpdate(nodes, id, changes)
+  if (!verdict.ok) throw new DatabaseError(`不能保存：${verdict.reason}`, bookmarkUpdateCode(verdict.reason))
   db.transaction(() => {
-    const siblings = (parentId: string): string[] =>
-      childrenOf(nodes, parentId)
-        .filter((entry) => entry.id !== id)
-        .map((entry) => entry.id)
-    const source = siblings(oldParentId)
-    const target = siblings(parentId)
-    const at = Math.min(targetIndex, target.length)
-    target.splice(at, 0, id)
-    db.run('UPDATE bookmarks SET parent_id = ? WHERE id = ?', parentId, id)
-    writePositions(db, source)
-    writePositions(db, target)
+    // 顺序无关（都在同一个事务里），按"移动 → 改名 → 改地址"写，便于日志对齐。
+    if (changes.parentId !== undefined) {
+      applyMove(db, nodes, id, changes.parentId, Number.MAX_SAFE_INTEGER)
+    }
+    if (changes.title !== undefined) {
+      db.run('UPDATE bookmarks SET title = ? WHERE id = ?', changes.title.trim(), id)
+    }
+    if (changes.url !== undefined) {
+      db.run('UPDATE bookmarks SET url = ? WHERE id = ?', changes.url.trim(), id)
+    }
   })
   return readBookmarks(db)
+}
+
+/** 校验拒绝码 → 存储层错误码（沿用既有 `BOOKMARK_*` 命名，界面按它选文案）。 */
+function bookmarkUpdateCode(reason: string): string {
+  if (reason === 'missing') return 'BOOKMARK_MISSING'
+  if (reason === 'title-empty') return 'BOOKMARK_TITLE'
+  if (reason === 'url-empty' || reason === 'url-on-folder') return 'BOOKMARK_URL'
+  return 'BOOKMARK_PLACEMENT'
 }
 
 /** 删除节点及其整棵子树。删除是幂等的：节点不存在时直接返回当前快照。 */
