@@ -203,3 +203,21 @@
 
 结论：**Modern 分支升级内核不会自动修好右侧停靠**；要么继续用应用侧绕法（前端 `setDockSide`，
 见报告 §3.5），要么向上游提 PR（给 `openDevTools` 加一个"允许绕过 WCO 保护"的选项）。
+
+### 9.2 裁决（2026-11-28）：就打这个补丁，且不为它开 Modern 分支
+
+- 补丁已写好：[`0009-devtools-dock-right-wco.patch`](0009-devtools-dock-right-wco.patch)
+  （在 `LoadCompleted()` 的 WCO 保护上加 `--bao-devtools-dock-right` 开关；带开关时跳过
+  `right → undocked`，RTL 的 `left → undocked` 保留）。
+- **Modern 分支目前不会开工**，所以"等升级"不是选项；142 这棵树上打补丁是当前唯一务实路线。
+  决策记录见 [ADR-0005](../adr/0005-devtools-right-dock-kernel-patch.md)。
+- 应用侧已就位：启动时无条件 `appendSwitch('bao-devtools-dock-right')`（未打补丁的内核会忽略未知开关），
+  并且**删掉了运行期 `setDockSide`**——它会让页面顶部一块不再重绘（4399 窗口化实测：只开关不改侧时
+  内容边界 1060 CSS 正常，改侧后 686，`capturePage()` 也是白的）。
+- 补丁落地后**只改一处**：`app/src/main/kernel-features.ts` 的 `KERNEL_DOCKS_DEVTOOLS_RIGHT = true`。
+  在此之前，`right` 偏好一律落回下部停靠（`console.info` 留痕），避免白边/浮窗。
+- 构建与验证：按 [`README.md`](README.md) §1 的内核树与分支构建 → 确认
+  `electron.exe` 带新 tag → `npm run runtime:import` → 跑
+  `node scripts/test.cjs smoke --only=tab-ops --foreground --serial`
+  与 `app/scripts/probe-devtools-eui.cjs`（该探针会直接调 `setDockSide('right')`；
+  补丁后用 `openDevTools({mode:'right'})` 也应在**首次打开**时就停到右侧）。

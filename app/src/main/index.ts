@@ -36,6 +36,16 @@ if (!primaryInstance) app.quit()
 Menu.setApplicationMenu(null)
 
 /**
+ * 允许 DevTools 停靠在右侧（我们自绘窗口控件，不与它抢位置）。
+ *
+ * 未打补丁的内核**不认识这个开关**，会当普通参数忽略；打上
+ * [`docs/kernel/0009-devtools-dock-right-wco.patch`](../../docs/kernel/0009-devtools-dock-right-wco.patch)
+ * 后，Electron 不再把 `right` 强制改成 `undocked`。因此这里无条件加上：换内核时不用改代码，
+ * 只需把 `kernel-features.ts` 的 `KERNEL_DOCKS_DEVTOOLS_RIGHT` 同步改成 `true`。
+ */
+app.commandLine.appendSwitch('bao-devtools-dock-right')
+
+/**
  * 自动化模式下关闭 Chromium 的后台节流，避免不可见窗口的页面定时器影响回归结果。
  */
 if (hiddenSmoke || backgroundSmoke) {

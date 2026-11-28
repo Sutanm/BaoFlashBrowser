@@ -362,10 +362,13 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
 
     /**
      * 用户 2026-11-28 第二条报告：在真实页面把停靠侧设成右侧后，**再次按 F12 打开的却是独立窗口**。
-     * 这里把偏好改成 `right`（就是用户在 DevTools 里选右侧后落盘的值），然后关掉重开：
-     * 要求**宽度变窄、高度不变**（= 真的右侧停靠），既不是独立窗口（视口不变），也不是默默退回下部
-     * （高度变窄）。右侧之所以要专门处理，见 `app/src/main/devtools.ts` 的 `dockModeForOpen()`：
-     * Electron 在 WCO 开启时会把 `right` 主动改成 `undocked`。
+     *
+     * 断言的是**不变量**：偏好里写着 `right` 时，DevTools 必须**停靠**（页面视口至少一个方向变小），
+     * 绝不能是独立窗口（视口完全不变）。
+     *
+     * 为什么不断言"必须是右侧"：内核未打 [0009](../../../docs/kernel/0009-devtools-dock-right-wco.patch)
+     * 时 `right` 会落回下部；打上并把 `kernel-features.ts` 开关打开后才会真的右侧。两种都不该弹窗。
+     * 至于最终落在哪一侧，还受"本次运行实测到的侧"影响（见 `devtools.ts` 的 `observedSides`）。
      */
     const baselineHeight = await pageHeight()
     await writeFile(prefsFile, JSON.stringify({
@@ -383,16 +386,16 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
     assert.equal(await opened(), false, '准备阶段没能关掉 DevTools')
     await press(pageViewId)
     await waitFor(async () => (await opened()) ? true : null, { message: '偏好为 right 时 F12 没能打开 DevTools' })
-    await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null, {
+    await waitFor(async () => ((await pageWidth()) < baseline - 100 || (await pageHeight()) < baselineHeight - 100)
+      ? true : null, {
       timeout: 15_000,
-      message: `偏好为 right 时没有右侧停靠（视口 ${await pageWidth()}×${await pageHeight()}，`
-        + `基线 ${baseline}×${baselineHeight}；宽度不变=弹窗或降级成下部）`
+      message: `偏好为 right 时弹成了独立窗口（视口 ${await pageWidth()}×${await pageHeight()}，`
+        + `基线 ${baseline}×${baselineHeight}）`
     })
-    assert.equal(await pageHeight(), baselineHeight, '偏好为 right 时被降级成了下部停靠（高度本应不变）')
 
     /**
-     * 被写坏的 `undocked` 必须自愈：上一版实现的缺陷把分区偏好留成了 `undocked`，
-     * 忠实恢复它就会永远弹窗。现在浮窗不还原，落回下部停靠（宽度不变、高度变窄）。
+     * 被写坏的 `undocked` 必须自愈：更早的实现把分区偏好留成了 `undocked`，忠实恢复它就会永远弹窗。
+     * 现在浮窗不还原，必须**停靠**（同样只断言不变量：不能是独立窗口）。
      */
     await writeFile(prefsFile, JSON.stringify({
       electron: { devtools: { preferences: {
@@ -408,28 +411,41 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
     }
     await press(pageViewId)
     await waitFor(async () => (await opened()) ? true : null, { message: '偏好为 undocked 时 F12 没能打开 DevTools' })
-    await waitFor(async () => (await pageHeight()) < baselineHeight - 100 ? true : null, {
+    await waitFor(async () => ((await pageWidth()) < baseline - 100 || (await pageHeight()) < baselineHeight - 100)
+      ? true : null, {
       timeout: 15_000,
-      message: `偏好为 undocked 时仍然是浮窗（页面高度仍是 ${await pageHeight()}，期望小于 ${baselineHeight}）`
+      message: `偏好为 undocked 时仍然是浮窗（视口 ${await pageWidth()}×${await pageHeight()}，`
+        + `基线 ${baseline}×${baselineHeight}）`
     })
 
     /**
      * 用户第三条报告："设置成右侧停靠关闭再开又变成下侧，设置成别的又变成右侧"。
      *
-     * 复现路径不写偏好文件（文件此刻仍是 `undocked`，属"滞后"的旧值），而是**在 DevTools 里切到右侧**
+     * 复现路径不写偏好文件（文件此刻仍是 `undocked`，属"滞后"的旧值），而是**在 DevTools 里切侧**
      * ——等价于用户点 DevTools 菜单——再关掉重开。要求按"刚切过去的那一侧"打开，
      * 证明我们认的是本次运行实测到的侧，而不是落盘滞后的偏好文件。
+     *
+     * 这里切到 **left**：它是内核原生支持的侧，不依赖 0009 补丁（`right` 在补丁落地前会落回下部）。
      */
     await app.evaluate(async ({ webContents }, id) => {
-      const front = webContents.fromId(id).devToolsWebContents
+      // `devToolsWebContents` 在 DevTools 刚打开时可能还是 null（Electron 侧约 500 ms 后才就绪），
+      // 所以先等它出现再执行；这不是被测行为，只是取句柄。
+      const deadline = Date.now() + 10_000
+      let front = null
+      while (Date.now() < deadline) {
+        const page = webContents.fromId(id)
+        front = page.devToolsWebContents
+        if (front && !front.isDestroyed()) break
+        await new Promise((done) => setTimeout(done, 100))
+      }
       if (!front || front.isDestroyed()) throw new Error('DevTools 前端不可用')
       const result = await front.executeJavaScript(
-        `(() => { try { EUI.DockController.DockController.instance().setDockSide('right'); return 'ok' } catch (error) { return 'error: ' + error.message } })()`,
+        `(() => { try { EUI.DockController.DockController.instance().setDockSide('left'); return 'ok' } catch (error) { return 'error: ' + error.message } })()`,
         true)
-      if (result !== 'ok') throw new Error(`切右侧失败：${result}`)
+      if (result !== 'ok') throw new Error(`切左侧失败：${result}`)
     }, pageViewId)
     await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null,
-      { timeout: 10_000, message: '在 DevTools 里切到右侧没有生效' })
+      { timeout: 10_000, message: '在 DevTools 里切到左侧没有生效' })
     for (let attempt = 0; attempt < 12 && (await opened()); attempt += 1) {
       await press('focused')
       await waitFor(async () => (await opened()) ? null : true,
@@ -440,7 +456,7 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
     await waitFor(async () => (await opened()) ? true : null, { message: '切侧后 F12 没能重新打开 DevTools' })
     await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null, {
       timeout: 15_000,
-      message: `关掉重开没沿用刚切过去的右侧（视口 ${await pageWidth()}×${await pageHeight()}，基线 ${baseline}×${baselineHeight}）`
+      message: `关掉重开没沿用刚切过去的左侧（视口 ${await pageWidth()}×${await pageHeight()}，基线 ${baseline}×${baselineHeight}）`
     })
     assert.equal(await pageHeight(), baselineHeight, '关掉重开后高度变了，说明落到了下部停靠')
   } finally {

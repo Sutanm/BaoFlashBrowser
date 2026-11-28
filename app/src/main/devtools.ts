@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Session, WebContents } from 'electron'
 import { sessionPartition } from './sessions'
+import { KERNEL_DOCKS_DEVTOOLS_RIGHT } from './kernel-features'
 
 /**
  * 页面视图的 DevTools 支撑（2026-11-28）。
@@ -29,11 +30,13 @@ import { sessionPartition } from './sessions'
  *    回调 0 次）。只能在前端文档里装 keydown 捕获，再桥回主进程关闭。
  *
  * 于是这里的策略：
- * - 停靠侧：**每次显式传 `mode`**（不带 mode 会落到独立窗口，见 `dockModeForOpen()`）。
- *   取值照抄分区里的 `currentDockState`；浮窗不还原；**右侧**因 Electron 的 WCO 保护会被
- *   改成"取消停靠"，所以先按下部停靠住，前端就绪后再用 Electron 自己调的那句
- *   `EUI.DockController…setDockSide("right")` 挪过去（`left` / `bottom` 不受影响）。
- *   偏好每次现读，用户刚改过就立刻生效。
+ * - 停靠侧：**每次显式传 `mode`**（不带 mode 会落到独立窗口），取值 = 本次运行实测到的侧
+ *   （`observedSides`）→ 分区偏好文件 → 下部。浮窗不还原。
+ *   **运行期不再改停靠侧**：`right` 在 WCO 下会被 Electron 改成 `undocked`，唯一绕法是运行期
+ *   调 `EUI.DockController…setDockSide`，但它会让页面顶部一块不再重绘（4399 窗口化实测：
+ *   `capturePage()` 里右半边也是白的）。所以 `right` 在打上内核补丁
+ *   （[`0009-devtools-dock-right-wco.patch`](../../../docs/kernel/0009-devtools-dock-right-wco.patch)，
+ *   并把 `kernel-features.ts` 的开关打开）之前一律落回下部停靠。
  * - 语言：分区里从没处理过语言时，写入 `language = browserLanguage`
  *   （= 跟随 Chromium 的界面语言，而不是写死某个语言），并让前端重载一次生效。
  *   用户自己点过提示条（`language` 或 `disable-locale-info-bar` 已存在）就一律尊重，不再插手。
@@ -109,56 +112,33 @@ const DOCK_SIDES = new Set<string>(['bottom', 'left', 'right'])
 /**
  * 分区里记下的停靠侧 → 这次要停靠到哪一侧。
  *
- * `undocked` / `detach` **不还原**：本应用没有"把面板浮起来"的产品意图，而且 Electron 在
- * WCO（窗口控件浮层）开启时会把 `right` 主动改成 `undocked`（见下面 `dockModeForOpen()`），
- * 两者叠在一起会让"浮窗"变成一个永远回不去的坏状态（用户 2026-11-28 就是这样卡住的）。
+ * 两条归一规则：
+ * 1. `undocked` / `detach` **不还原**：本应用没有"把面板浮起来"的产品意图，而且 Electron 在
+ *    WCO 开启时会把 `right` 主动改成 `undocked`，两者叠在一起会让浮窗变成永远回不去的坏状态。
+ * 2. 内核不支持右侧停靠时（`KERNEL_DOCKS_DEVTOOLS_RIGHT === false`），`right` 落回下部。
+ *    原因是应用侧绕法（运行期 `setDockSide`）会让页面顶部一块不再重绘——4399 窗口化时右半边
+ *    整片白、内容"丢失"，用户 2026-11-28 报告的就是它。宁可不给右侧，也不给白边。
  */
 function desiredSide(stored: string | undefined): DockSide {
-  return stored !== undefined && DOCK_SIDES.has(stored) ? (stored as DockSide) : FIRST_RUN_SIDE
+  const side = stored !== undefined && DOCK_SIDES.has(stored) ? (stored as DockSide) : FIRST_RUN_SIDE
+  if (side === 'right' && !KERNEL_DOCKS_DEVTOOLS_RIGHT) {
+    console.info('[devtools] 当前内核没有右侧停靠补丁（docs/kernel/0009-*），退回下部停靠')
+    return FIRST_RUN_SIDE
+  }
+  return side
 }
 
 /**
- * 打开时先传哪个 `mode`。
+ * 打开时传哪个 `mode`。
  *
- * Electron 源码（`inspectable_web_contents.cc` 的 `ShowDevTools()`）里有一段 WCO 保护：
- *
- * ```cpp
- * if (win && win->IsWindowControlsOverlayEnabled()) {
- *   if (IsAppRTL() && dock_state_ == "left") dock_state_ = "undocked";
- *   else if (dock_state_ == "right") dock_state_ = "undocked";
- * }
- * ```
- *
- * 我们的主窗口是 `titleBarStyle: 'hidden'` + `titleBarOverlay`（WCO 开启），所以**右侧停靠
- * 永远会被改成"取消停靠"**——这就是"右侧设好了，重开却变弹窗"的真正根因（不是内核补丁的问题）。
- * `left` / `bottom` 不受影响。
- *
- * 右侧的绕法：先按 `left` 打开，前端就绪后再用 Electron 自己注入的那句
- * `EUI.DockController…setDockSide("right")` 挪过去。**故意用 left 而不是 bottom 起手**：
- * 左右两侧占的宽度一样，页面视口只变一次（1100→545），面板只是从左边换到右边；
- * 若从 bottom 起手，页面要先矮再窄（两次重排），那正是用户看到的"闪一下"，也更容易留下
- * 半张没重绘的页面。
+ * 现在就是记忆侧本身——**运行期不再改停靠侧**。曾经的"先左后右"绕法（`EUI.DockController…`
+ * `setDockSide`）有两个副作用，两次都被用户抓到了：面板先左后右跳一下；以及页面顶部一块不再重绘
+ * （白边/内容丢失）。两者都随"运行期改侧"消失，等内核补丁把右侧变原生能力后，右侧又能用了。
  */
 function dockModeForOpen(side: DockSide): DockSide {
-  return side === 'right' ? 'left' : side
+  return side
 }
 
-/** 等前端就绪后把停靠侧挪到记忆值（Electron 自己也是往 DevTools 里注入这句）。 */
-function dockSideScript(side: DockSide): string {
-  return `(() => {
-  try {
-    const controller = EUI && EUI.DockController && EUI.DockController.DockController
-    if (!controller) return 'no-eui'
-    controller.instance().setDockSide('${side}')
-    return 'ok'
-  } catch (error) {
-    return 'error: ' + (error && error.message ? error.message : String(error))
-  }
-})()`
-}
-
-/** 每个页面视图这次要落到哪一侧（`togglePageDevTools()` 算好，前端就绪时用）。 */
-const desiredSides = new WeakMap<WebContents, DockSide>()
 
 /**
  * 本次运行里**实测到**的停靠侧（按分区记）。
@@ -220,7 +200,6 @@ export function togglePageDevTools(contents: WebContents): void {
   }
   const partition = sessionPartition(contents.session) ?? ''
   const side = observedSides.get(partition) ?? desiredSide(readPrefs(contents.session).dockState)
-  desiredSides.set(contents, side)
   contents.openDevTools({ mode: dockModeForOpen(side) })
 }
 
@@ -309,17 +288,14 @@ function bindDevToolsKeys(page: WebContents, front: WebContents): void {
   /**
    * 每次前端文档就绪都做两件事：装关闭键、把停靠侧挪到记忆值。
    *
-   * 后者必须是"每次"而不是"一次"：语言播种会重载一次前端，DevTools 自己刷新也会重载；
-   * 重载后停靠侧会回到 Electron 那条 WCO 保护算出来的值（`right` → `undocked`），得再挪回去。
+   * 只装关闭键：**不再在这里改停靠侧**——运行期 `setDockSide` 有两个副作用（面板跳一下、
+   * 页面顶部一块不再重绘），2026-11-28 都实测过。停靠侧只在打开时由 `openDevTools({mode})` 决定。
    */
   const install = (): void => {
     if (front.isDestroyed()) return
     void front.executeJavaScript(INSTALL_KEYS_SCRIPT).catch(() => {
       // 前端结构/权限变化时装不上就放弃：F12 在页面里仍然可用，不影响 DevTools 本身。
     })
-    const side = desiredSides.get(page)
-    if (!side) return
-    void front.executeJavaScript(dockSideScript(side)).catch(() => { /* 老前端没有 EUI 就保持现状 */ })
   }
   front.on('did-finish-load', install)
   install()
