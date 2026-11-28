@@ -156,6 +156,36 @@ DevTools 的入口、关闭键、语言、停靠记忆、右侧停靠**都已修
 回归门禁：[`app/tests/smoke/devtools-dock-scroll.test.cjs`](../../app/tests/smoke/devtools-dock-scroll.test.cjs)
 （前台；断言三个时刻 `scrollX === 0`，并校验"停靠确实把视口挤窄"这个前置条件）。
 **负样本已验证**：卸掉 0012 的内核下这条用例会红。
+### 3.4 老项目为什么没踩到（2026-11-28 深夜补）
+
+同一个用户、同一类站点，老项目 `D:\java_workspace\BaoFlashBrowser` 从来没报过白边。
+查它的源码，答案是：**它根本不用停靠型 DevTools。**
+
+| 位置 | 用法 |
+| --- | --- |
+| `src/main/modules/tabs.ts:728` | 右键「检查元素」→ `openDevTools({ mode: 'detach' })` |
+| `src/main/modules/tabs.ts:979` | `openDevTools(tabId)` → 同上，`detach` |
+| `src/main/modules/devtoolbox-snapshot.ts:85` | `win.webContents.openDevTools({ mode: 'detach' })` |
+
+全仓**没有任何一处**用 `bottom` / `left` / `right`。F12 绑的是自研的 `devtoolbox`
+（`BrowserView` 承载的独立 DevTools 前端，`devtoolbox-host.ts`），压根不走 Electron 的停靠实现。
+
+实测印证（4399 本地副本 @1100×760，官方 39.8.10，每档多次）：
+
+| `openDevTools({mode})` | 关闭后 `scrollX` |
+| --- | --- |
+| `right` | **398 每次都中**（4/4） |
+| `bottom` | 0（16 次里只中了 1 次，见下） |
+| `detach` | **0，4/4 从不中** |
+
+`detach` 之所以免疫：独立窗口不改变页面视口宽度，那个"挤窄 → 恢复焦点 → 横滚"的链条整条不存在。
+所以**老项目不是"规避"了，而是从来没走进这个分支**。
+
+这也纠正了本文档早先的一句话「下部停靠是唯一没有白边的选择」（`persistence.md` §3.6.1、
+ADR-0005 后果节）：下部停靠**不是**完全免疫 —— 16 次里出现过 1 次 `scrollX=398`。
+它只是不改变视口宽度，把触发概率压得很低，而 `right` 是**必然**触发（视口 1100 → 545）。
+根因（焦点转移）与停靠侧无关；停靠侧只决定"页面有多容易被挤进那个窗口"。
+
 ## 4. 已经踩过的坑（省时间用）
 
 1. `devtools-opened` 触发时 `devToolsWebContents` 还是 **null**（约 500 ms 后才就绪）→ 必须轮询等。
