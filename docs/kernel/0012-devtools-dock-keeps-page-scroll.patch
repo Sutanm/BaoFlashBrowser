@@ -1,0 +1,105 @@
+diff --git a/shell/browser/ui/inspectable_web_contents.cc b/shell/browser/ui/inspectable_web_contents.cc
+index 154f447..f074737 100644
+--- a/shell/browser/ui/inspectable_web_contents.cc
++++ b/shell/browser/ui/inspectable_web_contents.cc
+@@ -453,8 +453,18 @@ void InspectableWebContents::CloseDevTools() {
+       managed_devtools_web_contents_.reset();
+     }
+     embedder_message_dispatcher_.reset();
+-    if (!is_guest())
+-      web_contents_->Focus();
++    /**
++     * BaoFlashBrowser (2026-11-28): do NOT hand the focus back to the inspected
++     * page here.
++     *
++     * This runs while the DevTools view is being torn down. Focus then lands on
++     * the page, Blink restores the last focused element and scrolls it into
++     * view -- which, on pages wider than the viewport with
++     * `html { overflow-x: hidden }`, parks the page sideways. The focus is
++     * dropped again right after this call anyway, so the hand-off gains
++     * nothing. Focus is restored deliberately by the embedder, which also knows
++     * whether the window is in the foreground.
++     */
+   }
+ }
+ 
+diff --git a/shell/browser/ui/inspectable_web_contents_view.cc b/shell/browser/ui/inspectable_web_contents_view.cc
+index 4308e53..b04957b 100644
+--- a/shell/browser/ui/inspectable_web_contents_view.cc
++++ b/shell/browser/ui/inspectable_web_contents_view.cc
+@@ -164,9 +164,20 @@ void InspectableWebContentsView::CloseDevTools() {
+     devtools_window_web_view_ = nullptr;
+     devtools_window_delegate_ = nullptr;
+   } else {
++    // BaoFlashBrowser (2026-11-28): hiding a focused view makes views move the
++    // focus to the next focusable view -- the inspected page. Blink then
++    // restores focus to the last focused element and scrolls it into view; if
++    // the page is wider than the viewport and the site sets
++    // `html { overflow-x: hidden }`, that scroll parks the page sideways (the
++    // "white band" users see). Block the hand-off; the embedder restores focus
++    // deliberately afterwards.
++    if (contents_web_view_)
++      contents_web_view_->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+     devtools_web_view_->SetVisible(false);
+     devtools_web_view_->SetWebContents(nullptr);
+     DeprecatedLayoutImmediately();
++    if (contents_web_view_ && !in_dock_transition_)
++      contents_web_view_->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+   }
+ }
+ 
+@@ -184,6 +195,19 @@ bool InspectableWebContentsView::IsDevToolsViewFocused() {
+ }
+ 
+ void InspectableWebContentsView::SetIsDocked(bool docked, bool activate) {
++  /**
++   * BaoFlashBrowser (2026-11-28): changing the dock side is implemented as
++   * close-then-show, and `CloseDevTools()` runs `DeprecatedLayoutImmediately()`
++   * while the DevTools view is already hidden. That intermediate pass takes the
++   * "DevTools hidden" branch of `Layout()`, which stretches the inspected page
++   * back to the full window width for a frame (measured 545 -> 1100 -> 545 in
++   * ~180 ms). The bogus resize is what makes the page scroll sideways.
++   *
++   * Mark the transition and let `Layout()` leave the page rect alone until the
++   * new dock state is applied.
++   */
++  const bool was_transitioning = in_dock_transition_;
++  in_dock_transition_ = true;
+   CloseDevTools();
+ 
+   if (!docked) {
+@@ -211,6 +235,9 @@ void InspectableWebContentsView::SetIsDocked(bool docked, bool activate) {
+   }
+ 
+   ShowDevTools(activate);
++  in_dock_transition_ = was_transitioning;
++  if (contents_web_view_)
++    contents_web_view_->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+ }
+ 
+ void InspectableWebContentsView::SetContentsResizingStrategy(
+@@ -245,6 +272,11 @@ void InspectableWebContentsView::SetContentsViewBounds(
+ 
+ void InspectableWebContentsView::Layout(PassKey) {
+   if (!devtools_web_view_->GetVisible()) {
++    // 停靠切换过程中别把页面短暂撑回整窗宽度（见 SetIsDocked）。
++    if (in_dock_transition_) {
++      LayoutSuperclass<View>(this);
++      return;
++    }
+     SetContentsViewBounds(GetContentsBounds());
+     // Propagate layout call to all children, for example browser views.
+     LayoutSuperclass<View>(this);
+diff --git a/shell/browser/ui/inspectable_web_contents_view.h b/shell/browser/ui/inspectable_web_contents_view.h
+index 44fc9f2..0353461 100644
+--- a/shell/browser/ui/inspectable_web_contents_view.h
++++ b/shell/browser/ui/inspectable_web_contents_view.h
+@@ -84,6 +84,8 @@ class InspectableWebContentsView : public views::View {
+ 
+   DevToolsContentsResizingStrategy strategy_;
+   bool devtools_visible_ = false;
++  // 停靠切换（close-then-show）进行中：这段时间不重排页面矩形、也不让页面抢焦点。
++  bool in_dock_transition_ = false;
+   raw_ptr<views::WidgetDelegate> devtools_window_delegate_ = nullptr;
+   std::u16string title_;
+ };

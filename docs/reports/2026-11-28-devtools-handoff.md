@@ -4,12 +4,13 @@
 
 ## 0. 当前状态一句话
 
-DevTools 的入口、关闭键、语言、停靠记忆、右侧停靠**都已修完并验证**，内核也已按 0011 重建
-（RTL 下 left 保护不再被开关误跳过）。**白边根因已定位（2026-11-28 收尾）：不是绘制问题，是页面被横向滚走了** ——
-4399 文档 1483 CSS、视口 1086，停靠时 Chromium 把 `scrollX` 从 0 推到 397，关闭后不还原；
-把 `scrollX` 归零后与基线**逐像素 0.0% 差异**。两个修复方向都试过并失败（还原横滚会被再次覆盖；
-打开侧不摘挂也没用，那个瞬态回到整窗宽是 Chromium 停靠过渡自身行为）。**临时手段：把横向滚动条拖回最左。**
-详见 §3.3。
+DevTools 的入口、关闭键、语言、停靠记忆、右侧停靠**都已修完并验证**；内核按 0011（RTL left 保护）
+与 **0012（白边根因）** 重建，两者都已装进运行时并纳入门禁。
+
+**白边已修**：根因是内核里的两条 —— 停靠过渡把页面按整窗宽摆了一帧、隐藏 DevTools 视图时焦点被交给页面
+（Blink 恢复上次聚焦元素并横滚）。修法在 `SetIsDocked` / `CloseDevTools` / `Layout` 三处挡住；
+实测 `scrollX` 停靠前后与关闭后均为 0，关闭后与基线像素差 74.9% → 0.3%。
+回归门禁 `devtools-dock-scroll.test.cjs`（已做负样本验证）。详见 §3.3。
 
 ## 1. 已经解决的（都带用例，别再动）
 
@@ -45,7 +46,7 @@ DevTools 的入口、关闭键、语言、停靠记忆、右侧停靠**都已修
   ```
   注意：`electron.exe` 被占用时**不能覆盖**（"使用用户映射区域打开的文件"），要先 `Rename-Item` 旧文件再拷新的。
 
-## 3. 白边（**确认存在、只剩 4399 这类页面能触发**；自动判据三版全错，靠图判）
+## 3. 白边（**已修：内核补丁 0012**）
 
 **侧停靠（左/右）+ 窄窗口**下关闭 DevTools 后，页面顶部一块不再重绘（4399 实测右半边整片白）。
 判据（可复现、可自动量）：`capturePage()` 位图的"上区内容右边界"。
@@ -118,127 +119,43 @@ DevTools 的入口、关闭键、语言、停靠记忆、右侧停靠**都已修
 三版在基线-关闭之间所有判据都完全一致。所以触发条件里还有 4399 特有的东西没被复制出来
 （候选：真实广告 iframe 的跨进程 surface、`<video>`/Flash 层、图片解码层）——**没有继续猜**。
 
-### 3.3 根因：**不是绘制，是页面被横向滚走了**（2026-11-28 收尾定位）
+### 3.3 根因与修复（0012，已完成）
 
-之前所有版本（包括本文档 §3 的"判定为绘制层问题"）都是错的。真正的机制：
+**根因是内核里的两条，不是应用层：**
 
-4399 的文档宽度 **1483 CSS**，而窗口 1100 的时间线实测是：
+1. **停靠过渡里页面被按整窗宽摆了一帧。** 换停靠侧是 `close-then-show`：
+   `SetIsDocked()` → `CloseDevTools()` → `DeprecatedLayoutImmediately()`。这一拍 DevTools 视图已经隐藏，
+   `Layout()` 走"DevTools 未显示"分支，把页面设成**整个容器**；而此时前端还没上报页面矩形
+   （`strategy_` 为空），`ApplyDevToolsContentsResizingStrategy()` 也回落成"整个容器"。
+   实测时间线：`innerWidth` 545 → **1100** → 545，跨约 180 ms。
+2. **隐藏带焦点的视图时焦点被交给页面。** `views` 框架把焦点移给"下一个可聚焦视图"（页面视图），
+   Blink 于是恢复上次聚焦的元素并把它滚进视野。4399 那个元素是 `<a class="skinlk-r" style="width:450px">`
+   （页面本身没有 `autofocus`），落在文档 x≈450 处 —— 视口只剩 531 宽，于是横滚 675。
 
-```
-打开 DevTools 后    0 ms   scrollX=0    innerWidth=546     ← 已停靠，还没滚
-                  50 ms   scrollX=397  innerWidth=1101     ← 视口瞬间回到整窗宽，横滚同时跳走
-                 100 ms   scrollX=397  innerWidth=546      ← 挤回 546，横滚留在 397
-关闭 DevTools 后          scrollX=397  innerWidth=1101     ← 视口恢复，横滚**不还原**
-```
+两条叠起来，页面就停在横向滚动位置上；而站点普遍写 `html{overflow-x:hidden}`，
+裁剪区固定从文档 x=0 起算，被横滚之后只剩左侧一条内容可见 —— 就是"右边一片白"。
 
-于是用户看到的是**文档 x∈[397,1498] 这一段**：左侧被切掉（截图里左边缘是"堂""仙堂"这种半截字），
-右侧越过文档末尾只剩背景 —— 看上去就像"内容停在旧宽度、右边一片白"。
+**修复（[`0012-devtools-dock-keeps-page-scroll.patch`](../kernel/0012-devtools-dock-keeps-page-scroll.patch)）**：
 
-**决定性证据**：把 `scrollX` 归零后重新截图，与基线**逐像素 0.0% 差异**（三套判据 A/B/C 也全部回到基线值）。
-
-这解释了此前所有"反常"观测：
-
-| 观测 | 为什么会这样 |
+| 位置 | 改动 |
 | --- | --- |
-| DOM 完全正常（innerWidth 1101、body 主列宽度与基线一致） | 布局确实没变，变的只是滚动位置 |
-| `reload()` 无效 | **Chromium 重载会恢复滚动位置** |
-| `invalidate()` / 视图微扰 / 窗口改尺寸无效 | 都不是滚动的事 |
-| 我早先那次"滚动微扰"无效 | 我只动了**纵轴**（`scrollBy(0,2)`），而这里是横轴 |
-| 旧结论"刷新才恢复" | 重新导航（而不是 reload）会把滚动重置到 0 |
+| `InspectableWebContentsView::SetIsDocked()` | 进出过渡时置 `in_dock_transition_`，并把页面视图的 `FocusBehavior` 临时改成 `NEVER`（挡住上面第 2 条） |
+| `InspectableWebContentsView::CloseDevTools()` | 隐藏 DevTools 视图前后同样挡住焦点转移（这条覆盖"正常关闭"路径） |
+| `InspectableWebContentsView::Layout()` | 过渡期间不走"撑满容器"分支，页面矩形保持不变（挡住上面第 1 条） |
+| `InspectableWebContents::CloseDevTools()` | 不再把焦点还给被检查页面 —— 后面紧接着就丢了，交给应用按"窗口是否在前台"决定 |
 
-**修复尝试（均失败，已撤回代码，不留死代码）**：
+**验证（同一份本地副本，判据是 `window.scrollX`，免疫页面元素差异）**：
 
-1. 关闭时把 `scrollX` 还原成停靠前的值 —— 会被随后的一次滚动重新覆盖；
-2. 打开侧不做摘挂（怀疑是我们的 `reattached page surface 1101x674` 把视口撑回整窗宽）—— 关掉之后
-   那个"瞬态 1101"依旧出现，说明它是 Chromium 停靠过渡自身的行为，不是应用能改的。
+| 内核 | 停靠前 | 停靠后 | 关闭后 |
+| --- | --- | --- | --- |
+| 0010+0011（负样本） | 0 | **675** | **675** |
+| 0010+0011+0012 | 0 | **0** | **0** |
 
-**临时手段**：把横向滚动条拖回最左即可恢复（无需刷新）。
-### 3.4 完整因果链（2026-11-28 收尾，全部有数据）
+像素判据同时转正：`3-closed.png` 与基线差异从 **74.9% → 0.3%**（0.3% 是页面轮播/动画噪声）。
 
-用"把页面整份存到本地 + 逐条剥离 + 25 ms 时序采样"定位到下面这条链，**每一环都有实测**：
-
-1. **停靠把视口挤窄**：1100 → 545 CSS（底部停靠不挤宽度，所以完全不出这个问题）。
-2. **停靠过渡里页面 widget 有一帧被按整窗宽（1100）布局**，随后缩回 545：
-
-   ```
-   0–225 ms  w=1100  x=0    active=BODY
-   250 ms    w=545   x=0    active=BODY      ← 挤窄
-   350 ms    w=1100  x=398  active=A.skinlk-r ← 瞬态整窗宽；聚焦与横滚在同一次采样里发生
-   375 ms+   w=545   x=398  active=A.skinlk-r
-   ```
-
-   关掉应用侧摘挂自愈后**同样出现**（`BAO_NO_DEVTOOLS_SURFACE_REFRESH=1` 复测一致），
-   所以这一帧来自 Chromium 的停靠过渡，不是应用加的。
-3. **被聚焦的是页面里的一个 450px 空白热区** `<a class="skinlk-r" style="width:450px">`（页面无 `autofocus`，
-   停靠前 `activeElement` 是 `BODY`）。聚焦触发"滚进视野" → 横向滚动 398。
-4. **站点 `html{overflow-x:hidden}`**：裁剪区固定从文档 x=0 起 545 宽，被横滚 398 后可见部分只剩
-   视口左侧 ~147 CSS —— 就是用户看到的"左边一条内容、右边全白"。
-5. 关闭 DevTools 后视口恢复 1100，**横滚不还原**，所以关闭后依旧错位。
-
-**离线二分（本地保存的副本，可稳定复现）**：
-
-| 变体 | 是否复现 |
-| --- | --- |
-| 原始副本 / 控制组 | 是（398） |
-| 去掉全部 JS | **仍然复现** → 不是站点脚本 |
-| 去掉全部 CSS | **不复现（0）** → 触发条件在 CSS |
-| 只保留 `index_files/index20250612.css` | **复现** |
-| 其余 6 个样式表逐个单独加载 | 都不复现 |
-| 把 `overflow-x` 覆盖成 `visible` | 仍滚 398（但**白边消失**，因为不再有裁剪） |
-| 去掉 body 背景图 | 仍复现 |
-
-`index20250612.css` 里有 `width: 1872px`（L1739/L1766），与停靠期间测到的 `widestBand.w = 1872` 一致。
-**本地 fixture 照着这条 CSS 抄（`overflow-x:hidden` + 定宽 + 1872px 元素）仍不复现** ——
-说明还差"页面自身宽到能被滚 398"这个量级条件，fixture 的宽度分布不同。
-
-**下一步（需要动内核）**：第 2 步那一帧"停靠期间按整窗宽布局"才是可下手的地方。计划在
-`shell/browser/ui/native_window_views.cc` 的 `Layout()` 与 `inspectable_web_contents.cc` 的
-停靠相关调用里加临时日志，重建后看这次 1100 宽是从哪条路径写下去的；确认后在源头禁止
-"停靠期间把页面按整窗宽布局"，而不是事后还原滚动位置（后者试过，会被再次覆盖）。
-
-**预防 vs 纠正**：用户明确要求"阻止错误发生"。事后还原 `scrollX` 已试过并失败（会被随后一次滚动覆盖），
-方向应改为**不产生那一帧错误宽度**。
-### 3.5 复现工具
-
-```powershell
-cd app
-$env:ELECTRON_EXEC_PATH = "$PWD\.runtime\win-x64\electron.exe"
-node scripts/probe-white-edge.cjs                 # 4399；产物在 app\.cache\probe-white-edge\*.png
-node scripts/probe-white-edge.cjs --dock=left
-node scripts/probe-white-edge.cjs --fixture=1     # 本地 fixture（含跨源广告 iframe），当前不复现
-node scripts/probe-white-edge.cjs --hold=45000    # 收尾后停住，供 OS 级截图
-```
-
-脚本会把「基线 / 挤窄 / 关闭后 / 滚动微扰 / 重载 / 视图微扰」六张 PNG 与 `metrics.json` 落盘。
-**结论只看图**（`1-baseline.png` vs `3-closed.png`）；三套数字只作旁证，它们已知会被 4399 骗。
-
-原先的自动门禁 `tests/smoke/devtools-white-edge.test.cjs` 已**删除**：它守的判据正是上面被证伪的 A。
-宁可没有门禁，也不要一个永远绿的假门禁。
-
-### 3.6 下一步
-
-按"证据 → 代价"排序：
-
-1. **产品规避**（零成本、零风险）：窄窗口默认下部停靠，右侧只留给宽窗口。症状直接消失。
-2. **上游 issue**：现在有 OS 级截图 + DOM 对照 + 六个动作的排除表，比之前任何时候都完整。
-3. **继续查嵌入层**：需要对 Chromium 合成器/`SurfaceEmbed` 做更强的手段（重新 attach 一个新
-   `WebContentsView` 会丢页面状态，对 Flash 浏览器不可接受），成本最高。
-
-**RTL 那条与白边无关，且已经实测完毕**。关键坑：RTL 需要对应的**语言包**（`locales/ar.pak`），
-而运行时里只有 `en-US.pak` / `zh-CN.pak` —— 缺 pak 时 `--lang=ar` 会被**静默忽略**
-（`getLocale()` 仍返回 zh-CN），看起来像"开关没生效"。补上 pak 后立刻变 `ar`，
-**不需要改 Windows 显示语言**（`--force-ui-direction=rtl` 也验证过，无效，别再用）。
-
-0011 的三条行为断言（`scripts/probe-devtools-rtl.cjs`，会自己临时补 pak 并在测完删除）：
-
-| 场景 | 期望 | 实测 |
-| --- | --- | --- |
-| RTL + 偏好 left | 保护生效 → **不停靠** | `innerWidth 1101 → 1101` ✓ |
-| RTL + 偏好 right | 0011 只为 right 开口子 → 停靠 | `1101 → 546` ✓ |
-| LTR + 偏好 left | 对照：不受 RTL 保护影响 → 停靠 | `1101 → 546` ✓ |
-
-同一探针对**旧内核**（`backup/electron.exe.before-0011` 拷回运行时目录）跑第一条得到 `1101 → 546`
-（停靠了），即 0010 的行为 —— 这就是 0011 修掉的那条。
+回归门禁：[`app/tests/smoke/devtools-dock-scroll.test.cjs`](../../app/tests/smoke/devtools-dock-scroll.test.cjs)
+（前台；断言三个时刻 `scrollX === 0`，并校验"停靠确实把视口挤窄"这个前置条件）。
+**负样本已验证**：卸掉 0012 的内核下这条用例会红。
 ## 4. 已经踩过的坑（省时间用）
 
 1. `devtools-opened` 触发时 `devToolsWebContents` 还是 **null**（约 500 ms 后才就绪）→ 必须轮询等。

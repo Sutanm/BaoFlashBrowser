@@ -1,9 +1,9 @@
 {
   "说明": "打包门禁：编译/准备阶段产物的期望 SHA-256。pack-win.cjs 在打包前逐项校验，不匹配即失败。更新内核或插件后必须同步更新本文件并在提交信息里写明来源。",
   "kernel": {
-    "tag": "bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right+rtl-left",
+    "tag": "bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right+rtl-left+page-scroll",
     "commit": "9de35f61aea60",
-    "patch": "docs/kernel/0011-devtools-dock-right-rtl-left.patch",
+    "patch": "docs/kernel/0012-devtools-dock-keeps-page-scroll.patch",
     "patches": [
       "docs/kernel/0001-ppapi-renderer-plugin-path-check.patch",
       "docs/kernel/0002-win-ppapi-process-sandbox.patch",
@@ -14,7 +14,8 @@
       "docs/kernel/0008-frameless-resize-band-dpi.patch",
       "docs/kernel/0009-ppapi-flash-font-pipeline.patch",
       "docs/kernel/0010-devtools-dock-right-wco.patch",
-      "docs/kernel/0011-devtools-dock-right-rtl-left.patch"
+      "docs/kernel/0011-devtools-dock-right-rtl-left.patch",
+      "docs/kernel/0012-devtools-dock-keeps-page-scroll.patch"
     ],
     "补记": "0009 是**已经在这个二进制里**的（`cr/src` 的 HEAD 就是 `ab3f164c9d704 fix(ppapi): restore Flash font pipeline`，0010 又是在同一棵树上增量编译的），旧版清单漏记了它——于是「这个二进制由哪些补丁构成」不可复核（2026-11-28 审计 P2）。",
     "unusedPatches": [
@@ -36,11 +37,11 @@
       "rightDockWorks": true,
       "bypassesRtlLeftGuard": false,
       "说明": "0010 把开关加在**外层**条件上，于是 `IsAppRTL() && left` 的保护也一起被跳过（本机 zh-CN 跑不出来，但行为确实变了）。0011 已把放行范围收窄到 right 分支并**已重建进当前 electron.exe**（2026-11-28 18:21 增量编译 inspectable_web_contents.obj + 链接）。",
-      "whiteEdge": "已知未闭环：窄窗口（约 1100×760）侧停靠关闭 DevTools 后页面顶部一块不重绘。判据与证据见 docs/reports/2026-11-28-devtools-handoff.md §3；门禁用例 app/tests/smoke/devtools-white-edge.test.cjs（当前 skip）。"
+      "whiteEdge": "**已修（0012）**：停靠过渡不再把页面撑回整窗宽、也不再借焦点转移触发横向滚动。判据：scrollX 基线/停靠/关闭均为 0；关闭后与基线像素差 0.3%。"
     }
   },
   "files": {
-    ".runtime/win-x64/electron.exe": "572EB72FD74DAED6F8DA49613403078733B57DAA4A16AE5785E47A592E507CC3",
+    ".runtime/win-x64/electron.exe": "4F10510524F6476B8F01B3CB49101170B8B61D8CC7C4C2B84E7C975F283A55AA",
     ".runtime/win-x64/pepflashplayer64.dll": "85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F",
     "vendor/ruffle/ruffle.js": "3ABFDEEE9373E3AD654973D31CBB255D75DFDCBF44124D5D9882F026D99BC8B7",
     "vendor/ruffle/ruffle_web_bg.QDRSAAAZ.wasm": "AB23C8D226603425F4F4B620AA035C64DF46DBA9E8149E7E33EF54E0A25547CB",

@@ -308,13 +308,7 @@ async function main() {
     const reference = baseline.top
     const domBaseline = await domSnapshot(app, viewId)
 
-    if (blurBefore) {
-      const before = await app.evaluate(async ({ webContents }, id) =>
-        webContents.fromId(id).executeJavaScript(
-          `(() => { const el = document.activeElement; const info = el ? el.tagName + '.' + String(el.className ?? '') : null; if (el && el.blur) el.blur(); return info })()`), viewId)
-      console.log(`[probe] 停靠前 blur 掉的活动元素：${before}`)
-    }
-    await pressF12(app, viewId)
+
     await pressF12(app, viewId)
     await waitFor(() => devtoolsOpen(app, viewId), 'F12 没有打开 DevTools')
     // 时间线：横滚（以及视口变窄）到底发生在什么时候？存/还原的时机取决于它。
@@ -333,13 +327,7 @@ async function main() {
       `active=${JSON.stringify(domSqueezed?.active)} vv=${JSON.stringify(domSqueezed?.vv)} ` +
       `widestBand=${JSON.stringify(domSqueezed?.widestBand)}`)
 
-    if (blurBefore) {
-      const before = await app.evaluate(async ({ webContents }, id) =>
-        webContents.fromId(id).executeJavaScript(
-          `(() => { const el = document.activeElement; const info = el ? el.tagName + '.' + String(el.className ?? '') : null; if (el && el.blur) el.blur(); return info })()`), viewId)
-      console.log(`[probe] 停靠前 blur 掉的活动元素：${before}`)
-    }
-    await pressF12(app, viewId)
+
     await pressF12(app, viewId)
     await waitFor(async () => !(await devtoolsOpen(app, viewId)), 'F12 没能关闭 DevTools')
     await new Promise((done) => setTimeout(done, 4_000))

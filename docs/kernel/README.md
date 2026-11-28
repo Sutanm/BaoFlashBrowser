@@ -196,6 +196,11 @@ E39（`v39.8.10`）已结束支持，官方修复想用只能单条回拣。候�
 且补丁依赖 E39 不存在的 `GetRestoredFrameBorderInsets()`。两条判定过程见
 [batch1-recheck.md](../evidence/probes/2026-11-25-upstream-electron-probe/batch1-recheck.md)。
 
+### DevTools 停靠不再横滚页面（0012）
+
+| 补丁 | 内容 | 状态 |
+| --- | --- | --- |
+| [`0012-devtools-dock-keeps-page-scroll.patch`](0012-devtools-dock-keeps-page-scroll.patch) | 换停靠侧是 `close-then-show`：那一次 `Layout()` 会走"DevTools 未显示"分支把页面设成**整窗宽**（实测 545→1100→545），同时隐藏带焦点的视图把焦点交给页面、Blink 恢复上次聚焦元素并横滚（4399 上 `scrollX` 0→675）。站点又普遍 `html{overflow-x:hidden}`，于是页面停在横向滚动位置，表现为"右侧一片白"。补丁：过渡期间不改页面矩形、并临时把页面视图的 `FocusBehavior` 置 `NEVER`；`InspectableWebContents::CloseDevTools()` 也不再无条件把焦点还给页面 | **已应用并重建**（SHA-256 `4F10510524F6476B8F01B3CB49101170B8B61D8CC7C4C2B84E7C975F283A55AA`）。验证：同一份本地副本 `scrollX` 停靠前/后/关闭后均为 0（负样本 0/675/675），关闭后与基线像素差 74.9%→0.3%；门禁 `app/tests/smoke/devtools-dock-scroll.test.cjs` 已做负样本验证 |
 ### DevTools 右侧停靠的 RTL 修正（0011）
 
 | 补丁 | 内容 | 状态 |
