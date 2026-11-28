@@ -1,6 +1,6 @@
 # 待提交：Electron issue 草稿
 
-> **草稿，尚未提交。**
+> **✅ 已提交：[#56086](https://github.com/electron/electron/issues/56086)**（gist: https://gist.github.com/Sutanm/c6374bb7a3d96e17961fc4ec8f818137）
 > 三份文件：[`body.md`](body.md) 是英文正文（要提交的就是它）、[`repro.js`](repro.js) 是可执行复现、
 > 本文件是给你的中文说明。
 
