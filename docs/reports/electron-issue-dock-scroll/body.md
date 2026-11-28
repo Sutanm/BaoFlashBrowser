@@ -60,7 +60,7 @@ Three conditions are needed, and any one of them alone is not enough:
 2. the page must hold an element that Blink remembers but that is not currently focused — the gist produces this with `el.focus(); el.blur()`, which mirrors a user who clicked an ad/input earlier and then scrolled back;
 3. that element must sit outside the narrowed viewport, on a page with `html{overflow-x:hidden}`.
 
-Reproduced 3/3 on 45.5.0 and 3/3 on 39.8.10, identical numbers.
+Reproduced 3/3 on 45.5.0 and 3/3 on 39.8.10, identical numbers. Change `mode` to `'detach'` and it never reproduces (see Additional Information) — side docking is required.
 
 ### Additional Information
 
@@ -93,6 +93,19 @@ FlushPendingRootLayout(this);               // DeprecatedLayoutImmediately() on 
 
 `views` moves focus to the next focusable view, i.e. `contents_web_view_`. Same outcome, second path.
 
+**Docking mode matters, and that pins the cause to focus, not painting:**
+
+| `openDevTools({ mode })` | page viewport | `scrollX` after close |
+| --- | --- | --- |
+| `'right'` | 1100 → 545 | **398, 4/4 runs** |
+| `'bottom'` | 1100 (unchanged) | 0 — but 1/16 runs still hit 398 |
+| `'detach'` | 1100 (unchanged) | **0, 4/4 runs** |
+
+`detach` never reproduces because a separate window never changes the page viewport, so the
+whole "narrow the page → hand it focus → Blink scrolls to the remembered element" chain is absent.
+`bottom` does not narrow the viewport either, yet it still fails occasionally — so the trigger is
+the focus hand-off, not the resize or the painting. Side docking just makes it deterministic by
+guaranteeing the remembered element ends up outside the narrower viewport.
 **A related variant (page scrolls while still docked):** changing the dock side goes through
 `InspectableWebContentsView::SetIsDocked()`, implemented as close-then-show:
 

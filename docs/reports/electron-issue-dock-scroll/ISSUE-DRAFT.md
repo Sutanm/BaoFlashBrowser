@@ -153,3 +153,21 @@ gh issue create --repo electron/electron `
 
 把 `repro.js` 里那个 `focus() → blur() → scrollTo(0,0)` 的手法搬进 fixture，
 它就能变成**真负样本**：官方内核下必红。这条我建议做——花不了多少时间，但能让门禁名副其实。
+
+## 后续更新记录
+
+- **2026-11-29 00:12** — 补充停靠侧对照（`right` 4/4 必中、`bottom` 16 次里 1 次、`detach` 4/4 从不中），
+  并加一句"改成 `detach` 就不复现"。这条能直接证明根因是**焦点转移**而不是绘制/宽度。
+  用 `gh api -X PATCH repos/electron/electron/issues/56086 -f body=...` 直接改正文，无需关闭重开。
+
+## 维护 issue 的几条经验（记下来）
+
+1. **正文随时可改**：`gh api -X PATCH repos/electron/electron/issues/<n> -f body="$raw"`，
+   或者网页上点 Edit。改完 bot 会重新检查模板（改坏了会被再次关闭，但补齐会自动重开）。
+2. **标题也可改**：同一命令加 `-f title="..."`。
+3. **已有回复后别大改正文**：评论者引用的内容会对不上。补充信息优先写成**评论**：
+   `gh issue comment 56086 --body "..."`。这次正文还没有人工回复（只有那条已经过时的 bot 评论），
+   所以直接改正文是合适的。
+4. **bot 那条关闭评论删不掉也改不了**（是 bot 发的），留着即可 —— 现在 issue 是 open，
+   任何人看时间线都能看到"被关→补齐→重开"。
+5. 上传新文件：gist 可以 `gh gist edit <id> -a repro.js` 追加/替换文件。
