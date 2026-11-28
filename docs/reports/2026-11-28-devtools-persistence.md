@@ -91,11 +91,54 @@ Electron **没有** DevTools 偏好的公开 API（`electron.d.ts` 里没有 `se
 `bottom`，用户后来改成 `right` 也不重读），`right` 的降级分支根本没机会执行——两个缺陷叠在一起，
 就是用户看到的弹窗。修法：**显式 `mode` + 每次现读偏好**。
 
-### 3.5 停靠侧记忆：`right` 仍然拿不到（内核级）
+### 3.5 `right` 为什么永远变浮窗：Electron 的 WCO 保护（**真根因**）
 
-`mode: 'right'`、以及"偏好是 right 时不传 mode"，都落到"取消停靠"；只有 DevTools 自带菜单
-（Electron 的原生上下文菜单）里选右侧能真的停靠。没有公开手段复现那条路径，所以 `right` 记忆退回下部。
-**代价要说清楚**：用户选了右侧，下次打开会得到下部——这是当前唯一"保持停靠"的选择，好过弹成独立窗口。
+之前把这条记成"内核/Electron 的怪癖"，是错的。源码就在本机 Electron 树里
+（`D:\electron-build-142\cr\src\electron`），`shell/browser/ui/inspectable_web_contents.cc`
+的 `ShowDevTools()` 里有一段：
+
+```cpp
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+  auto* win = static_cast<NativeWindowViews*>(api_web_contents->owner_window());
+  // When WCO is enabled, undock the devtools if the current dock position
+  // overlaps with the position of window controls to avoid broken layout.
+  if (win && win->IsWindowControlsOverlayEnabled()) {
+    if (IsAppRTL() && dock_state_ == "left") {
+      dock_state_ = "undocked";
+    } else if (dock_state_ == "right") {
+      dock_state_ = "undocked";     // ← 命中这里
+    }
+  }
+#endif
+```
+
+我们的主窗口正是 `titleBarStyle: 'hidden'` + `titleBarOverlay`
+（[`browser-window.ts:642`](../../app/src/main/browser-window.ts#L642)）→ **WCO 开启** →
+Electron 打开 DevTools 时把 `right` 主动改成 `undocked`。所以：
+
+- `left` / `bottom` 正常、**只有 `right` 变浮窗**——不对称的原因就在这两行；
+- 用户在 DevTools 菜单里点"右侧"能停靠，因为那条路径不经过这个保护；
+- 同一段代码在打开时还会 `EUI.DockController…setDockSide("right")` 注入前端——
+  **我们可以在前端就绪后自己调这一句**，绕开保护、把面板挪到右侧。
+
+实测（`probe-devtools-eui.cjs`，预置语言避免播种干扰）：
+
+```text
+基线: 1100x673
+mode=right 打开: 1100x673  "已取消停靠开发者工具"        ← WCO 保护生效
+EUI 存在: {"EUI":"object","dock":"object","inst":"function"}
+调用 setDockSide("right"): ok
+调用后: 545x673  "开发者工具已停靠至right"                ← 真的右侧停靠了
+关闭后: 1100x673
+```
+
+因此最终实现是：**先按 `bottom` 停靠住（保证不弹窗），前端就绪后调用 `setDockSide(记忆值)`**；
+`left`/`bottom` 直接按原值打开，没有多余动作。右侧记忆现在**真的能恢复**，重开也稳定
+（`545x673` → 关闭 → `545x673`，公告两轮都是"已停靠至right"）。
+
+浮窗（`undocked`/`detach`）**不还原**：本应用没有"把面板浮起来"的产品意图，而且上面那条保护会把
+`right` 写成 `undocked`——上一版实现就在这里把用户的分区偏好写坏成 `undocked`，于是"永远弹窗"。
+现在浮窗一律落回下部停靠，坏状态会自愈。
 
 ### 3.6 "裁剪页面 + 关闭留白边"：没能定位，只做了保守补救
 
@@ -132,16 +175,18 @@ Electron **没有** DevTools 偏好的公开 API（`electron.d.ts` 里没有 `se
 | `DevTools：焦点落进 DevTools 后，F12 仍然能把它关掉` | 先断言**焦点确实进了 DevTools**（否则用例退化），再连按 F12 直到关闭；关不掉即失败 |
 | `DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言` | 预置 `currentDockState=left` 的 profile 启动 → F12 后页面视口变窄；关掉重开仍变窄；DevTools 文案语言与应用 locale 一致 |
 
-**反证**（两次，都是把代码改回"旧行为"再跑）：
+**反证**（三次，都是把代码改回"旧行为"再跑）：
 
 1. `togglePageDevTools()` 改回"永远 `mode: 'bottom'`"、并关掉语言播种 →
-   第三条用例失败并指名 `停靠侧没有沿用分区偏好：页面宽度仍是 1100（期望小于 1100）`；
-2. `right` 的降级改成直接传 `mode: 'right'`（= 用户遇到弹窗的那条路径）→
-   同一条用例失败并指名 `偏好为 right 时弹成了独立窗口（页面宽度仍是 1100，期望小于 1100）`。
+   用例失败并指名 `停靠侧没有沿用分区偏好：页面宽度仍是 1100（期望小于 1100）`；
+2. `right` 直接传 `mode: 'right'`（= 用户遇到弹窗的那条路径）→
+   用例失败并指名 `偏好为 right 时没有右侧停靠（视口 1100×673…）`；
+3. 把 `setDockSide` 的调用去掉（只有 WCO 保护生效）→ 同样失败，
+   说明右侧停靠真的依赖那句前端调用，而不是靠"刚好没弹窗"。
 
-也就是说这两条断言咬的是"停靠"与"不弹窗"本身，不是别的什么顺带通过。
+也就是说这些断言咬的是"停靠侧确实对"和"不弹窗"本身，不是别的什么顺带通过。
 
-前台串行连跑 `--only=tab-ops --foreground --serial`：**4/4 通过**（含两次反证后恢复）。
+前台串行 `--only=tab-ops --foreground --serial`：**4/4 通过**（含三次反证后恢复）。
 隐藏全量 `node scripts/test.cjs smoke`：**36 个文件 / 0 失败**。
 更早一轮隐藏全量出现过 2 条失败，都在与本次无关的既有 flake 上——
 `tabs.test.cjs` 的 `Animation.finish()`（"Cannot finish Animation with an infinite target effect end"）
@@ -150,24 +195,26 @@ Electron **没有** DevTools 偏好的公开 API（`electron.d.ts` 里没有 `se
 探针留档（都在 `app/scripts/`，按需手工跑）：
 
 - `probe-devtools-behavior.cjs`：固定 profile，验证停靠偏好沿用 + 语言跟随 + 跨重启；
-- `probe-devtools-modes.cjs`：`openDevTools({mode})` 各值的实际停靠结果（§3.1 的矩阵，复现 `right` 例外）；
+- `probe-devtools-modes.cjs`：`openDevTools({mode})` 各值的实际停靠结果（§3.1 的矩阵）；
+- `probe-devtools-eui.cjs`：WCO 保护让 `right` 变浮窗、以及 `setDockSide("right")` 能救回来（§3.5）；
 - `probe-devtools-dock-popup.cjs`：复现"停靠后重开变弹窗"，并量 `capturePage()` 与视图矩形（§3.4 / §3.6）；
 - `probe-devtools-realkeys.cjs`：真实按键时间线，需要外部 `SendKeys` 配合（验证"焦点在 DevTools 里 F12 能关"）。
 
 ## 4. 刻意没做的事
 
 - **没有**自己存一份"DevTools 停靠侧"设置。分区偏好已经是 Electron 自己的事实源，
-  再存一份就会出现"我们记的和 Electron 记的不一致"；现在只有在**没有记忆**时才由我们给初值。
-- **没有**为了 `right` 去改写 `currentDockState` 或伪造停靠侧。那会把用户的选择改成一个假的记录。
+  再存一份就会出现"我们记的和 Electron 记的不一致"。
+- **没有**为此关掉 WCO（`titleBarOverlay`）：那是标题栏自绘的一部分，为了 DevTools 右侧停靠去改窗口
+  形态是本末倒置；用 Electron 自己那句 `setDockSide` 绕开更小、更可控。
 - **没有**用 `globalShortcut` 兜 F12：那是系统级热键，会在别的应用里也抢 F12。
 - **没有**动外壳/主进程的 DevTools 入口（用户第 5 条，明确"暂时不用改"）。
 
 ## 5. 遗留
 
-1. **`right` 停靠不可恢复**：本内核下 `mode: 'right'` 与"偏好为 right"都落到"取消停靠"（= 独立窗口），
-   现在退回下部停靠。需要在 Electron/内核侧确认（是否与
-   [`0006-53031-detached-view-bounds`](../kernel/upstream/upstream-53031-detached-view-setBounds.patch) /
-   [`0008-frameless-resize-band-dpi`](../kernel/0008-frameless-resize-band-dpi.patch) 两条补丁有关）。
+1. **右侧停靠是靠 DevTools 前端的内部 API 挪过去的**（`EUI.DockController…setDockSide`）。
+   这句正是 Electron 自己在 `ShowDevTools()` 里注入的那一句，但要接受一个前提：
+   DevTools 前端换名字/删掉这个 API 时，我们会退化成"下部停靠"（代码里已按失败降级处理）。
+   升级 Electron 时请跑 `probe-devtools-eui.cjs` 复核。
 2. **"部分站点打开 F12 是裁剪页面、关闭后留白边"未能定位**（§3.6）：只加了"改 1px 再改回"的补救。
    下一次复现请带上站点 URL、停靠侧、是否首次在该分区打开——有了这些再决定是查内核还是查页面侧。
 3. **外壳与主进程的 DevTools 入口仍缺**（用户第 5 条）：目前只有页面视图能开。外壳/飞窗共用外壳渲染进程，

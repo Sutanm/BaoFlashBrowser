@@ -29,9 +29,11 @@ import { sessionPartition } from './sessions'
  *    回调 0 次）。只能在前端文档里装 keydown 捕获，再桥回主进程关闭。
  *
  * 于是这里的策略：
- * - 停靠侧：**每次都显式传 `mode`**（不带 mode 会落到独立窗口，见 `dockModeOf()`）。
- *   取值照抄分区里的 `currentDockState`，首次给下部；`right` 因本内核的例外（会变成独立窗口）
- *   退回下部停靠。偏好每次现读，用户刚改过就立刻生效。
+ * - 停靠侧：**每次显式传 `mode`**（不带 mode 会落到独立窗口，见 `dockModeForOpen()`）。
+ *   取值照抄分区里的 `currentDockState`；浮窗不还原；**右侧**因 Electron 的 WCO 保护会被
+ *   改成"取消停靠"，所以先按下部停靠住，前端就绪后再用 Electron 自己调的那句
+ *   `EUI.DockController…setDockSide("right")` 挪过去（`left` / `bottom` 不受影响）。
+ *   偏好每次现读，用户刚改过就立刻生效。
  * - 语言：分区里从没处理过语言时，写入 `language = browserLanguage`
  *   （= 跟随 Chromium 的界面语言，而不是写死某个语言），并让前端重载一次生效。
  *   用户自己点过提示条（`language` 或 `disable-locale-info-bar` 已存在）就一律尊重，不再插手。
@@ -42,7 +44,7 @@ import { sessionPartition } from './sessions'
  */
 
 /** 停靠侧的首次默认值：与 2026-11-22 起的既有手感一致（下部）。 */
-const FIRST_RUN_DOCK_MODE: DockMode = 'bottom'
+const FIRST_RUN_SIDE: DockSide = 'bottom'
 
 interface StoredPrefs {
   /** 分区里记下的停靠侧（`bottom` / `left` / `right` / `undocked` …），没有则为 `undefined`。 */
@@ -99,36 +101,65 @@ function languageDecided(session: Session): boolean {
   return readPrefs(session).languageDecided
 }
 
-/** 停靠侧的合法取值（Electron `OpenDevToolsOptions['mode']`）。 */
-type DockMode = 'bottom' | 'left' | 'right' | 'undocked' | 'detach'
+/** 我们允许的停靠侧。浮窗（`undocked` / `detach`）不在其中，见 `desiredSide()`。 */
+type DockSide = 'bottom' | 'left' | 'right'
 
-const DOCK_MODES = new Set<string>(['bottom', 'left', 'right', 'undocked', 'detach'])
+const DOCK_SIDES = new Set<string>(['bottom', 'left', 'right'])
 
 /**
- * 决定这次用哪个 `mode`。
+ * 分区里记下的停靠侧 → 这次要停靠到哪一侧。
  *
- * **每次都显式传 `mode`**，不用"不带 mode 让 Electron 恢复"：
- * 2026-11-28 复现到不带 mode 会落在**独立窗口**（`DevTools is undocked`），
- * 即使同一进程里刚刚才停靠过（用户报的"设置好停靠后，再次 F12 打开的却是弹窗"）。
- * 显式 `mode` 是确定性的；不确定的只有 `right`（见下）。
- *
- * `right` 在本内核（E39.8.10 + 本仓库补丁）下两种走法都会变成"取消停靠"：
- * `mode: 'right'` 与"恢复 right 偏好"落到同一个结果，而 DevTools 自带的停靠菜单
- * （Electron 的原生上下文菜单）里选右侧是能停靠的。没有可选的手段去复现那条路径，
- * 因此 `right` 记忆退回下部停靠——**保持"停靠"成立**，绝不弹成独立窗口。
+ * `undocked` / `detach` **不还原**：本应用没有"把面板浮起来"的产品意图，而且 Electron 在
+ * WCO（窗口控件浮层）开启时会把 `right` 主动改成 `undocked`（见下面 `dockModeForOpen()`），
+ * 两者叠在一起会让"浮窗"变成一个永远回不去的坏状态（用户 2026-11-28 就是这样卡住的）。
  */
-function dockModeOf(dockState: string | undefined): { mode: DockMode; degraded: boolean } {
-  if (dockState === undefined) return { mode: FIRST_RUN_DOCK_MODE, degraded: false }
-  if (dockState === 'right') return { mode: FIRST_RUN_DOCK_MODE, degraded: true }
-  if (DOCK_MODES.has(dockState)) return { mode: dockState as DockMode, degraded: false }
-  return { mode: FIRST_RUN_DOCK_MODE, degraded: false }
+function desiredSide(stored: string | undefined): DockSide {
+  return stored !== undefined && DOCK_SIDES.has(stored) ? (stored as DockSide) : FIRST_RUN_SIDE
 }
+
+/**
+ * 打开时先传哪个 `mode`。
+ *
+ * Electron 源码（`inspectable_web_contents.cc` 的 `ShowDevTools()`）里有一段 WCO 保护：
+ *
+ * ```cpp
+ * if (win && win->IsWindowControlsOverlayEnabled()) {
+ *   if (IsAppRTL() && dock_state_ == "left") dock_state_ = "undocked";
+ *   else if (dock_state_ == "right") dock_state_ = "undocked";
+ * }
+ * ```
+ *
+ * 我们的主窗口是 `titleBarStyle: 'hidden'` + `titleBarOverlay`（WCO 开启），所以**右侧停靠
+ * 永远会被改成"取消停靠"**——这就是"右侧设好了，重开却变弹窗"的真正根因（不是内核补丁的问题）。
+ * `left` / `bottom` 不受影响。所以右侧只能先按 `bottom` 停靠住（保证不弹窗），前端就绪后再
+ * 用 Electron 自己注入的那句 `EUI.DockController…setDockSide("right")` 挪过去。
+ */
+function dockModeForOpen(side: DockSide): DockSide {
+  return side === 'right' ? 'bottom' : side
+}
+
+/** 等前端就绪后把停靠侧挪到记忆值（Electron 自己也是往 DevTools 里注入这句）。 */
+function dockSideScript(side: DockSide): string {
+  return `(() => {
+  try {
+    const controller = EUI && EUI.DockController && EUI.DockController.DockController
+    if (!controller) return 'no-eui'
+    controller.instance().setDockSide('${side}')
+    return 'ok'
+  } catch (error) {
+    return 'error: ' + (error && error.message ? error.message : String(error))
+  }
+})()`
+}
+
+/** 每个页面视图这次要落到哪一侧（`togglePageDevTools()` 算好，前端就绪时用）。 */
+const desiredSides = new WeakMap<WebContents, DockSide>()
 
 /**
  * 开关页面视图的 DevTools（F12 与 `Ctrl+Shift+I` 共用）。
  *
- * 停靠侧照抄分区里的记忆（`currentDockState`），首次给下部；`right` 因内核例外退回下部。
- * 偏好**每次现读**，不缓存：用户刚在 DevTools 里改过停靠侧，下一次按 F12 就要按新值开。
+ * 停靠侧照抄分区记忆（`currentDockState`），首次给下部；浮窗不还原，右侧靠前端 API 挪过去。
+ * 偏好**每次现读**，用户刚改过就立刻生效。
  */
 export function togglePageDevTools(contents: WebContents): void {
   if (contents.isDestroyed()) return
@@ -136,11 +167,9 @@ export function togglePageDevTools(contents: WebContents): void {
     contents.closeDevTools()
     return
   }
-  const { mode, degraded } = dockModeOf(readPrefs(contents.session).dockState)
-  if (degraded) {
-    console.info('[devtools] 本内核无法恢复 right 停靠（会变成独立窗口），改用下部停靠')
-  }
-  contents.openDevTools({ mode })
+  const side = desiredSide(readPrefs(contents.session).dockState)
+  desiredSides.set(contents, side)
+  contents.openDevTools({ mode: dockModeForOpen(side) })
 }
 
 /**
@@ -225,11 +254,20 @@ function bindDevToolsKeys(page: WebContents, front: WebContents): void {
       if (!page.isDestroyed() && page.isDevToolsOpened()) page.closeDevTools()
     })
   })
+  /**
+   * 每次前端文档就绪都做两件事：装关闭键、把停靠侧挪到记忆值。
+   *
+   * 后者必须是"每次"而不是"一次"：语言播种会重载一次前端，DevTools 自己刷新也会重载；
+   * 重载后停靠侧会回到 Electron 那条 WCO 保护算出来的值（`right` → `undocked`），得再挪回去。
+   */
   const install = (): void => {
     if (front.isDestroyed()) return
     void front.executeJavaScript(INSTALL_KEYS_SCRIPT).catch(() => {
       // 前端结构/权限变化时装不上就放弃：F12 在页面里仍然可用，不影响 DevTools 本身。
     })
+    const side = desiredSides.get(page)
+    if (!side) return
+    void front.executeJavaScript(dockSideScript(side)).catch(() => { /* 老前端没有 EUI 就保持现状 */ })
   }
   front.on('did-finish-load', install)
   install()
@@ -258,3 +296,4 @@ function attachWhenReady(page: WebContents, attempt: number): void {
   if (attempt >= 20) return
   setTimeout(() => attachWhenReady(page, attempt + 1), 50)
 }
+
