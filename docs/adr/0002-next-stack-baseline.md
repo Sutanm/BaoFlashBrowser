@@ -1,8 +1,15 @@
 # ADR 0002：BaoFlashBrowser Next 技术栈评估（提案）
 
-- 状态：**提案 / 待决策**（2026-11-15）
+- 状态：**部分收口（2026-11-21 更新）**
 - 关联：[`0001-next-branch-strategy.md`](0001-next-branch-strategy.md)
 - 原则：**全部重新评估**；87 的实现只作为需求与踩坑参考，不作为架构约束。
+- **2026-11-21 更新**：
+  - §2 内核基线节**已被实测推翻**——Next 基线定为 **Electron 39 / Chromium 142**（非本文
+    推荐的 E37/138），演进过程见
+    [`../discussions/2026-11-21-bfb-next-tech-stack.md`](../discussions/2026-11-21-bfb-next-tech-stack.md) §6.3；
+  - §3 UI 框架行已决：**Vue 3**（Pinia），论证见
+    [`../discussions/2026-11-21-bfb-next-architecture.md`](../discussions/2026-11-21-bfb-next-architecture.md) §A1；
+  - 其余"待定"行仍开放，逐项讨论后回填。
 
 ---
 
@@ -42,8 +49,8 @@
 
 | 层 | 87 现状 | Next 候选 | 建议 | 理由/待办 |
 | --- | --- | --- | --- | --- |
-| 语言 | TypeScript | TypeScript | ✅ 沿用 | 生态成熟，团队熟悉 |
-| UI 框架 | React 18 | React 19 / 或 Vue / Svelte | **待定** | React 19 与 87 线生态一致；若追求更小包体可评估 Svelte |
+| 语言 | TypeScript | TypeScript | ✅ **已决（2026-11-22 结论备忘）** | 生态成熟，团队熟悉。**语言选择是内核决策的下位推论，勿重议**：Next 要 Flash → 必须自编译 Chromium → 产品级嵌入 = Electron（D2 fork 已否决）→ 主进程 = Node、渲染层 = Web → 横跨两层的唯一自然语言 = TS。候选排查：Rust/Tauri（非 Chromium 内核，Flash/CDP Hub/事实源方法论全崩）、C++ fork（D2 已否决）、Go/Java（无产品级 Chromium 嵌入框架）。非 TS 语言的合法位置 = 边车层（C++ PaddleOCR / Go aria2 / C QuickJS），核心层零混杂 |
+| UI 框架 | React 18 | Vue 3 | ✅ **已决（2026-11-21）** | 用户主场栈（weblog 验证）；论证见 architecture 讨论 §A1。注意：87 的 React 经验不复用 |
 | 构建（主进程） | esbuild | esbuild / tsup / rspack | ✅ esbuild（主进程）+ 视需要加 tsup 做类型产物 | 简单、快 |
 | 构建（渲染层） | Vite | Vite 6/7 | ✅ 沿用 | 与 React 生态匹配 |
 | 状态管理 | Zustand + Dexie | Zustand + Dexie / SQLite | **待定** | 87 用 IndexedDB 镜像曾出过一致性问题；Next 可考虑主进程权威 + SQLite |

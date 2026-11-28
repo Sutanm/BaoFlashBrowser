@@ -6,7 +6,7 @@
 - 目标：E37 = Chromium 138、E38 = Chromium 140（自编译内核已端到端出帧）、E39 = Chromium 142
 - 关联文档：
   - `docs/specs/2026-11-15-forward-version-feasibility.md`（版本梯度、140 移植进度 §1.14.x）
-  - `docs/specs/chromium87-resize-gutter-fix.md`（resize 黑边）
+  - `docs/archive/legacy/chromium87-resize-gutter-fix.md`（resize 黑边，87 方案已归档，终局见该文顶部）
   - `docs/specs/2026-11-14-electron138-flash-port.md`（138 基线）
 
 ---
@@ -279,13 +279,56 @@ w.on('resize', this.#resizeListener = this.#autoResize.bind(this));
 | `setAutoResize` | JS 实现 | JS 实现 | JS 实现 |
 | PPAPI 开关 | 需内核补回 | 需内核补回 | 需内核补回 |
 | Flash 移植增量 | 基线（已通） | + 51 私有文件 / `transferable_resource` 等 | + `ChannelHandle` 迁移 |
-| resize 黑边 | 256px 对齐缓解 | 同左 | **39.2.6+ 自带 viz 补丁 → 归零** |
+| resize 黑边 | 256px 对齐缓解 | 同左 | 256px 对齐缓解（**我们的 142 树是 v39.0.0，不含 39.2.6 补丁，需移植 —— 见 §6.1**） |
 | DevTools 前端 | 需重建到 138 | 需重建到 140 | 需重建到 142 |
 | 应用层代码差异 | — | 与 138 基本相同 | 与 140 基本相同 |
 
 **一句话**：应用侧在 138/140/142 上的改造是**同一套**；版本差异全部落在内核与 DevTools 前端资产上。
 
+### 6.1 resize 黑边：142 树**不含** 39.2.6 的补丁（2026-11-21 逐文件核对）
+
+> 上一版这里写"39.2.6+ 自带 viz 补丁 → 归零"，容易被读成"142 自带"。核对后修正：**补丁随 Electron 发行版本走，不随 Chromium 大版本走**，而我们自编的 142 树是 `v39.0.0`。
+
+**版本事实**
+
+| 项 | 值 | 来源 |
+| --- | --- | --- |
+| 我们的 142 树 | Chromium `142.0.7444.52` / Electron **`v39.0.0`** | `chrome/VERSION`、`electron/electron-api.json:8` |
+| 补丁首次进入 | Electron **39.2.6**（39 分支 backport；官方 tech-talk 明确"39.2.6 or later"） | electronjs.org/blog/tech-talk-window-resize-behavior |
+
+**两个补丁（Electron `39-x-y` 的 `patches/chromium/` 里，142 树没有这两个文件）**
+
+| 补丁 | 上游 | 改动 |
+| --- | --- | --- |
+| `viz_fix_visual_artifacts_due_to_resizing_root_render_pass_with_dcomp.patch` | crrev.com/c/7156576（main #1547987） | 加 `kDirectCompositionResizeBasedOnRootSurface` feature → `capabilities_.resize_based_on_root_surface`，只碰 `skia_output_device_dcomp.cc` |
+| `viz_fix_visual_artifacts_while_resizing_window_with_dcomp.patch` | crrev.com/c/7115438（main #1553192） | 加 `OutputSurface::Capabilities::clear_drawn_areas_outside_viewport`；`DirectRenderer::DrawFrame` 里当 `viewport != surface_resource_size` 时把 root pass 设**透明背景** + 全 surface 重绘；feature 改名 `kDirectCompositionResizeFixes` |
+
+**142 树的核对结果（全部为"无"）**
+
+| 检查点 | 位置 | 结果 |
+| --- | --- | --- |
+| `clear_drawn_areas_outside_viewport` | `components/viz/service/display/output_surface.h`（IS_WIN 段） | ❌ 不存在 |
+| `kDirectCompositionResize*` feature | `skia_output_device_dcomp.cc` 匿名 namespace | ❌ 不存在 |
+| DComp 路径赋 `resize_based_on_root_surface` | `SkiaOutputDeviceDComp::SkiaOutputDeviceDComp`（:148-160） | ❌ 未赋值（只有 `output_presenter_gl.cc:62` 与 `software_output_surface.cc:34` 设） |
+| `IsBufferQueueSupportedAndEnabled`（补丁 1 的第二个条件） | 全树 | ❌ 不存在（只有 `IsDelegatedCompositingSupportedAndEnabled`，`output_surface.cc:88`） |
+| 官方源码对照 | `chromium/142.0.7444.52/components/viz/service/display_embedder/skia_output_device_dcomp.cc` | 与本地逐字一致 → **不是本地覆盖/漏搬，是官方就没有** |
+
+**为什么不能指望新架构兜住**：补丁 1 自己的注释说"delegated compositing 或 buffer queue 下 Present 与 Commit 同步，不需要清"。但 142 的 `features::kDelegatedCompositing` 是 **`FEATURE_DISABLED_BY_DEFAULT`**（`components/viz/common/features.cc:90`），所以默认仍走 `IDXGISwapChain + Commit` 异步路径，问题成立。
+
+**87 的老方案不能照搬**：`ui/gl/direct_composition_child_surface_win.{h,cc}` 与 `direct_composition_surface_win.{h,cc}` 在 142 **已整文件删除**（只剩 `ui/gl/dc_layer_tree.cc`）。87 那套"resize 时快照回填 + 边缘延伸"的落点已不存在。
+
+**现有缓解**：142 有 `DirectRenderer::CalculateSizeForOutputSurface`（`direct_renderer.cc:1082-1107`，256px 对齐 + 1 秒内不收缩 + 依赖 `supports_viewporter`），能把 gutter 压小、把连续 resize 合并成少数几次重建，但不消除。
+
+**移植代价（未执行，待决策）**
+
+| 步骤 | 说明 |
+| --- | --- |
+| ① 打补丁 2 | 纯新增 feature + 一行赋值，与 142.0.7444.52 无冲突，`git apply` 预期干净 |
+| ② 打补丁 1 | 4 处 hunk：`output_surface.h`（新增字段）、`skia_output_device_dcomp.cc`（feature 改名 + 赋值）、`direct_renderer.cc`（两处）。**需适配**：`IsBufferQueueSupportedAndEnabled` 在本树不存在，条件要改成只用 `!IsDelegatedCompositingSupportedAndEnabled(...)` |
+| ③ 验证 | 快速拖拽放大/缩小各 20 次，观察右/下边缘是否出现黑条或残影；同时确认 `has_transparent_background=true` 不会让 Flash 区域变透明（`SkiaRenderer::ClearFramebuffer` 只在 resize 且 viewport≠surface 时触发） |
+
 ---
+
 
 ## 7. 建议的落地顺序
 

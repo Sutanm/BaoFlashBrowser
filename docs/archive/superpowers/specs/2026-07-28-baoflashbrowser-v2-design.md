@@ -1,11 +1,13 @@
 # BaoFlashBrowser 2.0 — 完整设计文档
 
-> 日期：2026-07-28
+> 日期：2026-07-28  
 > 状态：历史初版设计，已被后续 BrowserView、React 18 + Zustand 与模块化实现取代
 >
-> 2026-09-09 注：正文中的 `<webview>`、React 17、Jotai、Node 12 和早期路径不是
-> 当前实现。现行架构见 [`docs/modules/00-overview.md`](../../modules/00-overview.md)。
+> 2026-09-09 注：正文中的 `<webview>`、React 17、Jotai、Node 12 和早期路径不是  
+> 当前实现。现行架构见 [`docs/modules/00-overview.md`](../../modules/00-overview.md)。  
 > 基于：BaoFlashBrowser v1.0.0（Electron 11 / Chromium 87）
+
+
 
 ---
 
@@ -27,15 +29,15 @@
 
 ### 2.1 技术栈变更
 
-| 层级 | v1.0.0（旧） | v2.0（新） | 变更原因 |
-|------|------------|-----------|---------|
-| 语言 | JavaScript | **TypeScript** | IPC 契约 / 状态原子 / API 调用全面类型安全 |
-| UI 框架 | vanilla JS + DOM | **React 17** | 30+ 新 UI 组件手动 DOM 操作不可维护 |
-| 状态管理 | 全局可变对象 `state.js` | **Jotai** | 原子化、零 Provider 模板、跨多 React root 共享 |
-| 本地存储 | localStorage | **nedb** (内嵌) | 数据量增大后 localStorage 无查询能力 |
-| 构建 | Webpack 5 | Webpack 5（从零配置） | 保留但配置重写 |
-| 样式 | Tailwind CSS | Tailwind CSS（保留） | 不变 |
-| 测试 | 无 | **Jest + React Testing Library + Playwright** | 从第 0 天就位 |
+| 层级    | v1.0.0（旧）         | v2.0（新）                                       | 变更原因                               |
+| ----- | ----------------- | --------------------------------------------- | ---------------------------------- |
+| 语言    | JavaScript        | **TypeScript**                                | IPC 契约 / 状态原子 / API 调用全面类型安全       |
+| UI 框架 | vanilla JS + DOM  | **React 17**                                  | 30+ 新 UI 组件手动 DOM 操作不可维护           |
+| 状态管理  | 全局可变对象 `state.js` | **Jotai**                                     | 原子化、零 Provider 模板、跨多 React root 共享 |
+| 本地存储  | localStorage      | **nedb** (内嵌)                                 | 数据量增大后 localStorage 无查询能力          |
+| 构建    | Webpack 5         | Webpack 5（从零配置）                               | 保留但配置重写                            |
+| 样式    | Tailwind CSS      | Tailwind CSS（保留）                              | 不变                                 |
+| 测试    | 无                 | **Jest + React Testing Library + Playwright** | 从第 0 天就位                           |
 
 ### 2.2 Electron 版本锁定
 
@@ -43,10 +45,10 @@
 
 ### 2.3 Flash 引擎策略：PPAPI + Ruffle 双引擎
 
-| 引擎 | 适用 | 原理 | 优势 |
-|------|------|------|------|
-| **PPAPI** | AS3 SWF（赛尔号、奥拉星等） | 调用系统原生 Flash 插件 | 完整 ActionScript 3 支持 |
-| **Ruffle** | AS2 SWF（4399 经典小游戏） | WASM 模拟器，注入 webview | 零插件进程、安全沙箱、更快 |
+| 引擎         | 适用                  | 原理                  | 优势                   |
+| ---------- | ------------------- | ------------------- | -------------------- |
+| **PPAPI**  | AS3 SWF（赛尔号、奥拉星等）   | 调用系统原生 Flash 插件     | 完整 ActionScript 3 支持 |
+| **Ruffle** | AS2 SWF（4399 经典小游戏） | WASM 模拟器，注入 webview | 零插件进程、安全沙箱、更快        |
 
 #### SWF 头检测逻辑
 
@@ -341,6 +343,7 @@ export const historyDb   = Datastore.create({ filename: path.join(dbPath, 'histo
 export const downloadsDb  = Datastore.create({ filename: path.join(dbPath, 'downloads.db'),  autoload: true });
 export const sessionDb    = Datastore.create({ filename: path.join(dbPath, 'tabs-session.db'), autoload: true });
 ```
+
 
 **从旧版 localStorage 迁移**：首次启动时检测旧 `localStorage` key `baoflash_favorites`，若存在且 nedb 为空则自动导入，完成后删除旧 key。
 

@@ -19,7 +19,7 @@
 | `superpowers/specs/` | 24 份带日期的设计规格（SDD 工作产物） | 记录"当时打算怎么做"，不承诺与实现一致 |
 | `superpowers/plans/` | 18 份实施计划与任务流水线 | 同上；任务状态早已推进 |
 | `automation-v2/` | Automation 2.0 切换期的 ADR（0001–0010）、phases、架构审计、benchmark、验证日志 | 切换已完成；旧 `Step/Runtime/Driver` 与包格式 v1/v2 已删除 |
-| `legacy/` | 早期手册与整改记录：`architecture-manual.md`、`lessons-learned.md`、`repair-and-improvement-plan.md`、`高优先级处理事项.md`、`userscript-platform-plan.md`、`userscript-runtime-demo-results.md`、`documentation-status.md`、`automation-blockly-beginner-guide.md` | 描述的是 1.0.x/1.x 时代（Jotai、webpack、`session.ts`、旧 Blockly 工作台）与当前结构不符 |
+| `legacy/` | 早期手册与整改记录：`architecture-manual.md`、`lessons-learned.md`、`repair-and-improvement-plan.md`、`高优先级处理事项.md`、`userscript-platform-plan.md`、`userscript-runtime-demo-results.md`、`documentation-status.md`、`automation-blockly-beginner-guide.md`；以及 `chromium87-resize-gutter-fix.md`（87 内核黑边方案，从未实施，被 142 路线取代，终局见文顶） | 描述的是 1.0.x/1.x 时代（Jotai、webpack、`session.ts`、旧 Blockly 工作台）与当前结构不符；后者对应的路线已完结 |
 | `legacy/demos/` | 5 份版式草稿 HTML（侧边栏、布局、UI 重设计、自动化工作台、悬浮控件） | 设计过程稿，不是事实源 |
 | `legacy/blog.md`、`legacy/blog-technical.md` | 1.0.1 发布文章 | 与 1.1.2 无关 |
 | `releases/1.1.1-regression-baseline.md` | 1.1.1 的实际回归结果 | 被 [`../FINAL_REGRESSION.md`](../FINAL_REGRESSION.md) 的 1.1.2 基线取代 |
@@ -31,6 +31,7 @@
 | --- | --- |
 | `modules-v1/*.md` | [`docs/modules/`](../modules/00-overview.md) 同名文件 |
 | `legacy/architecture-manual.md` | [`docs/architecture-overview.md`](../architecture-overview.md) |
+| `legacy/chromium87-resize-gutter-fix.md` | [`docs/specs/2026-11-15-forward-version-feasibility.md`](../specs/2026-11-15-forward-version-feasibility.md)（黑边随 Flash 移植 142 消失，142 树上的 viz 补丁移植见 `docs/specs/2026-11-17-electron-upgrade-module-impact.md` §6.1） |
 | `legacy/automation-blockly-beginner-guide.md` | [`docs/automation-blockly-beginner-guide.md`](../automation-blockly-beginner-guide.md)（1.1.2 重写版） |
 | `releases/1.1.1-regression-baseline.md` | [`docs/FINAL_REGRESSION.md`](../FINAL_REGRESSION.md) |
 | `legacy/userscript-platform-plan.md` | [`docs/modules/04-userscripts.md`](../modules/04-userscripts.md) + [`docs/userscript-developer-guide.md`](../userscript-developer-guide.md) |
