@@ -47,27 +47,35 @@ writeFileSync(prefsFile, JSON.stringify({
 mkdirSync(outDir, { recursive: true })
 
 /**
- * 仿 4399 的本地 fixture：固定顶栏 + 固定右侧栏 + 居中定宽 1000px 主列 + 横向溢出 +
- * **跨源广告 iframe**。最后一项是本地 fixture 与真实站点最大的结构差异之一，值得单列。
+ * 仿 4399 的本地 fixture。关键不是"像 4399"，而是**照着它真实生效的那几条 CSS 声明**搭：
+ *
+ * - `html, body { overflow-x: hidden }` —— DevTools 里读到的真实声明（截图见报告 §3.6）；
+ * - body 带居中背景图（`background-position: center top`）；
+ * - 内部定宽 1000px 主列 + 一个 1872px 的宽元素（停靠期间实测 `widestBand.w = 1872`）；
+ * - 固定顶栏 + 跨源广告 iframe。
+ *
+ * 这三条（尤其是 `overflow-x: hidden` + 定宽宽元素）是此前三版 fixture 都缺的，
+ * 也是"停靠后内容只画在左侧一条"最可能的触发条件。
  */
 const FIXTURE_TEMPLATE = `<!doctype html><meta charset="utf-8"><title>fixture</title>
 <style>
-  html,body{margin:0;height:100%;font:14px/1.4 sans-serif}
-  body{background:#7a1f1f;}
-  .topbar{position:fixed;top:0;left:0;right:0;height:40px;background:#1f5fbf;color:#fff;z-index:3}
-  .rail{position:fixed;top:40px;right:0;width:90px;bottom:0;background:#f2f2f2;border-left:1px solid #bbb;z-index:3}
-  .wrap{width:1000px;margin:40px auto 0;background:#fff}
-  .hero{height:120px;background:linear-gradient(90deg,#0a7,#0a3)}
-  .row{height:34px;border-bottom:1px solid #ddd}
-  .wide{width:2400px;height:34px;background:repeating-linear-gradient(90deg,#333,#333 20px,#999 20px,#999 40px)}
+  html, body { margin: 0; padding: 0; overflow-x: hidden; }
+  body {
+    background-image: linear-gradient(90deg, #7a1f1f, #a33 60%, #7a1f1f);
+    background-position: center top; background-repeat: no-repeat;
+    font: 14px/1.4 sans-serif;
+  }
+  .fixed-top { position: fixed; top: 0; left: 0; right: 0; height: 40px; background: #1f5fbf; color: #fff; z-index: 3; }
+  .wrap { width: 1000px; margin: 40px auto 0; }
+  .wide { width: 1872px; height: 60px; background: repeating-linear-gradient(90deg,#0a7,#0a7 30px,#064 30px,#064 60px); }
+  .row { width: 1000px; height: 30px; border-bottom: 1px solid #ccc; background: #fff; }
+  iframe { width: 1000px; height: 120px; border: 0; display: block; }
 </style>
-<div class="topbar">固定顶栏（全宽）</div>
-<div class="rail">固定右侧栏</div>
+<div class="fixed-top">固定顶栏</div>
 <div class="wrap">
-  <iframe src="__AD__" style="width:1000px;height:120px;border:0"></iframe>
-  <div class="hero"></div>
+  <iframe src="__AD__"></iframe>
   <div class="wide"></div>
-  ${'<div class="row">row</div>'.repeat(28)}
+  ${'<div class="row">row</div>'.repeat(26)}
 </div>`
 
 function serveFixture() {
@@ -114,6 +122,12 @@ const domSnapshot = (app, viewId) => app.evaluate(async ({ webContents }, id) =>
     })
     return {
       innerWidth, innerHeight,
+      active: (() => {
+        const el = document.activeElement
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { tag: el.tagName, cls: String(el.className ?? '').slice(0, 40), x: Math.round(r.x), w: Math.round(r.width), y: Math.round(r.y) }
+      })(),
       scrollX: Math.round(window.scrollX),
       docScrollLeft: Math.round(document.documentElement.scrollLeft),
       bodyScrollLeft: Math.round(document.body.scrollLeft),
@@ -294,6 +308,13 @@ async function main() {
     const reference = baseline.top
     const domBaseline = await domSnapshot(app, viewId)
 
+    if (blurBefore) {
+      const before = await app.evaluate(async ({ webContents }, id) =>
+        webContents.fromId(id).executeJavaScript(
+          `(() => { const el = document.activeElement; const info = el ? el.tagName + '.' + String(el.className ?? '') : null; if (el && el.blur) el.blur(); return info })()`), viewId)
+      console.log(`[probe] 停靠前 blur 掉的活动元素：${before}`)
+    }
+    await pressF12(app, viewId)
     await pressF12(app, viewId)
     await waitFor(() => devtoolsOpen(app, viewId), 'F12 没有打开 DevTools')
     // 时间线：横滚（以及视口变窄）到底发生在什么时候？存/还原的时机取决于它。
@@ -308,7 +329,17 @@ async function main() {
     await new Promise((done) => setTimeout(done, 1_200))
     const squeezed = await shoot(handle, '2-squeezed', reference)
     const domSqueezed = await domSnapshot(app, viewId)
+    console.log(`[probe] 停靠期间 innerWidth=${domSqueezed?.innerWidth} scrollX=${domSqueezed?.scrollX} ` +
+      `active=${JSON.stringify(domSqueezed?.active)} vv=${JSON.stringify(domSqueezed?.vv)} ` +
+      `widestBand=${JSON.stringify(domSqueezed?.widestBand)}`)
 
+    if (blurBefore) {
+      const before = await app.evaluate(async ({ webContents }, id) =>
+        webContents.fromId(id).executeJavaScript(
+          `(() => { const el = document.activeElement; const info = el ? el.tagName + '.' + String(el.className ?? '') : null; if (el && el.blur) el.blur(); return info })()`), viewId)
+      console.log(`[probe] 停靠前 blur 掉的活动元素：${before}`)
+    }
+    await pressF12(app, viewId)
     await pressF12(app, viewId)
     await waitFor(async () => !(await devtoolsOpen(app, viewId)), 'F12 没能关闭 DevTools')
     await new Promise((done) => setTimeout(done, 4_000))
