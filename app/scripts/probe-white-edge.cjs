@@ -114,6 +114,9 @@ const domSnapshot = (app, viewId) => app.evaluate(async ({ webContents }, id) =>
     })
     return {
       innerWidth, innerHeight,
+      scrollX: Math.round(window.scrollX),
+      docScrollLeft: Math.round(document.documentElement.scrollLeft),
+      bodyScrollLeft: Math.round(document.body.scrollLeft),
       clientWidth: document.documentElement.clientWidth,
       scrollWidth: document.documentElement.scrollWidth,
       dpr: devicePixelRatio,
@@ -122,9 +125,16 @@ const domSnapshot = (app, viewId) => app.evaluate(async ({ webContents }, id) =>
   })()`)
 }, viewId)
 
-/** 落位图 + 三套判据（A 已知会被侧栏骗；B 会被背景带骗；C 会被纹理背景骗——都只作旁证）。 */
-async function shoot(handle, name) {
-  const shot = await handle.evaluate(async (window, label) => {
+/**
+ * 落位图 + 三套判据 + **与基线的像素差**。
+ *
+ * `reference` 是基线 PNG（base64）：同尺寸逐像素比对，统计上区里差异超过容差的像素占比。
+ * 这是唯一免疫"该看哪个元素"的判据 —— 固定侧栏、背景色带、纹理背景都骗不了它，
+ * 代价是会被页面动画计入噪声（所以只看数量级：白边是**大片**差异，动画是零星差异）。
+ */
+async function shoot(handle, name, referenceTop, keepPng = false) {
+  const shot = await handle.evaluate(async (window, payload) => {
+    const { label } = payload
     const view = window.contentView.children
       .filter((child) => child.webContents && child.webContents !== window.webContents)
       .filter((child) => !(child.webContents.getURL() ?? '').startsWith('devtools://'))[0]
@@ -176,6 +186,7 @@ async function shoot(handle, name) {
       if (seen.size >= 10) contentEdge = x
     }
 
+    // 与基线比对放在 Node 侧（evaluate 里拿不到 require，也拿不到外层变量）。
     return {
       name: label,
       width: size.width,
@@ -183,17 +194,42 @@ async function shoot(handle, name) {
       metricA: rightmost,
       metricBBand: best,
       metricC: contentEdge,
+      // 上区原始 BGRA（base64）：与基线做像素差用。
+      top: bitmap.subarray(0, rows * size.width * 4).toString('base64'),
       png: image.toPNG().toString('base64')
     }
-  }, name).catch((error) => {
+  }, { label: name }).catch((error) => {
     console.error('[probe] capturePage 失败：', error.message)
     return null
   })
   if (!shot) return null
   writeFileSync(join(outDir, `${name}.png`), Buffer.from(shot.png, 'base64'))
-  delete shot.png
-  console.log(`[probe] ${name.padEnd(14)} A=${Math.round(shot.metricA)}  B=${shot.metricBBand.start}..${shot.metricBBand.end}  C=${Math.round(shot.metricC)}  (宽 ${shot.width})`)
-  return shot
+  // 基线要留着当 reference；其余出图后立刻丢掉，免得 metrics.json 里塞满位图。
+  if (!keepPng) delete shot.png
+  const top = Buffer.from(shot.top, 'base64')
+  delete shot.top
+
+  /**
+   * 与基线比对：上区里"明显不同"的像素占比。
+   *
+   * 白边是**整片**旧宽度区域，占比会很大；页面动画只是零星差异 —— 看数量级就能区分。
+   * 这是唯一免疫"该看哪个元素"的判据（侧栏 / 背景带 / 纹理背景都骗不了它）。
+   */
+  let diffRatio = null
+  if (referenceTop && referenceTop.length === top.length && top.length > 0) {
+    let different = 0
+    for (let i = 0; i < top.length; i += 4) {
+      if (Math.abs(top[i] - referenceTop[i]) > 12 ||
+          Math.abs(top[i + 1] - referenceTop[i + 1]) > 12 ||
+          Math.abs(top[i + 2] - referenceTop[i + 2]) > 12) different += 1
+    }
+    diffRatio = different / (top.length / 4)
+  }
+
+  shot.diffRatio = diffRatio
+  const diff = diffRatio === null ? '  —' : `${(diffRatio * 100).toFixed(1).padStart(5)}%`
+  console.log(`[probe] ${name.padEnd(16)} 与基线差异 ${diff}   A=${Math.round(shot.metricA)}  B=${shot.metricBBand.start}..${shot.metricBBand.end}  C=${Math.round(shot.metricC)}`)
+  return { ...shot, top }
 }
 
 /** 在主进程里给页面视图发一次 F12。 */
@@ -227,6 +263,8 @@ async function main() {
     timeout: 30_000
   })
   try {
+    app.process().stdout?.on('data', (chunk) => { const text = String(chunk).trim(); if (text) console.log(`[app] ${text}`) })
+    app.process().stderr?.on('data', (chunk) => { const text = String(chunk).trim(); if (text) console.log(`[app!] ${text}`) })
     const shell = app.windows().find((page) => (page.url() ?? '').endsWith('/out/renderer/index.html')) ??
       await app.waitForEvent('window', {
         predicate: (page) => (page.url() ?? '').endsWith('/out/renderer/index.html'), timeout: 15_000
@@ -253,19 +291,125 @@ async function main() {
 
     console.log(`[probe] url=${targetUrl} dock=${dock}`)
     const baseline = await shoot(handle, '1-baseline')
+    const reference = baseline.top
     const domBaseline = await domSnapshot(app, viewId)
 
     await pressF12(app, viewId)
     await waitFor(() => devtoolsOpen(app, viewId), 'F12 没有打开 DevTools')
+    // 时间线：横滚（以及视口变窄）到底发生在什么时候？存/还原的时机取决于它。
+    const timeline = []
+    for (let i = 0; i < 14; i += 1) {
+      const sample = await app.evaluate(async ({ webContents }, id) =>
+        webContents.fromId(id).executeJavaScript('({ x: Math.round(window.scrollX), w: innerWidth })'), viewId)
+      timeline.push(`${i * 50}ms:x=${sample.x}/w=${sample.w}`)
+      await new Promise((done) => setTimeout(done, 50))
+    }
+    console.log(`[probe] 打开后时间线 ${timeline.join('  ')}`)
     await new Promise((done) => setTimeout(done, 1_200))
-    const squeezed = await shoot(handle, '2-squeezed')
+    const squeezed = await shoot(handle, '2-squeezed', reference)
     const domSqueezed = await domSnapshot(app, viewId)
 
     await pressF12(app, viewId)
     await waitFor(async () => !(await devtoolsOpen(app, viewId)), 'F12 没能关闭 DevTools')
     await new Promise((done) => setTimeout(done, 4_000))
-    const closed = await shoot(handle, '3-closed')
+    const closed = await shoot(handle, '3-closed', reference)
     const domClosed = await domSnapshot(app, viewId)
+
+    /**
+     * 视图层级取证：关闭 DevTools 后，`contentView` 底下到底还挂着什么、各自多大。
+     *
+     * 如果这里有一个 ~680 CSS 宽的残留视图（DevTools 的容器/分割视图），"内容列停在旧宽度"
+     * 就有直接解释：页面视图被塞进了一个比窗口窄的父级里。
+     */
+    const hierarchy = await handle.evaluate((window) => {
+      const describe = (view, depth) => {
+        const out = []
+        let bounds = null
+        try { bounds = view.getBounds() } catch { bounds = null }
+        let url = ''
+        try { url = view.webContents?.getURL?.() ?? '' } catch { url = '' }
+        let visible = null
+        try { visible = view.getVisible?.() ?? null } catch { visible = null }
+        out.push({
+          depth,
+          bounds,
+          devtools: url.startsWith('devtools://'),
+          url: url.slice(0, 60),
+          visible,
+          children: Array.isArray(view.children) ? view.children.length : 0
+        })
+        if (depth < 3 && Array.isArray(view.children)) {
+          for (const child of view.children) out.push(...describe(child, depth + 1))
+        }
+        return out
+      }
+      return { contentBounds: window.contentView.getBounds(), tree: describe(window.contentView, 0) }
+    })
+    console.log('[probe] 视图层级（关闭后）：')
+    for (const node of hierarchy.tree) {
+      console.log(`         ${'  '.repeat(node.depth)}bounds=${JSON.stringify(node.bounds)} visible=${node.visible} ` +
+        `children=${node.children} ${node.devtools ? 'DEVTOOLS' : ''} ${node.url}`)
+    }
+
+    /**
+     * 决定性实验 0：**页面还在出新帧吗？**
+     *
+     * 把 `html` 背景涂成亮绿再抓一次：
+     * - 抓到绿色 → 帧是新的，"内容列停在旧宽度"是真实的绘制/裁剪；
+     * - 抓到的还是旧画面 → WebContents 在关闭 DevTools 之后**不再呈现新帧**（屏幕上保留的是旧帧），
+     *   那么 reload / resize / invalidate 全都"无效"就都解释得通了。
+     */
+    await app.evaluate(async ({ webContents }, id) => {
+      const contents = webContents.fromId(id)
+      if (contents && !contents.isDestroyed()) {
+        await contents.executeJavaScript(`document.documentElement.style.background = '#00ff00'`)
+      }
+    }, viewId)
+    await new Promise((done) => setTimeout(done, 800))
+    const lime = await shoot(handle, '4-lime-background', reference)
+    const limeState = await app.evaluate(async ({ webContents }, id) =>
+      webContents.fromId(id).executeJavaScript(
+        `({ bg: getComputedStyle(document.documentElement).backgroundColor, innerWidth })`), viewId)
+    console.log(`[probe] 涂绿后 DOM 说背景=${limeState.bg} innerWidth=${limeState.innerWidth}`)
+
+    /**
+     * 决定性实验 0b：内容到底占没占住右边那片区域？
+     *
+     * 用 `elementFromPoint` 在顶部若干 x 上取命中元素，再把导航条那个元素的祖先链
+     * （宽度 + overflow）打出来：
+     * - 右上区域命中的是内容容器 → 内容在那儿，问题是**没画出来**（绘制层）；
+     * - 命中的是 body/html 之类的背景 → 内容**确实没铺到那儿**（布局/裁剪）。
+     */
+    const hitTest = await app.evaluate(async ({ webContents }, id) =>
+      webContents.fromId(id).executeJavaScript(`(() => {
+        const points = [200, 500, 700, 800, 900, 1000].map((x) => {
+          const el = document.elementFromPoint(x, 200)
+          return { x, tag: el ? el.tagName : null, cls: String(el?.className ?? '').slice(0, 32) }
+        })
+        let anchor = null
+        for (const node of document.querySelectorAll('*')) {
+          if (node.children.length === 0 && (node.textContent ?? '').trim() === '休闲') { anchor = node; break }
+        }
+        const chain = []
+        for (let node = anchor; node && chain.length < 10; node = node.parentElement) {
+          const rect = node.getBoundingClientRect()
+          chain.push({
+            tag: node.tagName + (node.id ? '#' + node.id : ''),
+            w: Math.round(rect.width),
+            x: Math.round(rect.x),
+            overflow: getComputedStyle(node).overflowX
+          })
+        }
+        return { points, chain, innerWidth, scrollWidth: document.documentElement.scrollWidth }
+      })()`), viewId)
+    console.log(`[probe] 命中测试 innerWidth=${hitTest.innerWidth} scrollWidth=${hitTest.scrollWidth}`)
+    for (const point of hitTest.points) {
+      console.log(`         x=${String(point.x).padStart(4)} → ${point.tag}${point.cls ? ' .' + point.cls : ''}`)
+    }
+    console.log('[probe] 导航条祖先链（宽度从内到外）：')
+    for (const node of hitTest.chain) {
+      console.log(`         ${node.tag.padEnd(22)} w=${String(node.w).padStart(5)} x=${String(node.x).padStart(4)} overflowX=${node.overflow}`)
+    }
 
     // 补救动作 1：滚动微扰（让新暴露区域重新栅格化）
     await app.evaluate(async ({ webContents }, id) => {
@@ -273,7 +417,7 @@ async function main() {
       if (contents && !contents.isDestroyed()) await contents.executeJavaScript('window.scrollBy(0, 2); window.scrollBy(0, -2)')
     }, viewId)
     await new Promise((done) => setTimeout(done, 1_000))
-    const nudged = await shoot(handle, '4-scroll-nudge')
+    const nudged = await shoot(handle, '5-scroll-nudge', reference)
 
     // 补救动作 2：重新加载（老结论说"刷新才恢复"，这里直接验证）
     await app.evaluate(({ webContents }, id) => {
@@ -281,7 +425,7 @@ async function main() {
       if (contents && !contents.isDestroyed()) contents.reload()
     }, viewId)
     await new Promise((done) => setTimeout(done, 4_000))
-    const reloaded = await shoot(handle, '5-reloaded')
+    const reloaded = await shoot(handle, '6-reloaded', reference)
 
     // 补救动作 3：视图级 1px 微扰（窗口级试过无效，视图自己先缩再放没试过）
     await handle.evaluate(async (window) => {
@@ -295,15 +439,63 @@ async function main() {
       view.setBounds(bounds)
     })
     await new Promise((done) => setTimeout(done, 1_200))
-    const viewNudged = await shoot(handle, '6-view-nudge')
+    const viewNudged = await shoot(handle, '7-view-nudge', reference)
+
+    /**
+     * 决定性实验 1：**延迟**重挂视图。
+     *
+     * 应用侧现在是在 `devtools-closed` 后 150 ms 摘挂一次。如果那时窗口重排还没结束，
+     * 嵌入表面可能被按"旧布局"定尺寸，之后再也没人纠正它。这里改成**等 2 s 再摘挂一次**：
+     * 若这一下就好了，根因就是"重挂得太早"。
+     */
+    await new Promise((done) => setTimeout(done, 2_000))
+    await handle.evaluate(async (window) => {
+      const view = window.contentView.children
+        .filter((child) => child.webContents && child.webContents !== window.webContents)
+        .filter((child) => !(child.webContents.getURL() ?? '').startsWith('devtools://'))[0]
+      if (!view) return
+      window.contentView.removeChildView(view)
+      await new Promise((done) => setTimeout(done, 300))
+      window.contentView.addChildView(view)
+    })
+    await new Promise((done) => setTimeout(done, 1_500))
+    const reattached = await shoot(handle, '8-reattach-late', reference)
+
+    /**
+     * 决定性实验 2：**窗口级**尺寸变化（1000 → 1100）。
+     *
+     * 视图级微扰无效时，用真正的窗口尺寸变化再试一次：它一定会走完整的 widget 重排与合成器重配。
+     * 连它都无效，说明卡住的那一层不在"页面/视图"里。
+     */
+    await handle.evaluate(async (window) => {
+      window.setBounds({ width: 1000, height: 760 })
+      await new Promise((done) => setTimeout(done, 400))
+      window.setBounds({ width: 1100, height: 760 })
+    })
+    await new Promise((done) => setTimeout(done, 1_500))
+    const windowResized = await shoot(handle, '9-window-resize', reference)
 
     console.log(`[probe] DOM innerWidth: 基线 ${domBaseline?.innerWidth} → 挤窄 ${domSqueezed?.innerWidth} → 关闭后 ${domClosed?.innerWidth}`)
+    console.log(`[probe] 横向滚动 scrollX: 基线 ${domBaseline?.scrollX} → 挤窄 ${domSqueezed?.scrollX} → 关闭后 ${domClosed?.scrollX}`)
+    console.log(`[probe] scrollWidth/clientWidth: 基线 ${domBaseline?.scrollWidth}/${domBaseline?.clientWidth} → 挤窄 ${domSqueezed?.scrollWidth}/${domSqueezed?.clientWidth} → 关闭后 ${domClosed?.scrollWidth}/${domClosed?.clientWidth}`)
+
+    /**
+     * 决定性实验：把**横向**滚动归零再抓一张。
+     *
+     * 如果这一下画面就回到基线，那"白边"的根因就是「DevTools 停靠时浏览器自动横滚，
+     * 关闭后没还原」——既不是布局也不是绘制，修法也就明确了。
+     */
+    const restored = await app.evaluate(async ({ webContents }, id) =>
+      webContents.fromId(id).executeJavaScript('window.scrollTo(0, window.scrollY); Math.round(window.scrollX)'), viewId)
+    await new Promise((done) => setTimeout(done, 1_200))
+    const scrollReset = await shoot(handle, '3b-scroll-reset', reference)
+    console.log(`[probe] 横滚归零后 scrollX=${restored}，与基线差异 ${(scrollReset.diffRatio * 100).toFixed(1)}%`)
     console.log(`[probe] DOM 主列宽度: 基线 ${JSON.stringify(domBaseline?.rects?.map((r) => r.w))}`)
     console.log(`[probe] DOM 主列宽度: 关闭 ${JSON.stringify(domClosed?.rects?.map((r) => r.w))}`)
     writeFileSync(join(outDir, 'metrics.json'), JSON.stringify({
       url: targetUrl,
       dock,
-      baseline, squeezed, closed, nudged, reloaded, viewNudged,
+      baseline, squeezed, closed, nudged, reloaded, viewNudged, reattached, windowResized,
       dom: { baseline: domBaseline, squeezed: domSqueezed, closed: domClosed }
     }, null, 2))
     console.log(`[probe] 图与数：${outDir}（人眼比对 1-baseline.png 与 3-closed.png）`)
