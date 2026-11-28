@@ -1,49 +1,57 @@
 # 待提交：Electron issue 草稿
 
 > **草稿，尚未提交。**
-> 复现脚本：[`repro.js`](repro.js)。issue 正文：[`body.md`](body.md)。
-> 提交方式与「要不要我代提」见文末。
+> 三份文件：[`body.md`](body.md) 是英文正文（要提交的就是它）、[`repro.js`](repro.js) 是可执行复现、
+> 本文件是给你的中文说明。
 
 ---
 
-## ⚠️ 先说一个诚实的限制
+## 现状：自包含复现已攻克
 
-**这份复现脚本依赖一个真实站点（默认 `https://www.4399.com/`），自包含的合成页面我做了 3 版都没能复现。**
+早先版本依赖真实站点（4399），现在已经不需要了。**两个 `data:` URL，离线可跑，3/3 稳定复现。**
 
-合成页面为什么失败，我记在这里，免得你或上游以为"随便写个页面就行"：
+关键那一行是：
 
-| 版本 | 结果 | 原因 |
+```js
+el.focus()      // Blink 记住这个元素
+el.blur()       // 但 activeElement 回到 <body>
+window.scrollTo(0, 0)   // 顺手把基线拉干净
+```
+
+`blur()` 之后 `document.activeElement` 是 `<body>`，**但 Blink 内部仍保存着
+`previouslyFocusedElement`**。这正是"真实站点被点过广告位"的状态。前面三版都失败在这一点上：
+
+| 尝试 | 结果 | 原因 |
 | --- | --- | --- |
-| 宽元素 + `overflow-x:hidden`，不给页面元素焦点 | 不复现 | 焦点本来就不在页面里，隐藏 DevTools 视图时没有焦点可"交还" |
-| 同上 + 主动 `focus()` 页面内元素 | 不复现 | 此时 `document.activeElement` 已是那个元素，焦点已在页面内，不需要转移 |
-| 同上 + WCO 标题栏（模仿我们的应用） | 不复现 | WCO 会把 `right` 停靠强制改成 `undocked`（[#35715](https://github.com/electron/electron/issues/35715)），根本没停靠 |
-
-真实页面的差别在于：**停靠时 `document.activeElement` 是 `BODY`（页面内没有聚焦元素），
-但 Blink 仍记着"上一次被点过的元素"**，在窗口重新获得焦点时把它恢复并 `scrollIntoView`。
-这个状态我在合成页面里没能伪造出来。
-
-**所以提交时我会明确写"repro 依赖该站点当前的 DOM"**，而不是假装有个干净的 30 行复现。
-如果你觉得这样不够，我可以再花点时间攻合成复现（值得，因为维护者更愿意跑自包含脚本）。
+| 宽元素 + `overflow-x:hidden` | 不复现 | 焦点不在页面里，隐藏 DevTools 时没有焦点可交还 |
+| 同上 + 主动 `focus()` 元素 | 不复现 | 焦点**已在**页面里了，条件 1 反而被破坏 |
+| 同上 + WCO 标题栏（像我们应用） | 不复现 | WCO 把 right 停靠强制改成 `undocked`（#35715），根本没停靠 |
+| **`focus()` → `blur()` → `scrollTo(0,0)`** | **复现** | 页面记住了元素，但当前焦点在外壳 ✅ |
 
 ---
 
-## 实测输出（可复核）
+## 实测数据（可复核）
 
-同一个脚本 `repro.js`，只换内核：
+同一份 `repro.js`，只换二进制，各连跑 3 次：
 
 ```
-# 官方 Electron 39.8.10（未修复），连跑 2 次一致
-scrollXBefore=0  innerWidth=1100  docW=1483  active=BODY.
-scrollXDocked=0  innerWidth=545               active=BODY.
-scrollXAfter=398 innerWidth=1100              active=A.skinlk-r     ← 页面被横滚 398
-REPRODUCED: page scrolled horizontally (docked=0, after=398)
+# 官方 Electron 39.8.10（未修复）
+before  { w: 1100, x: 0,   active: 'BODY#' }
+docked  { w: 545,  x: 0,   active: 'BODY#' }
+after   { w: 1100, x: 430, active: 'A#target' }     ← 期望 0
+REPRODUCED    ×3
 
-# 加上我们那份 46 行补丁（0012）
-scrollXBefore=0  innerWidth=1100  docW=1483  active=BODY.
-scrollXDocked=0  innerWidth=545               active=BODY.
-scrollXAfter=0   innerWidth=1100              active=BODY.skinbody  ← 停在原位
-OK: page kept its scroll position
+# 加上我们的 46 行补丁（0012）
+before  { w: 1100, x: 0, active: 'BODY#' }
+docked  { w: 545,  x: 0, active: 'BODY#' }
+after   { w: 1100, x: 0, active: 'BODY#' }          ← 正确
+OK            ×3
 ```
+
+`body.md` 里的代码块我用脚本抽出来单独跑过，和 `repro.js` 一致——正文里的代码是真能跑的。
+
+一个很能说明问题的细节：未修时 `after` 的 `active` 是 `A#target`（**焦点被甩进了页面**），
+修好后是 `BODY#`。这行日志本身就是根因的直接证据。
 
 ---
 
@@ -52,19 +60,6 @@ OK: page kept its scroll position
 ```
 Closing docked DevTools horizontally scrolls the inspected page (unrecoverable on sites with html{overflow-x:hidden})
 ```
-
-## 正文
-
-见 [`body.md`](body.md)（已按 Electron issue 模板的段落组织：版本 / 复现 / 期望 / 实际 / 根因 / 建议修法 / 验证）。
-
-要点摘录：
-
-- **现象**：`closeDevTools()` 之后页面 `window.scrollX` 从 0 变成 398，且不会还原。
-- **用户可见后果**：站点写 `html{overflow-x:hidden}` 就没有横向滚动条，用户自己滚不回去 → "内容只剩左边一条，右边全白"，只能刷新。
-- **根因 1**：`InspectableWebContents::CloseDevTools()` 在拆卸过程中无条件 `web_contents_->Focus()`，Blink 会恢复上次聚焦的元素并 `scrollIntoView`。
-- **根因 2**：`InspectableWebContentsView::CloseDevTools()` 隐藏"持有焦点的 DevTools 视图"时，`views` 会把焦点移给页面视图 —— 第二条把焦点送给页面的路径。
-- **为何 Chromium 没有**：Chrome 的 `DevToolsWindow::SetIsDocked()` 在状态未变时直接 return、不拆不重建，且页面布局是同步的；`InspectableWebContents` 是 Electron 独有的实现，页面矩形要靠 DevTools 前端异步上报（`SetInspectedPageBounds`），因此才有这个时间窗。
-- **建议修法**：不要在拆卸中把焦点甩给页面；dock 过渡期间不让页面矩形跳回整窗宽。附 46 行 diff。
 
 ---
 
@@ -82,21 +77,20 @@ Closing docked DevTools horizontally scrolls the inspected page (unrecoverable o
    | Electron version | `39.8.10` |
    | Operating system | `Windows 10.0.26300, x64` |
    | Last known working version | `not sure — never worked` |
-   | Reproduction gist | 见下 |
-   | Steps to reproduce | `body.md` 里那一节 |
-   | Expected / Actual | `body.md` 里那两节 |
+   | Reproduction gist | 见下一步 |
+   | Steps to reproduce / Expected / Actual / Additional Information | 从 `body.md` 分段复制 |
 
-4. **Reproduction gist 是硬门槛**（没有大概率被 bot 关掉）：
+4. **Reproduction gist 是硬门槛**（没有大概率被 bot 关闭）：
    - 打开 <https://gist.github.com>
-   - 文件名 `repro.js`，内容粘贴本目录的 `repro.js`
-   - 点 **Create secret gist**（secret 不等于私密，但不会出现在搜索结果里）
+   - 文件名写 `repro.js`，内容粘贴本目录 `repro.js`
+   - 点 **Create secret gist**
    - 把 gist 的 URL 填进表单
 
 5. 提交前搜重复：<https://github.com/electron/electron/issues?q=devtools+dock+scroll>
 
 ## 方式 B：命令行
 
-你这台机器的 `gh` 已登录（账号 `Sutanm`，有 `repo` scope）。确认 `body.md` 内容后：
+你这台机器的 `gh` 已登录（账号 `Sutanm`，有 `repo` scope）。确认正文后：
 
 ```powershell
 cd D:\java_workspace\BaoFlashBrowserNext
@@ -105,28 +99,31 @@ gh issue create --repo electron/electron `
   --body-file docs\reports\electron-issue-dock-scroll\body.md
 ```
 
+注意：`gh issue create` **不能**顺便建 gist，而 Electron 的 bot 会要复现链接。
+两个办法：
+- 先手动传 gist，再把链接补到 `body.md` 的 Reproduction 一节（推荐）；
+- 或者发完 issue 立刻回一条评论，贴上 gist 链接和 `repro.js` 全文。
+
 ## 我能不能直接提？
 
-**能**，`gh` 已登录且权限够。但需要你明确点头，因为：
+**能**，`gh` 登录着、权限也够。但这是用**你的 GitHub 身份**公开发布，发出去撤不回（只能关闭），
+而且上游追问得有人答。
 
-1. 这是用**你的 GitHub 身份**公开发布，发出后不能撤回（只能关闭）；
-2. 上游会追问（"能不能给自包含复现"、"42 主线还有吗"），得有人答。
-
-**你说一句「提吧」，我就用方式 B 发出去。** 或者你想自己走网页流程，也可以——
-把 `body.md` 全选复制即可，gist 那步我说过了。
+**你说一句「提吧」，我就发。** 发之前我会先把 gist 传好、把链接补进正文。
 
 ## 发出去之后会怎样
 
-- bot 会自动要你确认「复现脚本能跑」和「版本号」，照着回即可；
-- 常见的第一条人工回复会问：**能不能给自包含复现**（这正是上面那条限制）→
-  诚实回答"依赖站点 DOM，合成页面未能复现"，并说明三个必要条件；
+- bot 自动要求确认「复现脚本能跑」+「版本号」——照着回；
+- 常见的人工回复会问「42 主线还有吗」「能不能给 PR」——`body.md` 里已经写了我们愿意提 PR；
 - 一周没动静可以在 issue 里补一次现状，别催太勤。
 
-## 顺带要修的一处自查（我们自己这边）
+---
 
-我们的门禁 `app/tests/smoke/devtools-dock-scroll.test.cjs` 用的是**合成 fixture**，
-它在**官方 Electron 上也通过** —— 也就是说它目前只能证明"我们的补丁没引入回归"，
-**不能**证明"upstream 有 bug"。
+## 顺带：我们自己这边还有一处要跟进
 
-之前那次"负样本验证"用的是 4399 本地副本 + `probe-white-edge.cjs`，那个才是真负样本。
-如果要把门禁做成真负样本，就得让 fixture 具备上面三个必要条件 —— 与"攻下自包含复现"是同一件事。
+`app/tests/smoke/devtools-dock-scroll.test.cjs` 的 fixture 目前**在官方 Electron 上也通过**
+（因为它的页面里没有"被 Blink 记住"的元素）。也就是说它现在只证明"我们的补丁没引入回归"，
+不能证明"upstream 有 bug"。
+
+把 `repro.js` 里那个 `focus() → blur() → scrollTo(0,0)` 的手法搬进 fixture，
+它就能变成**真负样本**：官方内核下必红。这条我建议做——花不了多少时间，但能让门禁名副其实。
