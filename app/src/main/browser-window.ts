@@ -1514,6 +1514,14 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    */
   function bindDevToolsSurface(tab: Tab, view: WebContentsView): void {
     const contents = view.webContents
+    /**
+     * 诊断旁路：关掉这条自愈，用来回答"白边到底是不是它挡住的"。
+     *
+     * `docs/reports/2026-11-28-devtools-handoff.md` §3.1 记的疑问是「这条修法在该场景下的有效性
+     * 待确认」——当时的复测仍是 686。有了像素门禁（`devtools-white-edge.test.cjs`）之后，
+     * 唯一能定论的办法就是"开/关它各测一次"。默认不设，生产行为不变。
+     */
+    if (process.env.BAO_NO_DEVTOOLS_SURFACE_REFRESH === '1') return
     // 同一视图可能被绑定多次（`bind` 之后又跨窗口 `adoptTab`）：先摘掉旧的一对监听器。
     devToolsSurfaceBindings.get(contents.id)?.()
     /**
