@@ -158,6 +158,13 @@ export type BrowserFailureCode =
   | 'tearoff-page-lost'
   /** 释放点落在标签栏或外壳上：这不是"拖出窗口"，按取消处理。 */
   | 'tearoff-zone'
+  /**
+   * 窗口里只剩这一个标签：不给拖出。
+   *
+   * 产品决定（2026-11-28）：Chromium 允许拖出唯一标签（源窗口随之关掉），但那等于
+   * "一次误拖就搬走整扇窗口"，与"拖标签"这个手势的预期不符。要新窗口走窗口动作。
+   */
+  | 'tearoff-last-tab'
   | 'nothing-to-undo'
   | 'engine-switch-failed'
   | 'engine-switch-cancelled'
@@ -185,6 +192,7 @@ export const browserFailureText: Record<BrowserFailureCode, string> = {
   'tearoff-source-closed': '新窗口未能创建，原窗口已关闭，标签已关闭',
   'tearoff-page-lost': '新窗口未能创建，标签页面已失效，标签已关闭',
   'tearoff-zone': '这个位置不能把标签拖出窗口',
+  'tearoff-last-tab': '窗口里只剩这一个标签页，不能拖出窗口',
   'nothing-to-undo': '没有可恢复的标签页',
   'engine-switch-failed': '引擎切换失败，已保留原引擎与原视图',
   'engine-switch-cancelled': '引擎切换已取消，未提交任何变更',
@@ -319,4 +327,20 @@ export type BrowserResult =
 export interface BrowserBridge {
   run(command: BrowserCommand): Promise<BrowserResult>
   subscribe(listener: (state: BrowserState) => void): () => void
+}
+
+/**
+ * 外壳窗口的**原生部分**（标题栏按钮 + 整窗拖动）。
+ *
+ * 拖动为什么要走这条通道而不是 `BrowserCommand`：它既不是标签动作、也不是浏览器内容动作，
+ * 而是"窗口自己在动"——没有标签身份可校验，也不该进标签的能力账本。
+ * 语义来源是 Chromium 的 `TabStrip`：**窗口里只剩一个标签时，按住它拖的是整扇窗口**。
+ */
+export interface WindowControlBridge {
+  toggleMaximize(): Promise<boolean>
+  /** 开始整窗拖动；主进程记下按下那一刻的矩形（移动期只挪不改）。 */
+  dragStart(): Promise<boolean>
+  /** 拖到屏幕坐标（整数 DIP，绝对位置）。 */
+  dragTo(point: { x: number; y: number }): Promise<boolean>
+  dragEnd(): Promise<boolean>
 }

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import { browserChannels } from '../shared/browser'
-import type { BrowserBridge, BrowserState } from '../shared/browser'
+import type { BrowserBridge, BrowserState, WindowControlBridge } from '../shared/browser'
 import { overlayChannels } from '../shared/overlay'
 import type { OverlayBridge, OverlayCommand, OverlayEvent } from '../shared/overlay'
 import { heartbeatChannels } from '../shared/heartbeat'
@@ -46,8 +46,12 @@ const versions: RuntimeVersions = {
 }
 
 // 窗口 chrome（A5）：系统画按钮，双击标题栏最大化由我们显式转发。
-const windowControl = {
-  toggleMaximize: () => ipcRenderer.invoke('bao:window-control', 'toggle-maximize')
+const windowControl: WindowControlBridge = {
+  toggleMaximize: () => ipcRenderer.invoke('bao:window-control', 'toggle-maximize'),
+  // 单标签时按住标签 = 拖整扇窗口（Chromium 的 TabStrip 语义），由主进程逐帧 setBounds。
+  dragStart: () => ipcRenderer.invoke('bao:window-control', 'drag-start'),
+  dragTo: (point) => ipcRenderer.invoke('bao:window-control', 'drag-to', point),
+  dragEnd: () => ipcRenderer.invoke('bao:window-control', 'drag-end')
 }
 
 const browser: BrowserBridge = {

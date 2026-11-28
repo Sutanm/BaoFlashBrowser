@@ -1,4 +1,4 @@
-import type { BrowserBridge } from '../shared/browser'
+import type { BrowserBridge, WindowControlBridge } from '../shared/browser'
 import type { OverlayBridge } from '../shared/overlay'
 import type { RuntimeVersions } from '../shared/runtime'
 
@@ -7,6 +7,6 @@ declare global {
     readonly baoRuntime: RuntimeVersions
     readonly baoBrowser: BrowserBridge
     readonly baoOverlay: OverlayBridge
-    readonly baoWindowControl: { toggleMaximize(): Promise<boolean> }
+    readonly baoWindowControl: WindowControlBridge
   }
 }

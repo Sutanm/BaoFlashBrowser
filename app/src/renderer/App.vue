@@ -83,6 +83,14 @@ interface TabDrag {
    * 报给主进程"和"松手/取消时收尾"。
    */
   detached: boolean
+  /**
+   * 已经下令回挂源窗口、正在等 DOM 把标签补回来（Chromium 的 reattach）。
+   *
+   * 回挂是异步的（主进程接管 → 状态广播 → Vue 重排），期间标签不在本窗口的 DOM 里，
+   * 量不到布局。**手势不结束**：Chromium 的 reattach 之后仍是同一个 move loop，用户
+   * 可以立刻再拖出去；这里必须一样，否则"拖出 → 指回标签栏 → 再拖出"的第二段就哑了。
+   */
+  reattaching: boolean
 }
 
 let tabDrag: TabDrag | undefined
@@ -759,6 +767,68 @@ function tabDragStyle(tab: BrowserTab): Record<string, string> | undefined {
   return shift ? { transform: `translateX(${shift}px)` } : undefined
 }
 
+/**
+ * 单标签时的**整窗拖动**（Chromium：窗口里只剩一个标签时，按住它拖的是整扇窗口）。
+ *
+ * 与标签拖动共用同一套指针事件（document 上的 move/up/cancel），但完全不碰标签：
+ * 不设 `draggingId`、不做让位/位移 —— 用户手上拖的是窗口，标签在标题栏里不该动。
+ *
+ * 坐标由"按下时的窗口原点 + 指针位移"算绝对位置：窗口自己一动 `window.screenX` 就变了，
+ * 用增量累加会漂。真正的移动与抗抖在主进程（`main/window-control.ts`）。
+ */
+interface WindowDrag {
+  pointerId: number
+  startScreenX: number
+  startScreenY: number
+  originX: number
+  originY: number
+  /** 越过阈值才算拖动：单击（选中标签）不该把窗口挪一像素。 */
+  moved: boolean
+}
+
+let windowDrag: WindowDrag | undefined
+
+function startWindowDrag(event: PointerEvent): void {
+  windowDrag = {
+    pointerId: event.pointerId,
+    startScreenX: event.screenX,
+    startScreenY: event.screenY,
+    // 窗口原点在按下那一刻取一次；此后每帧都用它加位移（窗口一动 screenX 就变了）。
+    originX: window.screenX,
+    originY: window.screenY,
+    moved: false
+  }
+  void window.baoWindowControl.dragStart()
+}
+
+/** 整窗拖动的一帧；没有会话时返回 false，把事件让给标签拖动。 */
+function moveWindowDrag(event: PointerEvent): boolean {
+  const drag = windowDrag
+  if (!drag) return false
+  if (!drag.moved) {
+    if (Math.hypot(event.screenX - drag.startScreenX, event.screenY - drag.startScreenY) < DRAG_THRESHOLD) {
+      return true
+    }
+    drag.moved = true
+  }
+  void window.baoWindowControl.dragTo({
+    x: drag.originX + (event.screenX - drag.startScreenX),
+    y: drag.originY + (event.screenY - drag.startScreenY)
+  })
+  return true
+}
+
+/** 结束整窗拖动（松手/取消）。返回 false 表示这一手不是整窗拖动。 */
+function endWindowDrag(): boolean {
+  const drag = windowDrag
+  if (!drag) return false
+  windowDrag = undefined
+  // 拖过就不算"点标签"：松手后补的那个 click 不该再触发一次选中。
+  suppressSelect = drag.moved
+  void window.baoWindowControl.dragEnd()
+  return true
+}
+
 /** 拖出窗口（架构 §3「拖出窗口」）：指针捕获保证移出窗口后仍能拿到释放点。 */
 function startTabDrag(tab: BrowserTab, event: PointerEvent): void {
   suppressSelect = false
@@ -766,8 +836,14 @@ function startTabDrag(tab: BrowserTab, event: PointerEvent): void {
   if ((event.target as HTMLElement | null)?.closest('.close-tab')) return
   // 上一段"落位"动画还在跑就先把它们收尾：拖动中量布局（`getBoundingClientRect`）
   // 会把动画中间态一起量进去，落点会偏一个尾巴。
-  for (const animation of tabStrip.value?.getAnimations({ subtree: true }) ?? []) {
-    if (animation.id === TAB_SETTLE_ANIMATION) animation.finish()
+  finishSettleAnimations()
+  /*
+   * 只有一个标签：这一手拖的是**整扇窗口**，标签不动。
+   * 放在"排除关闭按钮"之后：点关闭按钮仍然是关标签。
+   */
+  if (isLastTab()) {
+    startWindowDrag(event)
+    return
   }
   const element = event.currentTarget as HTMLElement
   tabDrag = {
@@ -780,7 +856,8 @@ function startTabDrag(tab: BrowserTab, event: PointerEvent): void {
     screenY: event.screenY,
     moved: false,
     metrics: [],
-    detached: false
+    detached: false,
+    reattaching: false
   }
   draggingId.value = tab.id
   dragDelta.value = 0
@@ -794,12 +871,100 @@ function startTabDrag(tab: BrowserTab, event: PointerEvent): void {
    */
 }
 
+/** 本窗口标签栏里这个标签的元素；detach 期间不存在。 */
+function tabElementOf(id: number): HTMLElement | undefined {
+  return tabStrip.value?.querySelector<HTMLElement>(`.tab[data-tab-id="${id}"]`) ?? undefined
+}
+
+/**
+ * 拖动期的 move / up / cancel 一律挂在 **document** 上，不挂在标签栏容器上。
+ *
+ * 为什么：拖出这个手势天生要让指针离开标签栏。真机实测（2026-11-28，OS 级输入）：把手势
+ * 挂在 `.tabs` 上时，越过阈值那一帧之后**一个事件都收不到**，直到指针又碰巧回到标签栏里
+ * ——落点分区永远算不到 `content`，于是"拖出去了却没有跟随窗口"，同一个手势第二次拖出去
+ * 才生效。根因是元素级监听只在指针命中它时才有事件，而指针一旦压到页面视图上，连壳层文档
+ * 的命中都不再有（那是另一个 RenderWidget）。
+ *
+ * 挂 document 之后，壳层自己的整块区域（标签栏、工具栏、横条、空白）都收得到事件；
+ * 压在页面视图上那一段由 `setPointerCapture`（`moveTabDrag` 里设）补上。两个都要，
+ * 因为它们覆盖的区间不重叠。
+ */
+function onDocumentPointerMove(event: PointerEvent): void {
+  if (moveWindowDrag(event)) return
+  moveTabDrag(event)
+}
+
+function onDocumentPointerUp(event: PointerEvent): void {
+  if (endWindowDrag()) return
+  void endTabDrag(event)
+}
+
+/**
+ * 释放拖动期设的指针捕获。
+ *
+ * 捕获设在标签栏容器上（不是 `event.currentTarget`）—— 事件现在挂在 document 上，
+ * 那里的 currentTarget 不是捕获元素。
+ */
+function releaseDragCapture(pointerId: number): void {
+  const strip = tabStrip.value
+  if (!strip) return
+  try {
+    strip.releasePointerCapture(pointerId)
+  } catch {
+    // 捕获已释放
+  }
+}
+
+/** 收尾还在跑的落位动画（量布局之前必须做，理由见 `startTabDrag`）。 */
+function finishSettleAnimations(): void {
+  for (const animation of tabStrip.value?.getAnimations({ subtree: true }) ?? []) {
+    if (animation.id === TAB_SETTLE_ANIMATION) animation.finish()
+  }
+}
+
+/**
+ * 回挂（Chromium 的 reattach）：按住左键把指针指回标签栏带就立刻执行，**不等松手**。
+ *
+ * 只做"把归属改回去"：标签回到源窗口原位、跟随窗口收掉。手势本身留着（`reattaching`），
+ * 等标签回到 DOM 之后继续算落点 —— Chromium 的 detach/reattach 都在同一个 move loop 里，
+ * 用户随时可以再拖出去。早先在这里直接 `tabDrag = undefined` 把手势结束掉，于是
+ * "拖出 → 指回标签栏 → 不松手继续往下拖"永远拖不出第二次。
+ */
+function beginReattach(drag: TabDrag): void {
+  drag.detached = false
+  drag.reattaching = true
+  draggingId.value = undefined
+  dragDelta.value = 0
+  dragShiftMap.value = new Map()
+  // 回挂后指针多半还压在标签上，松手会补一个 click：那不是"点标签"，别再选一次。
+  suppressSelect = true
+  void run({ type: 'drag-cancel', id: drag.id })
+}
+
+/**
+ * 回挂完成没有：标签回到本窗口的标签栏之后重新量一次布局，手势继续。
+ *
+ * 只认 DOM 事实（元素回来了），不认计时器：回挂链路上任何一环慢一点都不能让落点算在
+ * "标签还不在"的布局上。
+ */
+function resumeAfterReattach(drag: TabDrag): boolean {
+  const strip = tabStrip.value
+  if (!strip || !tabElementOf(drag.id)) return false
+  finishSettleAnimations()
+  drag.metrics = measureTabs(strip, () => 0)
+  drag.detached = false
+  drag.reattaching = false
+  return true
+}
+
 /**
  * 拖动反馈：被拖项跟指针，其余项按插点让位（Chromium 的 `LayoutDraggedViewsAt`
  * + `AnimateToIdealBounds` 在渲染层的等价物）。
  *
  * 位置全部走 `transform`，不碰 `left`/`width` —— 布局属性每帧重排会掉帧，而且标签是
  * `flex: 0 1` 的连续布局，改一个宽度会连锁改所有标签。
+ *
+ * 这个函数挂在 **document** 上（见 `onDocumentPointerMove`），不挂在标签栏容器上。
  */
 function moveTabDrag(event: PointerEvent): void {
   const drag = tabDrag
@@ -814,27 +979,24 @@ function moveTabDrag(event: PointerEvent): void {
     const strip = tabStrip.value
     // 这一刻所有标签都还没有 transform，量到的就是布局位置。
     drag.metrics = strip ? measureTabs(strip, () => 0) : []
-    // 到这里才算「开始拖动」：捕获放在容器上，detach 后标签元素消失也不会丢事件。
+    /*
+     * 捕获是**补充**，不是主线（主线见 `onDocumentPointerMove` 的注释）：指针压到页面视图
+     * （另一个 RenderWidget）上时，只有设了捕获系统才会把事件送回外壳。
+     * 捕获放在 `.tabs` 容器上：detach 之后被拖标签会从 DOM 消失，捕获放在它身上会丢。
+     */
     try {
       strip?.setPointerCapture(drag.pointerId)
     } catch {
-      // 合成事件或指针已释放：不阻断拖动逻辑
+      // 合成事件或指针已释放：document 上的监听照样能收到事件，不阻断拖动逻辑
     }
   }
+  // 回挂在飞：标签还没回到 DOM，落点没有可信的布局可用，等它回来再接着判。
+  if (drag.reattaching && !resumeAfterReattach(drag)) return
   if (drag.detached) {
     const zone = dropZone(clientX, clientY)
-    /*
-     * 按住左键把指针指回标签栏带：立刻取消 tearoff —— 标签回挂源窗口原位、跟随窗口收掉，
-     * **不等松手**（Chromium 的 reattach）。手势到此为止：回挂是异步的，继续按着拖会量到
-     * 还没恢复的 DOM；想再排序重新按下即可。
-     */
+    // 指回标签栏带（或壳层）：立刻回挂，不等松手。
     if (zone === 'tabs' || zone === 'chrome') {
-      tabDrag = undefined
-      draggingId.value = undefined
-      dragDelta.value = 0
-      dragShiftMap.value = new Map()
-      suppressSelect = true
-      void run({ type: 'drag-cancel', id: drag.id })
+      beginReattach(drag)
       return
     }
     // 标签已经在跟随窗口里：只把指针位置报过去（不进 store，避免每帧一次全量投影）。
@@ -842,6 +1004,31 @@ function moveTabDrag(event: PointerEvent): void {
     return
   }
   applyDragFeedback(drag, clientX, clientY)
+}
+
+/**
+ * 窗口里是不是只剩这一个标签。
+ *
+ * 单标签没有"可重排 / 可摘出"的对象，所以它的按住手势交给**整窗拖动**（Chromium 的
+ * `TabStrip` 语义，见 `startWindowDrag`）。
+ */
+function isLastTab(): boolean {
+  return (state.value?.tabs.length ?? 0) <= 1
+}
+
+/**
+ * 能不能把这个标签拖出窗口：**窗口里至少还要留一个标签**。
+ *
+ * 产品决定（2026-11-28）：Chromium 允许拖出唯一标签（源窗口随之关掉），但那等于"一次误拖
+ * 搬走整扇窗口"。所以单标签时落点分区里的 `content`/`outside` 一律按"取消"处理 ——
+ * 而且单标签的按住手势根本不会进入标签拖动（见 `isLastTab()` / `startWindowDrag`）。
+ *
+ * 主进程有同一道守卫（`tearOffTab` / `drag-follow detach` 回 `tearoff-last-tab`）：
+ * 这边的判定只负责**反馈与不发起**，最终裁决权在那边（拖动期间另一个标签被关掉时，
+ * 只有主进程那一刻的标签数算数）。
+ */
+function canTearOff(): boolean {
+  return !isLastTab()
 }
 
 /**
@@ -879,13 +1066,25 @@ function applyDragFeedback(drag: TabDrag, clientX: number, clientY: number): voi
    * 离开标签栏带（页面区 / 窗口外）= 立刻摘到跟随窗口（Chromium 在离开标签栏带的那一刻
    * 就 `DetachIntoNewBrowserAndRunMoveLoop`）。窗口从这一刻起跟着指针走，松手才定位置；
    * 中途拖回标签栏带则回挂源窗口。
+   *
+   * 单标签不摘（`canTearOff()`）：落到下面按"取消"处理，标签仍跟手、松手滑回原位。
    */
-  if (zone === 'content' || zone === 'outside') {
+  if ((zone === 'content' || zone === 'outside') && canTearOff()) {
     drag.detached = true
     dragDelta.value = 0
     dragShiftMap.value = new Map()
     draggingId.value = undefined
     void run({ type: 'drag-detach', id: drag.id, screenX: drag.screenX, screenY: drag.screenY })
+      .then((detached) => {
+        /*
+         * 主进程拒绝了这次摘出：拖动期间另一个标签被关掉，窗口只剩它一个（`canTearOff()`
+         * 那一刻还是 true）。把反馈退回"还在标签栏里"，松手就是取消 —— 绝不能让手势停在
+         * "自认为已经摘出去"的状态：那样松手会发一条没有会话的 `drag-drop`，界面像卡住。
+         */
+        if (detached || tabDrag !== drag) return
+        drag.detached = false
+        draggingId.value = drag.id
+      })
     return
   }
   const area = dragArea()
@@ -903,14 +1102,7 @@ function applyDragFeedback(drag: TabDrag, clientX: number, clientY: number): voi
 async function endTabDrag(event: PointerEvent): Promise<void> {
   const drag = tabDrag
   tabDrag = undefined
-  const target = event.currentTarget
-  if (target instanceof HTMLElement) {
-    try {
-      target.releasePointerCapture(event.pointerId)
-    } catch {
-      // 捕获已释放
-    }
-  }
+  releaseDragCapture(event.pointerId)
   if (!drag?.moved) {
     draggingId.value = undefined
     dragDelta.value = 0
@@ -923,8 +1115,20 @@ async function endTabDrag(event: PointerEvent): Promise<void> {
   const clientX = screenX - window.screenX
   const clientY = screenY - window.screenY
   /*
+   * 回挂在飞：归属已经交给主进程（`drag-cancel`），松手只结束手势。
+   *
+   * 这一刻标签还不在本窗口的 DOM 里，既不能提交落点也不能做落位动画；回挂自己会把标签
+   * 放回原位。`reattaching` 之后紧接着又拖出去（`detached`）时仍有 `drag-drop` 要发。
+   */
+  if (drag.reattaching) {
+    dragDelta.value = 0
+    dragShiftMap.value = new Map()
+    draggingId.value = undefined
+    return
+  }
+  /*
    * 已经摘到跟随窗口：松手只决定那个窗口的去留 —— 落在标签栏带/壳层上就回挂源窗口
-   * （拖动中指回标签栏带已在 `moveTabDrag` 里提前取消，这里主要接住"最后一帧直接跳到
+   * （拖动中指回标签栏带已在 `beginReattach()` 里提前回挂，这里主要接住"最后一帧直接跳到
    * 标签栏"的落点），其余就地落定。本窗口这边没有任何可提交的状态，也不做落位动画。
    */
   if (drag.detached) {
@@ -937,7 +1141,7 @@ async function endTabDrag(event: PointerEvent): Promise<void> {
   }
   // 落点先算：此后 `tabDrag` 已经作废，落点只能靠拖动开始时那份布局快照。
   const index = dropIndex(screenX, screenY, drag)
-  const element = tabStrip.value?.querySelector<HTMLElement>(`.tab[data-tab-id="${drag.id}"]`)
+  const element = tabElementOf(drag.id)
   const delta = dragDelta.value
   // 松手瞬间的**视觉**左边界 = 布局左边界（快照那份）+ 指针位移。
   // 不用 `getBoundingClientRect`：合成指针事件连发时渲染还没跑，量到的会是不带 transform 的布局值。
@@ -952,7 +1156,7 @@ async function endTabDrag(event: PointerEvent): Promise<void> {
   const zone = dropZone(clientX, clientY)
   motionless.value = true
   if (index !== undefined) await run({ type: 'move', id: drag.id, index })
-  else if (zone === 'content' || zone === 'outside') {
+  else if ((zone === 'content' || zone === 'outside') && canTearOff()) {
     await run({ type: 'tearoff', id: drag.id, screenX, screenY, zone })
   }
   // `chrome`：取消 —— 什么都不发，标签按下面的 FLIP 滑回原位（Chrome 同款）。
@@ -1031,10 +1235,12 @@ function onTabStripKeydown(event: KeyboardEvent): void {
 
 /** 指针被系统取消（触摸被抢走、手势中断等）：丢弃这次拖动，不提交排序或拖出。 */
 function cancelTabDrag(event: PointerEvent): void {
+  if (endWindowDrag()) return
   const drag = tabDrag
   if (!drag) return
   tabDrag = undefined
   // 已经摘出去：让主进程把标签回挂到源窗口原位，别把跟随窗口留成"孤儿"。
+  // `reattaching` 不需要再发：回挂指令已经在路上，再发一次只会多一轮接管。
   if (drag.detached) {
     void run({ type: 'drag-cancel', id: drag.id })
   }
@@ -1042,14 +1248,7 @@ function cancelTabDrag(event: PointerEvent): void {
   dragDelta.value = 0
   dragShiftMap.value = new Map()
   suppressSelect = true
-  const target = event.currentTarget
-  if (target instanceof HTMLElement) {
-    try {
-      target.releasePointerCapture(event.pointerId)
-    } catch {
-      // 捕获已释放
-    }
-  }
+  releaseDragCapture(event.pointerId)
 }
 
 /**
@@ -1082,8 +1281,19 @@ async function addTab(): Promise<void> {
 
 applyShellTheme(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
 
-onMounted(() => store.connect())
-onBeforeUnmount(() => store.disconnect())
+onMounted(() => {
+  store.connect()
+  // 拖动期的指针事件挂 document：理由见 `onDocumentPointerMove`。
+  document.addEventListener('pointermove', onDocumentPointerMove)
+  document.addEventListener('pointerup', onDocumentPointerUp)
+  document.addEventListener('pointercancel', cancelTabDrag)
+})
+onBeforeUnmount(() => {
+  store.disconnect()
+  document.removeEventListener('pointermove', onDocumentPointerMove)
+  document.removeEventListener('pointerup', onDocumentPointerUp)
+  document.removeEventListener('pointercancel', cancelTabDrag)
+})
 </script>
 
 <template>
@@ -1097,9 +1307,6 @@ onBeforeUnmount(() => store.disconnect())
         aria-label="标签页"
         @dblclick="onStripDoubleClick"
         @keydown="onTabStripKeydown"
-        @pointermove="moveTabDrag"
-        @pointerup="endTabDrag"
-        @pointercancel="cancelTabDrag"
       >
         <div
           v-for="(tab, index) in state?.tabs"

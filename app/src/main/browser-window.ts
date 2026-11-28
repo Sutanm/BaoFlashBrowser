@@ -179,7 +179,7 @@ interface WindowController extends TabHost {
   run(event: IpcMainInvokeEvent, command: BrowserCommand): BrowserResult | Promise<BrowserResult>
   readonly overlays: ReturnType<typeof createShellOverlays>
   detachTab(id: number): { tab: Tab; index: number } | undefined
-  adoptTab(tab: Tab, index?: number, options?: { wake?: boolean }): void
+  adoptTab(tab: Tab, index?: number, options?: { wake?: boolean; activate?: boolean }): void
   /** 心跳回执（主进程主动测外壳渲染线程是否还能干活）。 */
   heartbeatPong(seq: number): void
   /** 外壳报来首帧：冷启动结束，之后才按卡顿判据统计。 */
@@ -189,6 +189,8 @@ interface WindowController extends TabHost {
   /** 清空心跳样本（诊断/测试用）。 */
   heartbeatReset(): void
   isEmpty(): boolean
+  /** 标签数：拖动期判"最后一个标签不能拖出窗口"（见 `tearOffTab` 的守卫）。 */
+  tabCount(): number
   /** 窗口仍可接收标签：未请求关闭、未进入关闭流程、未销毁。 */
   isAlive(): boolean
   /** 按事件所属标签处理快捷键：跨窗移交后由新宿主处理（2026-11-23 审计 P1-4）。 */
@@ -196,6 +198,8 @@ interface WindowController extends TabHost {
   bounds(): Rectangle
   /** 拖动期跟随：把窗口左上角移到屏幕坐标（整数 DIP）。 */
   moveTo(x: number, y: number): void
+  /** 跨窗口移交时新窗口该用的尺寸（DIP，见 `canonicalSize`）。 */
+  transferSize(): { width: number; height: number }
   /** 拖动期跟随：临时置顶（松手/取消后复位）。 */
   setTopmost(on: boolean): void
   closeWindow(): void
@@ -303,6 +307,13 @@ export interface BrowserWindowOptions {
   y?: number
   width?: number
   height?: number
+  /**
+   * 窗口左上角就是给定的 `x`/`y`，只夹尺寸、不再做「别盖住落点」的平移。
+   *
+   * 拖动期的跟随窗口必须准确定位：`placeWindow` 默认会再往左上挪 120/16，跟随窗口出现
+   * 的那一帧就会跳一下，而它此后每帧都按同一个锚点跟手（`moveTo`），这一跳会一直留着。
+   */
+  anchored?: boolean
 }
 
 const TAB_LOAD_FAILED = '页面加载失败'
@@ -604,6 +615,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   const placement = background
     ? { ...placeWindow(options), x: -32000, y: -32000 }
     : placeWindow(options)
+  /**
+   * 这个窗口的**规范尺寸**（DIP）：拖动期跟随（`moveTo`）每次都用它兜住 `setBounds`，
+   * 跨窗口移交（拖出）时新窗口也用它。
+   *
+   * 为什么不能读 `bounds()` 现算：非整数缩放（本机 150%）下建窗/移动都要按物理像素取整，
+   * 请求 1100×760 读回来是 1104×764 这种事每次都会发生。拿读数当下一次的请求值，就构成
+   * 一条"每拖出一次大两个像素"的自增链（真机实测：连拖十次 1100 → 1113）。
+   * 所以尺寸只认**请求值**，只有用户真的改了窗口大小才更新（见下面的 `resize` 监听）。
+   */
+  let canonicalSize = { width: placement.width, height: placement.height }
+  /** 上一次下发的跟随位置：同一坐标重复下发既没用，还会把窗口推大。 */
+  let dragMoveTarget: { x: number; y: number } | undefined
   const window = new BrowserWindow({
     ...placement,
     // 自动化模式下窗口从**创建那一刻**就是透明且不进任务栏的：避免 show 的瞬间
@@ -631,6 +654,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   })
 
   const shellContentsId = window.webContents.id
+
   /**
    * 渲染层是否已经画过第一帧（`ready-to-show`）。
    *
@@ -1430,8 +1454,10 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       tab.error = TAB_LOAD_FAILED
       tab.host?.notify(tab)
     })
-    contents.on('render-process-gone', () => {
+    contents.on('render-process-gone', (_event, details) => {
       if (!live()) return
+      // 拖出/回挂会换宿主窗口，这条日志是"崩溃是不是发生在移交前后"的唯一线索。
+      traceDragFollow(`page crashed tab=${tab.id} reason=${details.reason} exit=${details.exitCode}`)
       tab.error = TAB_CRASHED
       tab.host?.notify(tab)
     })
@@ -2912,7 +2938,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    * 排序、固定或关闭过。真正落位按本窗口**当前**的固定分组夹取——固定标签只进最左
    * 前缀，未固定标签不能插到固定前缀之前。
    */
-  function adoptTab(tab: Tab, index = 0, options: { wake?: boolean } = {}): void {
+  function adoptTab(tab: Tab, index = 0, options: { wake?: boolean; activate?: boolean } = {}): void {
     // 不递增 binding：现有监听器仍然有效，只是改按新宿主分发。
     tab.host = controller
     tab.error = ''
@@ -2928,8 +2954,12 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
      * `wake: false` 用于**失败回挂**：休眠标签本来就没有视图，`select()` 会顺手 `revive()`
      * 把它唤醒并重新加载——那不是"退回原窗口"，是白丢一次休眠（2026-11-26 审计）。
      * 只把元数据与租约挂回去，等用户切到它时再按正常路径唤醒。
+     *
+     * `activate: false` 用于**拖回标签栏**：Chromium 里拖出去又拖回来的后台标签，回来
+     * 之后仍在后台（活动标签是原来那个），不能因为"它刚从别的窗口回来"就抢走选中。
+     * 视图此时已经从跟随窗口摘下来了，`select()` 之外没有任何地方需要它出现。
      */
-    if (options.wake === false) {
+    if (options.wake === false || options.activate === false) {
       publish()
       return
     }
@@ -3060,13 +3090,31 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     snapshot: state,
     notify,
     isEmpty: () => tabs.length === 0,
+    tabCount: () => tabs.length,
     isAlive: () => !closing && !closeRequested && !window.isDestroyed(),
     bounds: () => window.getBounds(),
-    // 跟随窗口每帧都在动：坐标取整，150% 缩放下小数会被截断成反向取整。
+    /**
+     * 拖动期跟随：只改位置，**尺寸钉死在规范尺寸上**。
+     *
+     * 为什么不能只调 `setPosition`：DIP ↔ 物理像素的换算在非整数缩放（本机 150%）下不是
+     * 幂等的。`setPosition` 内部按「当前位置 + 当前尺寸」重建 DIP 矩形再换成物理像素，
+     * 取整来回一圈就会在每条边上多出 1 px；下一次再读到的尺寸已经变大，于是再涨 1 px……
+     * 实测一次拖动里窗口从 1100×760 长到 1517×1177 还在涨（真机探针，OS 级输入）。
+     * 把尺寸显式钉回去，换算就落在同一个物理矩形上，涨不起来。
+     *
+     * 另一条同等重要：位置没变就不下发。跟随窗口压在指针底下，窗口自己动一下就会让系统
+     * 再发一批"同一坐标"的 `pointermove`，每个都会走到这里；不过滤的话，光是这些空转
+     * 就能把窗口刷大一圈。
+     */
     moveTo: (x: number, y: number) => {
       if (window.isDestroyed()) return
-      window.setPosition(Math.round(x), Math.round(y))
+      const nextX = Math.round(x)
+      const nextY = Math.round(y)
+      if (dragMoveTarget && dragMoveTarget.x === nextX && dragMoveTarget.y === nextY) return
+      dragMoveTarget = { x: nextX, y: nextY }
+      window.setBounds({ x: nextX, y: nextY, width: canonicalSize.width, height: canonicalSize.height })
     },
+    transferSize: () => ({ ...canonicalSize }),
     setTopmost: (on: boolean) => {
       if (window.isDestroyed()) return
       try {
@@ -3926,6 +3974,19 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   nativeTheme.on('updated', onNativeThemeUpdated)
   window.on('resize', layout)
   /**
+   * 规范尺寸跟随**用户**改窗口：读 `getNormalBounds()`（最大化/最小化时也给还原尺寸，
+   * Chromium 拖出的新窗口就是还原尺寸，不是工作区大小）。
+   *
+   * 容差 2 px：我们自己钉尺寸时读回来的值会带取整误差，那不是"用户改了尺寸"，不能记。
+   */
+  window.on('resize', () => {
+    if (window.isDestroyed()) return
+    const normal = window.getNormalBounds()
+    if (Math.abs(normal.width - canonicalSize.width) <= 2 &&
+        Math.abs(normal.height - canonicalSize.height) <= 2) return
+    canonicalSize = { width: normal.width, height: normal.height }
+  })
+  /**
    * 最小化/隐藏期间 `layout()` 会被守卫跳过（`getContentSize()` 是 `0×0`），
    * 而**还原不会补发 `resize`**，所以这三种"又能看见了"的转换必须补一次：
    * - `restore` / `maximize`：最小化→还原（含任务栏点击、最大化按钮）；
@@ -4125,17 +4186,27 @@ function restoreSeedFocus(
   if (!target.isDestroyed()) target.focus()
 }
 
-/** 新窗口落在拖放点附近，并夹到最近的显示器工作区内。 */
+/**
+ * 新窗口落在拖放点附近，并夹到最近的显示器工作区内。
+ *
+ * `anchored`（拖动期的跟随窗口）例外：它必须**原样**落在给定坐标上——它从出现到松手
+ * 每一帧都在跟手，任何额外平移都会变成一次"窗口跳了一下"，而后续每帧用的锚点又不带这个
+ * 偏移，于是跳完就再也回不来。尺寸仍然按工作区夹。
+ */
 function placeWindow(options: BrowserWindowOptions): { x?: number; y?: number; width: number; height: number } {
   const width = options.width ?? 1100
   const height = options.height ?? 760
   if (options.x === undefined || options.y === undefined) return { width, height }
   const { workArea } = screen.getDisplayNearestPoint({ x: options.x, y: options.y })
-  return {
+  const fitted = {
     width: Math.min(width, workArea.width),
-    height: Math.min(height, workArea.height),
-    x: Math.min(Math.max(options.x - 120, workArea.x), workArea.x + workArea.width - Math.min(width, workArea.width)),
-    y: Math.min(Math.max(options.y - 16, workArea.y), workArea.y + workArea.height - Math.min(height, workArea.height))
+    height: Math.min(height, workArea.height)
+  }
+  if (options.anchored) return { ...fitted, x: Math.round(options.x), y: Math.round(options.y) }
+  return {
+    ...fitted,
+    x: Math.min(Math.max(options.x - 120, workArea.x), workArea.x + workArea.width - fitted.width),
+    y: Math.min(Math.max(options.y - 16, workArea.y), workArea.y + workArea.height - fitted.height)
   }
 }
 
@@ -4172,7 +4243,15 @@ async function tearOffTab(
   command: Extract<BrowserCommand, { type: 'tearoff' }>
 ): Promise<BrowserResult> {
   if (!source.isAlive()) return fail('window-closed')
-  const bounds = source.bounds()
+  /**
+   * 最后一个标签不给拖出（产品决定，2026-11-28）。
+   *
+   * Chromium 允许：它会连源窗口一起关掉。但那等于"一次误拖搬走整扇窗口"，与"拖标签"的
+   * 预期不符；要新窗口走窗口动作（文件菜单/新窗口命令），不要把窗口的最后一块内容变成
+   * 拖拽的副作用。
+   */
+  if (source.tabCount() <= 1) return fail('tearoff-last-tab')
+  const size = source.transferSize()
   /**
    * 落点分区由外壳给（见 `TabDropZone`）：标签栏要排序、外壳要取消，这两种都不该开新窗。
    *
@@ -4182,8 +4261,9 @@ async function tearOffTab(
   if (command.zone === 'tabs' || command.zone === 'chrome') return fail('tearoff-zone')
   if (!command.zone) {
     // 没有分区信息的调用方（脚本/测试）：沿用旧判据，落在本窗口内就不处理。
-    const inside = command.screenX >= bounds.x && command.screenX < bounds.x + bounds.width &&
-      command.screenY >= bounds.y && command.screenY < bounds.y + bounds.height
+    const frame = source.bounds()
+    const inside = command.screenX >= frame.x && command.screenX < frame.x + frame.width &&
+      command.screenY >= frame.y && command.screenY < frame.y + frame.height
     if (inside) return { ok: true, state: source.snapshot() }
   }
 
@@ -4200,8 +4280,8 @@ async function tearOffTab(
       // 窗口矩形是整数 DIP：小数会被截断，150% 缩放下与物理像素取整方向可能相反。
       x: Math.round(command.screenX),
       y: Math.round(command.screenY),
-      width: bounds.width,
-      height: bounds.height
+      width: size.width,
+      height: size.height
     })
   } catch (error) {
     // 显式失败分支：先判断源窗口此刻还能不能接回这个标签。
@@ -4250,8 +4330,8 @@ async function tearOffTab(
  * 而且在合成事件（冒烟）里会跑到真实光标的位置上去，测试就不确定了。
  *
  * 与 Chromium 的差异：Chromium 用系统级 move loop 拖窗口，Electron 没有这个 API，
- * 只能"渲染层报点 + `setPosition`"。抗抖按老项目的三条经验来：尺寸在建窗时钉死、
- * 坐标一律取整、位置没变就不下发。
+ * 只能"渲染层报点 + `setBounds`"。抗抖按老项目的三条经验来：尺寸在建窗时钉死、
+ * 坐标一律取整、位置没变就不下发（三条都在 `moveTo` 里）。
  */
 interface DragFollowSession {
   follow: WindowController
@@ -4259,12 +4339,32 @@ interface DragFollowSession {
   tabId: number
   /** 取消时要回到源窗口的原位置。 */
   sourceIndex: number
+  /**
+   * 摘出去之前它是不是源窗口的活动标签。
+   *
+   * 回挂不能一律把它选上：Chromium 里拖出的是后台标签时，原位回来的它仍然在后台，
+   * 活动标签还是原来那个。`detachTab` 在摘掉活动标签时会顺手选一个邻居，所以这件事
+   * 必须在这里记下来，回挂时再还原。
+   */
+  wasActive: boolean
   /** 指针在跟随窗口里的锚点（贴着它的标签栏，像"手里捏着"）。 */
   offsetX: number
   offsetY: number
 }
 
 const DRAG_FOLLOW_OFFSET = { x: 160, y: 20 }
+
+/**
+ * 拖动期跟随的诊断日志（`BAO_TEAROFF_TRACE=1`）。
+ *
+ * 这条链路只有在真机上用**系统级**输入才跑得出来（合成指针事件不会让窗口跟着指针走），
+ * 而它出问题时几乎无法从外部观测：窗口在动、标签在换宿主、外壳可能已经重载过一遍。
+ * 把相位写出来，事后才能对齐"什么时候摘的、跟随窗口建没建起来、什么时候回的"。
+ */
+function traceDragFollow(line: string): void {
+  if (!process.env.BAO_TEAROFF_TRACE) return
+  console.log(`[drag-follow] ${Date.now()} ${line}`)
+}
 
 let dragFollow: DragFollowSession | undefined
 /**
@@ -4277,6 +4377,21 @@ let dragFollow: DragFollowSession | undefined
 let dragFollowStarting = false
 /** 建窗期间先到的收尾意图：`'cancel'` 或落点分区。 */
 let dragFollowPending: TabDropZone | 'cancel' | undefined
+/**
+ * 建窗期间最后报来的一次指针位置。
+ *
+ * 建跟随窗口要几百毫秒（外壳文档加载；并发跑冒烟时更久），这段时间渲染层还在不停上报
+ * `move`。丢掉它们，窗口就会先出现在"摘出那一刻"的锚点上、等下一次 move 才被拽过去——
+ * 一次可见的跳；要是用户恰好停在那儿不动，它就**永远**差着那一截。
+ */
+let dragFollowPendingMove: { screenX: number; screenY: number } | undefined
+
+/** 取走建窗期间攒下的最后一次指针位置（取走即清空）。 */
+function takePendingMove(): { screenX: number; screenY: number } | undefined {
+  const pending = dragFollowPendingMove
+  dragFollowPendingMove = undefined
+  return pending
+}
 
 function stopDragFollow(): DragFollowSession | undefined {
   const session = dragFollow
@@ -4286,16 +4401,51 @@ function stopDragFollow(): DragFollowSession | undefined {
   return session
 }
 
-/** 标签回源窗口原位并关掉跟随窗口（取消 / 拖回标签栏）。 */
+/**
+ * 标签回源窗口原位并关掉跟随窗口（取消 / 拖回标签栏）。
+ *
+ * 源窗口已经不在（用户拖到一半把它关掉了）时**就地把标签留在跟随窗口**：没有"原位"可回，
+ * 而把它当成"没人要"清掉等于替用户删标签。
+ */
 function revertDragFollow(session: DragFollowSession): void {
+  traceDragFollow(`revert tab=${session.tabId} sourceAlive=${session.source.isAlive()}`)
+  // 源窗口已经没了：没有"原位"可回，就地把标签留在跟随窗口里。
+  if (!session.source.isAlive()) return
   const detached = session.follow.isAlive() ? session.follow.detachTab(session.tabId) : undefined
-  if (detached && session.source.isAlive()) {
+  if (detached) {
     // 按源窗口**当前**的分组落位：拖动期间可能有别的标签被固定/关闭。
-    session.source.adoptTab(detached.tab, session.sourceIndex)
-  } else if (detached) {
-    discardDetachedTab(detached.tab)
+    session.source.adoptTab(detached.tab, session.sourceIndex, { activate: session.wasActive })
   }
   session.follow.closeWindow()
+}
+
+/**
+ * 结束跟随：`'cancel'` 或落在标签栏带/壳层上 → 标签回源窗口原位；
+ * 其余 → 窗口就地落定（只关掉置顶）。
+ *
+ * 落定时若源窗口已经被摘空（拖出的是它的最后一个标签），按合同把源窗口关掉：Chromium
+ * 的浏览器窗口不会以"零标签"的形态留在桌面上（见
+ * `docs/reports/2026-11-22-m1-shell-increment.md` §3「拖出最后一个标签时原窗口关闭」）。
+ * **松手之前不关**——否则"拖出去又拖回来"就没有原位可回了（`tearOffTab` 那条同步路径
+ * 没有回挂的可能，所以它可以立刻关）。
+ */
+function finishDragFollow(cancel: 'cancel' | undefined, zone: TabDropZone | undefined): void {
+  dragFollowPendingMove = undefined
+  const session = stopDragFollow()
+  if (!session) {
+    traceDragFollow(`finish without session cancel=${cancel ?? '-'} zone=${zone ?? '-'}`)
+    return
+  }
+  traceDragFollow(`finish tab=${session.tabId} cancel=${cancel ?? '-'} zone=${zone ?? '-'}`)
+  if (cancel === 'cancel' || zone === 'tabs' || zone === 'chrome') {
+    revertDragFollow(session)
+    return
+  }
+  // 拖出的是源窗口的最后一个标签：窗口不留"零标签"形态，就地关掉。
+  if (session.source.isAlive() && session.source.isEmpty()) {
+    traceDragFollow(`close empty source of tab=${session.tabId}`)
+    session.source.closeWindow()
+  }
 }
 
 async function runDragFollow(
@@ -4308,32 +4458,64 @@ async function runDragFollow(
     zone?: TabDropZone
   }
 ): Promise<BrowserResult> {
+  /**
+   * 所有相位都回**发起窗口**的状态。
+   *
+   * 手势发生在源窗口的外壳上，它拿到返回值就会当成自己的投影套用（外壳 `store.run`）；
+   * 回跟随窗口的快照等于把另一个窗口的标签表塞进源窗口的标签栏（两个窗口各有一份独立
+   * 的 `revision`，谁大谁生效）。
+   */
+  const reply = (): BrowserResult => ({ ok: true, state: source.snapshot() })
   if (command.phase === 'detach') {
     // 只允许一个会话：重复 detach 说明渲染层状态机坏了，直接拒绝而不是再建一个窗口。
-    if (dragFollow || dragFollowStarting) return fail('invalid-command')
+    if (dragFollow || dragFollowStarting) {
+      traceDragFollow(`detach rejected id=${command.id} (session already ${dragFollow ? 'live' : 'starting'})`)
+      return fail('invalid-command')
+    }
+    // 同一个手势里另一个标签可能刚被关掉：到这一刻窗口只剩它，就不要再摘出去。
+    if (source.tabCount() <= 1) {
+      traceDragFollow(`detach refused tab=${command.id} (last tab in window)`)
+      return fail('tearoff-last-tab')
+    }
     dragFollowStarting = true
     dragFollowPending = undefined
+    dragFollowPendingMove = undefined
+    const wasActive = source.snapshot().activeId === command.id
     const detached = source.detachTab(command.id)
-    if (!detached) return fail('unknown-tab')
-    const bounds = source.bounds()
+    if (!detached) {
+      dragFollowStarting = false
+      traceDragFollow(`detach unknown tab=${command.id}`)
+      return fail('unknown-tab')
+    }
+    traceDragFollow(`detach tab=${command.id} at=${command.screenX},${command.screenY} wasActive=${wasActive}`)
+    const size = source.transferSize()
     try {
       const follow = await createBrowserWindow({
         shellUrl: source.shellUrl,
         flash: source.flash,
         adopt: detached.tab,
         adoptIndex: 0,
+        // 跟随窗口从出现到松手每一帧都在跟手：坐标原样落，只夹尺寸（见 `placeWindow`）。
+        anchored: true,
         x: Math.round(command.screenX - DRAG_FOLLOW_OFFSET.x),
         y: Math.round(command.screenY - DRAG_FOLLOW_OFFSET.y),
-        width: bounds.width,
-        height: bounds.height
+        width: size.width,
+        height: size.height
       })
       // 拖动期间必须压在最上层：源窗口的 focusActive 会把它盖住（老项目的教训）。
       follow.setTopmost(true)
+      traceDragFollow(`follow ready tab=${detached.tab.id} bounds=${JSON.stringify(follow.bounds())}`)
+      // 建窗期间攒下的指针位置：先让窗口落到"此刻的指针"，再交给主循环跟手。
+      const pendingMove = takePendingMove()
+      if (pendingMove) {
+        follow.moveTo(pendingMove.screenX - DRAG_FOLLOW_OFFSET.x, pendingMove.screenY - DRAG_FOLLOW_OFFSET.y)
+      }
       dragFollow = {
         follow,
         source,
         tabId: detached.tab.id,
         sourceIndex: detached.index,
+        wasActive,
         offsetX: DRAG_FOLLOW_OFFSET.x,
         offsetY: DRAG_FOLLOW_OFFSET.y
       }
@@ -4344,10 +4526,11 @@ async function runDragFollow(
         dragFollowPending = undefined
         finishDragFollow(pending === 'cancel' ? 'cancel' : undefined, pending === 'cancel' ? undefined : pending)
       }
-      return { ok: true, state: follow.snapshot() }
+      return reply()
     } catch (error) {
       dragFollowStarting = false
       dragFollowPending = undefined
+      dragFollowPendingMove = undefined
       // 建窗失败：标签已经摘下来了，必须还回去，否则直接丢。
       if (source.isAlive()) source.adoptTab(detached.tab, detached.index)
       console.error('拖动期建跟随窗口失败，标签已退回原窗口。', error)
@@ -4357,37 +4540,33 @@ async function runDragFollow(
 
   const session = dragFollow
   if (!session) {
-    // 建窗还没完成：把收尾意图记下来，建好后立刻补上。
-    if (dragFollowStarting && command.phase !== 'move') {
-      dragFollowPending = command.phase === 'cancel' ? 'cancel' : (command.zone ?? 'outside')
+    /*
+     * 建窗还没完成：把"这一刻的状态"记下来，建好后立刻补上。
+     * - `move`：只留最后一次坐标（窗口建好要落在当前指针位置上，见 `dragFollowPendingMove`）；
+     * - `drop` / `cancel`：留收尾意图（快拖时松手会先于建窗到达）。
+     */
+    if (dragFollowStarting) {
+      if (command.phase === 'move') {
+        dragFollowPendingMove = { screenX: command.screenX, screenY: command.screenY }
+      } else {
+        traceDragFollow(`pending ${command.phase} zone=${command.zone ?? '-'} while starting`)
+        dragFollowPending = command.phase === 'cancel' ? 'cancel' : (command.zone ?? 'outside')
+      }
+    } else if (command.phase !== 'move') {
+      traceDragFollow(`${command.phase} without session tab=${command.id}`)
     }
-    return { ok: true, state: source.snapshot() }
+    return reply()
   }
 
   if (command.phase === 'move') {
     session.follow.moveTo(command.screenX - session.offsetX, command.screenY - session.offsetY)
-    return { ok: true, state: session.follow.snapshot() }
+    return reply()
   }
 
-  const state = finishDragFollow(command.phase === 'cancel' ? 'cancel' : undefined, command.zone)
-  return { ok: true, state: state ?? source.snapshot() }
+  finishDragFollow(command.phase === 'cancel' ? 'cancel' : undefined, command.zone)
+  return reply()
 }
 
-/**
- * 结束跟随：`'cancel'` 或落在标签栏带/壳层上 → 标签回源窗口原位；
- * 其余 → 窗口就地落定（只关掉置顶）。
- */
-function finishDragFollow(
-  cancel: 'cancel' | undefined,
-  zone: TabDropZone | undefined
-): BrowserState | undefined {
-  const session = stopDragFollow()
-  if (!session) return undefined
-  const reverts = cancel === 'cancel' || zone === 'tabs' || zone === 'chrome'
-  if (!reverts) return session.follow.snapshot()
-  revertDragFollow(session)
-  return session.source.isAlive() ? session.source.snapshot() : session.follow.snapshot()
-}
 
 /**
  * 冒烟专用故障注入，只作用于**跨窗口接管**（`options.adopt`）：

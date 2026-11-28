@@ -449,9 +449,209 @@ test('按住左键指回标签栏立即取消 tearoff，不等松手', { timeout
     })
     assert.deepEqual(await titles(), ['第一个页面', '第二个页面'], '指回标签栏后标签应立即回挂原位')
 
+    // 回挂之后活动标签必须还是原来那个（被拖的是后台标签，Chromium 不会因此换选中）。
+    const afterReattach = await snapshot(shell)
+    assert.equal(
+      afterReattach.tabs.find((tab) => tab.id === afterReattach.activeId)?.title,
+      '第二个页面',
+      '回挂不该把被拖的后台标签变成活动标签'
+    )
+
+    /*
+     * 不松手继续往下拖：必须能**再摘一次**。这是用户口径的回归 —— 早先在"指回标签栏"
+     * 那一步就把手势结束了（`tabDrag = undefined`），第二段拖动完全没反应。
+     */
+    await dragTabMove(shell, 400, 120)
+    await waitFor(async () => (await windowsInMain()) === before + 1, {
+      message: '回挂之后不松手再拖出去，应能重新摘进跟随窗口'
+    })
+    assert.deepEqual(await titles(), ['第二个页面'], '第二次摘出后源窗口应只剩另一个标签')
+
     await releaseDragPath(shell)
-    assert.deepEqual(await titles(), ['第一个页面', '第二个页面'], '松手不应再改变标签顺序')
-    assert.equal(await windowsInMain(), before, '松手不应再留下跟随窗口')
+    await waitFor(async () => (await windowsInMain()) === before + 1, {
+      message: '第二次拖出的落点应就地留下跟随窗口'
+    })
+    assert.deepEqual(await titles(), ['第二个页面'], '松手后标签应留在跟随窗口里')
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+/** 主进程里的全部窗口矩形（DIP）：Playwright 的 `app.windows()` 看不到后来新建的窗口。 */
+function allWindows(app) {
+  return app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().map((win) => ({ id: win.id, ...win.getBounds() })))
+}
+
+/**
+ * 跟随窗口**不随指针变大**，并且落在"指针 − 抓取偏移"这个锚点上。
+ *
+ * 两个都是真机才暴露的缺陷（150% 缩放）：
+ * 1. 只调 `setPosition` 时，DIP ↔ 物理像素来回取整会在每条边上多 1 px，一帧一帧累积，
+ *    真机实测一次拖动从 1100×760 长到 1517×1177；
+ * 2. `placeWindow` 默认还会往左上挪 120/16（"别盖住落点"），跟随窗口于是跳一下且再也不对齐。
+ *
+ * 用合成指针事件也能覆盖：这两条都在主进程的几何账上，与输入来源无关。
+ */
+test('跟随窗口跟手时尺寸不涨、落点锚在指针上', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/one': page('第一个页面'), '/two': page('第二个页面') })
+  const { app, shell, close } = await launchApp()
+  try {
+    await navigate(shell, `${server.baseUrl}/one`, '第一个页面')
+    await addTab(shell)
+    await navigate(shell, `${server.baseUrl}/two`, '第二个页面')
+    await waitForOrder(shell, ['第一个页面', '第二个页面'])
+
+    const source = (await allWindows(app))[0]
+    assert.ok(source, '应只有一个源窗口')
+    // 先摘出去（不松手），拿到跟随窗口的初始矩形。
+    await dragTabPath(shell, '第一个页面', [{ x: 400, yOffset: 120 }], { release: false })
+    const follow = await waitFor(async () => {
+      const list = await allWindows(app)
+      return list.length === 2 ? list.find((win) => win.id !== source.id) ?? null : null
+    }, { message: '拖进页面区应先摘出跟随窗口' })
+
+    /*
+     * 指针在页面区里走一段（每步都换坐标，模拟真实拖动）。尺寸必须原地不动：
+     * 松手前的每一步都会让窗口跟手一次，只调 `setPosition` 时每步都会涨 1–2 px。
+     */
+    const widths = [follow.width]
+    const heights = [follow.height]
+    for (let step = 0; step < 8; step += 1) {
+      await dragTabMove(shell, 360 + step * 12, 120 + step * 8)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      const now = (await allWindows(app)).find((win) => win.id === follow.id)
+      assert.ok(now, '跟随窗口不应在拖动中消失')
+      widths.push(now.width)
+      heights.push(now.height)
+    }
+    const spread = (values) => Math.max(...values) - Math.min(...values)
+    assert.ok(
+      spread(widths) <= 3 && spread(heights) <= 3,
+      `跟随窗口在拖动中胀了：宽 ${widths.join(',')} 高 ${heights.join(',')}（真机就绪的窗口应当原地不动）`
+    )
+
+    /*
+     * 锚点：跟随窗口左上角 = 指针 − (160, 20)。
+     *
+     * `__baoDragLast` 的 x 是**客户区**坐标、y 是**屏幕**坐标（见 `dragTabPath` 的 fire），
+     * 这里换成屏幕坐标再比。
+     */
+    const pointer = await shell.evaluate(() => ({
+      screenX: window.screenX + window.__baoDragLast.x,
+      screenY: window.__baoDragLast.y
+    }))
+    /*
+     * 轮询而不是立刻断言：`drag-move` 是一次 IPC，主进程处理完才改窗口矩形；并发跑冒烟时
+     * 排队会明显一点。这里要证明的是"最终跟到锚点上"，不是"在同一毫秒内"。
+     */
+    const settled = await waitFor(async () => {
+      const now = (await allWindows(app)).find((win) => win.id === follow.id)
+      if (!now) return null
+      const okX = Math.abs(now.x - (pointer.screenX - 160)) <= 3
+      const okY = Math.abs(now.y - (pointer.screenY - 20)) <= 3
+      return okX && okY ? now : null
+    }, {
+      message: `跟随窗口没跟到锚点：期望 (${pointer.screenX - 160}, ${pointer.screenY - 20})，` +
+        `实际 ${JSON.stringify((await allWindows(app)).find((win) => win.id === follow.id))}`
+    })
+    assert.equal(settled.id, follow.id)
+
+    await releaseDragPath(shell)
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+/**
+ * 按**绝对屏幕坐标**派发指针事件。
+ *
+ * 整窗拖动时窗口会跟着指针一起动，而 `dragTabPath` 是按"窗口原点 + 客户区坐标"算
+ * `screenX` 的 —— 窗口一动它就漂了。真机的指针位置是屏幕绝对坐标，与窗口在哪无关，
+ * 所以这里直接把增量加在按下点（绝对坐标）上。
+ */
+async function windowDragPath(shell, points, options = {}) {
+  await shell.evaluate(({ points, release }) => {
+    const dragged = document.querySelector('.tab')
+    if (!dragged) throw new Error('找不到标签')
+    for (const animation of document.getAnimations()) animation.finish()
+    const box = dragged.getBoundingClientRect()
+    const startX = window.screenX + box.left + box.width / 2
+    const startY = window.screenY + box.top + box.height / 2
+    const init = { bubbles: true, cancelable: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }
+    const fire = (target, type, screenX, screenY) => target.dispatchEvent(new PointerEvent(type, {
+      ...init, screenX, screenY, clientX: screenX - window.screenX, clientY: screenY - window.screenY
+    }))
+    // pointerdown 落在标签上（拖动从标签开始），move/up 落在 document（真机上指针捕获在容器）。
+    fire(dragged, 'pointerdown', startX, startY)
+    for (const point of points) fire(document, 'pointermove', startX + point.dx, startY + point.dy)
+    if (release) {
+      const last = points[points.length - 1]
+      fire(document, 'pointerup', startX + last.dx, startY + last.dy)
+    }
+  }, { points, release: options.release !== false })
+}
+
+/**
+ * 单标签：按住标签拖的是**整扇窗口**（Chromium 的 `TabStrip` 语义）。
+ *
+ * 三个约束一起断言，缺一个就会退回旧行为：
+ * 1. 窗口按指针位移移动，尺寸不变（`setPosition` 的老毛病：每帧涨 1–2 px）；
+ * 2. 标签**不进入拖动视觉**（不进 `.dragging`、不带 transform）—— 拖的是窗口，不是标签；
+ * 3. 不摘跟随窗口、不开新窗口；命令通道回 `tearoff-last-tab`。
+ */
+test('单标签：按住拖动移动整扇窗口，不摘出也不动标签', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/one': page('第一个页面') })
+  const { app, shell, close } = await launchApp()
+  const windowsInMain = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+  try {
+    await navigate(shell, `${server.baseUrl}/one`, '第一个页面')
+    assert.equal((await snapshot(shell)).tabs.length, 1, '前置：只有一个标签')
+    assert.equal(await windowsInMain(), 1)
+
+    const origin = (await allWindows(app))[0]
+    const delta = { dx: 80, dy: 60 }
+    await windowDragPath(shell, [{ dx: 30, dy: 20 }, { dx: 55, dy: 40 }, delta])
+
+    const moved = await waitFor(async () => {
+      const now = (await allWindows(app))[0]
+      if (!now) return null
+      return Math.abs(now.x - (origin.x + delta.dx)) <= 3 && Math.abs(now.y - (origin.y + delta.dy)) <= 3 ? now : null
+    }, {
+      message: `窗口没跟着指针走：期望 (${origin.x + delta.dx}, ${origin.y + delta.dy})，` +
+        `实际 ${JSON.stringify((await allWindows(app))[0])}`
+    })
+    assert.ok(
+      Math.abs(moved.width - origin.width) <= 2 && Math.abs(moved.height - origin.height) <= 2,
+      `拖动整窗时尺寸变了：${origin.width}x${origin.height} → ${moved.width}x${moved.height}`
+    )
+    assert.equal(await windowsInMain(), 1, '拖整窗不该摘出跟随窗口')
+
+    // 拖的是窗口，标签本身不能有拖动反馈（`dragging` 类会连带出现让位/位移）。
+    const visuals = await shell.evaluate(() => {
+      const tab = document.querySelector('.tab')
+      return { dragging: document.querySelectorAll('.tab.dragging').length, transform: getComputedStyle(tab).transform }
+    })
+    assert.equal(visuals.dragging, 0, '单标签拖动不该让标签进入拖动状态')
+    assert.ok(
+      visuals.transform === 'none' || visuals.transform === 'matrix(1, 0, 0, 1, 0, 0)',
+      `单标签拖动时标签带了位移：${visuals.transform}`
+    )
+    assert.deepEqual(
+      (await snapshot(shell)).tabs.map((tab) => tab.title),
+      ['第一个页面'],
+      '标签应原样留在窗口里'
+    )
+
+    // 命令通道：同一道守卫，稳定错误码（自动化/将来"移到新窗口"入口共用）。
+    const tabId = (await snapshot(shell)).tabs[0].id
+    const refused = await shell.evaluate(({ id }) =>
+      window.baoBrowser.run({ type: 'tearoff', id, screenX: -5000, screenY: -5000, zone: 'content' }), { id: tabId })
+    assert.equal(refused.ok, false)
+    assert.equal(refused.code, 'tearoff-last-tab')
+    assert.equal(await windowsInMain(), 1, '命令被拒绝后也不该开窗')
   } finally {
     await close()
     await server.close()

@@ -208,26 +208,26 @@ test('拖出标签在新窗口保留业务 ID、页面运行时状态与历史',
     assert.ok(sourceState.state.tabs[0].address.endsWith('/one'), JSON.stringify(sourceState.state))
     assert.notEqual(sourceState.state.activeId, movedId)
 
-    // 拖出最后一个标签：原窗口关闭，标签落到第三个窗口。
-    await shell.evaluate(({ id, x, y }) =>
+    /**
+     * 单标签不给拖出（产品决定 2026-11-28）：稳定错误码，且不开窗、不动标签。
+     *
+     * Chromium 允许（连源窗口一起关掉），但"一次误拖搬走整扇窗口"与"拖标签"的预期不符；
+     * 源窗口被摘空后的收尾因此只剩拖动期那一条路径（拖动中另一个标签被关掉）。
+     */
+    const lastTab = await shell.evaluate(({ id, x, y }) =>
       window.baoBrowser.run({ type: 'tearoff', id, screenX: x, screenY: y }),
-      { id: sourceState.state.activeId, x: before.bounds.x - 240, y: before.bounds.y + 24 }).catch(() => {})
-    const remaining = await waitFor(async () => {
-      const list = await shellsOf()
-      if (list.length !== 2) return null
-      return list.includes(shell) ? null : list
-    }, { message: '最后一个标签拖出后原窗口未关闭。' })
-    const lastIds = []
-    for (const candidate of remaining) {
-      const handle = await app.browserWindow(candidate)
-      const state = await candidate.evaluate(() => window.baoBrowser.run({ type: 'snapshot' }))
-      lastIds.push(...state.state.tabs.map((tab) => tab.id))
-      void handle
-    }
-    assert.ok(lastIds.includes(sourceState.state.activeId), '最后一个标签应在新窗口中保留业务 ID。')
+      { id: sourceState.state.activeId, x: before.bounds.x - 240, y: before.bounds.y + 24 })
+    assert.equal(lastTab.ok, false)
+    assert.equal(lastTab.code, 'tearoff-last-tab')
+    assert.deepEqual((await shellsOf()).length, 2, '被拒绝的拖出不应开新窗口')
+    assert.deepEqual(
+      (await shell.evaluate(() => window.baoBrowser.run({ type: 'snapshot' }))).state.tabs.map((tab) => tab.id),
+      [sourceState.state.activeId],
+      '被拒绝的拖出不应动源窗口的标签'
+    )
 
     // 未知标签：稳定错误码。
-    const unknown = await remaining[0].evaluate(() => window.baoBrowser.run({ type: 'tearoff', id: 99999, screenX: -5000, screenY: -5000 }))
+    const unknown = await target.evaluate(() => window.baoBrowser.run({ type: 'tearoff', id: 99999, screenX: -5000, screenY: -5000 }))
     assert.equal(unknown.ok, false)
     assert.equal(unknown.code, 'unknown-tab')
   } finally {
@@ -445,11 +445,17 @@ test('源窗口已关闭时，移交标签的无 features 开窗仍落在当前�
     await evalInPage(app, viewId, `window.__soloMarker = 'kept'`)
     const bounds = await (await app.browserWindow(shell)).evaluate((window) => window.getBounds())
 
-    // 移走唯一标签：源窗口应关闭，回复可能送不到已销毁的发送者。
+    /*
+     * 先开一个同伴标签：单标签不给拖出（2026-11-28），而被移走的标签必须在源窗口留不下
+     * 任何东西 —— 那条"源窗口已销毁"的现场改由这里**显式**关掉源窗口来造，语义相同：
+     * 移交完成后，原出发窗口已经不在了。
+     */
+    await addTab(shell)
     await tearoffAt(shell, { id: solo.id, x: bounds.x - 240, y: bounds.y + 24 }).catch(() => null)
-    await waitFor(async () => shell.isClosed() ? true : null, { message: '移走最后一个标签后源窗口没有关闭' })
-    const target = await waitFor(async () => (await shellPages(app))[0] ?? null,
+    const target = await waitFor(async () => (await shellPages(app)).find((candidate) => candidate !== shell) ?? null,
       { message: '移交后找不到目标窗口' })
+    await (await app.browserWindow(shell)).evaluate((window) => window.close()).catch(() => null)
+    await waitFor(async () => shell.isClosed() ? true : null, { message: '源窗口没有关闭' })
     await waitFor(async () => (await snapshotOf(target)).tabs.some((tab) => tab.id === solo.id) ? true : null,
       { message: '目标窗口没有接管标签' })
     assert.equal(await windowCount(app), 1, '源窗口关闭后不应多出窗口')
@@ -584,6 +590,14 @@ test('等待期间源窗口关闭：清理 WebContents 与租约，不回挂到�
     }, { message: '没有观察窗口' })
     assert.equal((await snapshotOf(shell)).tabs.length, 1)
 
+    /*
+     * 再补一个标签：单标签不给拖出（2026-11-28），而这里要造的是「摘下之后源窗口被关掉」。
+     * 补完之后「待移交」在源窗口还有同伴，可以被合法摘下；随后由测试自己关掉源窗口。
+     */
+    await addTab(shell)
+    await waitFor(async () => (await snapshotOf(shell)).tabs.length === 2,
+      { message: '没有补出第二个标签' })
+
     await injectTearoffEnv(app, { BAO_TEAROFF_INIT_DELAY_MS: 1500, BAO_TEAROFF_INIT_FAIL: 1 })
     let settled = false
     const pending = tearoffAt(shell, { id: lost.id, x: bounds.x - 240, y: bounds.y + 24 })
@@ -592,7 +606,7 @@ test('等待期间源窗口关闭：清理 WebContents 与租约，不回挂到�
     const monitor = watchOwnership(app, lost.id, () => settled)
     await waitFor(async () => {
       try {
-        return (await snapshotOf(shell)).tabs.length === 0 ? true : null
+        return (await snapshotOf(shell)).tabs.some((tab) => tab.id === lost.id) ? null : true
       } catch {
         return true
       }
