@@ -30,18 +30,44 @@ window.scrollTo(0, 0)   // 顺手把基线拉干净
 
 ---
 
+## 版本覆盖：45.5.0（当前 stable）也复现
+
+按你的提醒试了最新版。40 系以上是另一套分支维护，担心"EOL 版本的问题不算数" —— 结果一致：
+
+| Electron | Chrome | 结果 |
+| --- | --- | --- |
+| **45.5.0**（当前 stable） | 156.0.8078.109 | **`x: 430` REPRODUCED ×3** |
+| 39.8.10（EOL，我们的基线） | 142.0.7444.265 | `x: 430` REPRODUCED ×3 |
+| `main` 分支源码 | — | 三处相关代码**一模一样**，没有任何保护 |
+
+`main` 分支逐行核过（`shell/browser/ui/inspectable_web_contents*.cc`）：
+
+- `CloseDevTools()` 里 `if (!is_guest()) web_contents_->Focus();` **还在**；
+- `SetIsDocked()` 仍是 `CloseDevTools(); ... ShowDevTools(activate);` 的 close-then-show；
+- 全文搜不到 `SetFocusBehavior` / `in_dock_transition` 之类的焦点保护。
+
+唯一差异：main 把那句布局调用从 `DeprecatedLayoutImmediately()` 换成了
+`FlushPendingRootLayout(this)`（`InvalidateLayout()` + `LayoutRootViewIfNecessary()`），
+但**语义没变**，页面照样会被按整窗宽摆一帧。`body.md` 的 diff 里两种写法都标注了。
+
+所以这不是"老版本遗留问题"，而是**当前主线仍然存在**。
+
 ## 实测数据（可复核）
 
 同一份 `repro.js`，只换二进制，各连跑 3 次：
 
 ```
-# 官方 Electron 39.8.10（未修复）
+# Electron 45.5.0（当前 stable，未修复）
 before  { w: 1100, x: 0,   active: 'BODY#' }
 docked  { w: 545,  x: 0,   active: 'BODY#' }
 after   { w: 1100, x: 430, active: 'A#target' }     ← 期望 0
 REPRODUCED    ×3
 
-# 加上我们的 46 行补丁（0012）
+# Electron 39.8.10（我们的基线，未修复）
+after   { w: 1100, x: 430, active: 'A#target' }     ← 数字完全一致
+REPRODUCED    ×3
+
+# 加上我们的 46 行补丁（0012，基于 39.8.10）
 before  { w: 1100, x: 0, active: 'BODY#' }
 docked  { w: 545,  x: 0, active: 'BODY#' }
 after   { w: 1100, x: 0, active: 'BODY#' }          ← 正确
@@ -74,7 +100,7 @@ Closing docked DevTools horizontally scrolls the inspected page (unrecoverable o
    | 字段 | 填什么 |
    | --- | --- |
    | Title | 上面那段英文标题 |
-   | Electron version | `39.8.10` |
+   | Electron version | `45.5.0` |
    | Operating system | `Windows 10.0.26300, x64` |
    | Last known working version | `not sure — never worked` |
    | Reproduction gist | 见下一步 |

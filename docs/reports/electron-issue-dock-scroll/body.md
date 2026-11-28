@@ -8,7 +8,9 @@ the page is only recoverable by navigating or reloading.
 
 ### Environment
 
-- Electron: `39.8.10` (the same code is on `main`)
+- **Electron: `45.5.0` (current stable)** — reproduced 3/3
+- Also reproduced on `39.8.10` (EOL) and on the `main` branch source (same code, no guards)
+- Chrome: `156.0.8078.109`, Node: `24.22.3`
 - OS: `Windows 10.0.26300 x64`
 - Trigger: page wider than the viewport **and** `html{overflow-x:hidden}` **and** DevTools
   opened with `mode: 'right'` (or `'left'`)
@@ -111,13 +113,15 @@ both silently produce no repro.)
 
 `window.scrollX` stays `0` before, during and after closing docked DevTools.
 
-### Actual (stock 39.8.10, 3/3 runs identical)
+### Actual — Electron 45.5.0 (current stable), 3/3 runs identical
 
 ```
-before  { w: 1100, x: 0,   active: "BODY#" }
-docked  { w: 545,  x: 0,   active: "BODY#" }
-after   { w: 1100, x: 430, active: "A#target" }     <-- expected x: 0
+before  { w: 1100, x: 0,   active: 'BODY#' }
+docked  { w: 545,  x: 0,   active: 'BODY#' }
+after   { w: 1100, x: 430, active: 'A#target' }     <-- expected x: 0
 ```
+
+Electron `39.8.10` produces the identical output (`x: 430`).
 
 Note the `active` field: on unpatched Electron focus ends up on `A#target` inside the page, and
 that is exactly what triggers Blink's `scrollIntoView`.
@@ -125,9 +129,9 @@ that is exactly what triggers Blink's `scrollIntoView`.
 With the patch below, the same script prints:
 
 ```
-before  { w: 1100, x: 0, active: "BODY#" }
-docked  { w: 545,  x: 0, active: "BODY#" }
-after   { w: 1100, x: 0, active: "BODY#" }
+before  { w: 1100, x: 0, active: 'BODY#' }
+docked  { w: 545,  x: 0, active: 'BODY#' }
+after   { w: 1100, x: 0, active: 'BODY#' }
 ```
 
 ### Analysis
@@ -147,13 +151,15 @@ This runs *while* the DevTools view is going away. Handing focus to the page mak
 restore the previously focused element and scroll it into view. The focus is dropped again right
 after this call, so the hand-off does not achieve anything — it only causes the scroll.
 
+(The same statement is still present on `main`.)
+
 **2. Hiding the focused DevTools view makes `views` transfer focus to the page**
 
 ```cpp
 // shell/browser/ui/inspectable_web_contents_view.cc
 devtools_web_view_->SetVisible(false);      // this view currently holds focus
 devtools_web_view_->SetWebContents(nullptr);
-DeprecatedLayoutImmediately();
+FlushPendingRootLayout(this);               // `DeprecatedLayoutImmediately()` on older branches
 ```
 
 `views` moves focus to the next focusable view, i.e. `contents_web_view_`. Same outcome, second
@@ -177,7 +183,7 @@ void InspectableWebContentsView::SetIsDocked(bool docked, bool activate) {
 }
 ```
 
-The `DeprecatedLayoutImmediately()` inside `CloseDevTools()` makes `Layout()` call
+The layout flush inside `CloseDevTools()` makes `Layout()` call
 `SetContentsViewBounds(GetContentsBounds())`, i.e. the page is briefly laid out at the full
 window width (measured `innerWidth` 545 → 1100 → 545 within ~180 ms). Combined with the focus
 hand-off, the page scrolls sideways while DevTools is still docked. Fixing the focus hand-off
@@ -216,7 +222,7 @@ full window width during a dock transition.
 +      contents_web_view_->SetFocusBehavior(views::View::FocusBehavior::NEVER);
      devtools_web_view_->SetVisible(false);
      devtools_web_view_->SetWebContents(nullptr);
-     DeprecatedLayoutImmediately();
+     FlushPendingRootLayout(this);
 +    if (contents_web_view_ && !in_dock_transition_)
 +      contents_web_view_->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
    }
@@ -256,8 +262,9 @@ Same script, same page, only the binary differs (3 runs each, identical results)
 
 | Electron | before | docked | after |
 | --- | --- | --- | --- |
-| 39.8.10 stock | 0 | 0 | **430** |
-| with the patch above | 0 | 0 | **0** |
+| `45.5.0` stock | 0 | 0 | **430** |
+| `39.8.10` stock | 0 | 0 | **430** |
+| with the patch above (`39.8.10` base) | 0 | 0 | **0** |
 
 Pixel-level check as well (`webContents.capturePage()` against a pre-dock baseline): 74.9% of
 pixels differ without the patch, 0.3% with it (0.3% is carousel/animation noise).
