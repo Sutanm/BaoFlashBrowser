@@ -46,9 +46,9 @@ test('标签排序、关闭按钮可见性与鼠标手势', { timeout: 180_000 }
     assert.deepEqual(await labels.allTextContents(), ['第三个页面', '第一个页面', '第二个页面'])
     assert.equal((await snapshot(shell)).activeId, third.id)
 
-    // 关闭按钮按需显示：未选中且未悬停时隐藏。
+    // 关闭按钮常驻：未选中的标签上也不隐藏（2026-11-28 反馈：非活跃标签的 × 不该被藏起来）。
     const closeButton = shell.getByRole('button', { name: '关闭标签页：第一个页面' })
-    assert.equal(await closeButton.evaluate((element) => getComputedStyle(element).opacity), '0')
+    assert.equal(await closeButton.evaluate((element) => getComputedStyle(element).opacity), '1')
     await closeButton.hover()
     assert.equal(await closeButton.evaluate((element) => getComputedStyle(element).opacity), '1')
 

@@ -344,7 +344,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 }
 .hub-row .row-title:focus-visible { outline: none; color: var(--accent-strong); }
 .folder-label { color: var(--text-secondary); }
-/* 行上的删除：平时淡出，悬停/键盘聚焦才亮起来（与标签关闭按钮同一手法）。 */
+/* 行上的删除：平时淡出，悬停/键盘聚焦才亮起来（标签关闭按钮 2026-11-28 改成常驻后，这里仍保持按需）。 */
 .hub-row .row-remove {
   display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
   border-radius: 5px; color: var(--text-secondary); opacity: 0;

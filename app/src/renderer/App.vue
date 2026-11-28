@@ -1749,7 +1749,8 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 /* 齿轮：打开时保持按下色，与飞窗形成「同一块」的视觉延续。 */
 .gear-button { margin-inline-start: 2px; }
 .gear-button[aria-expanded='true'] { color: var(--text-primary); background: var(--surface-pressed); }
-.close-tab { width: 22px; height: 22px; opacity: 0; }
+/* 关闭按钮常驻：不做 hover/选中才淡入，位置在布局里本来就占着，视觉上不再让位。 */
+.close-tab { width: 22px; height: 22px; }
 
 /* 固定标签（架构 §3「标签操作」）：只留站点图标，排在最左，没有关闭按钮。 */
 .tab.pinned { flex: 0 0 auto; min-width: 0; width: 44px; }
@@ -1764,10 +1765,6 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 .tab.sleeping .tab-label { opacity: .55; }
 .muted-mark svg { width: 12px; height: 12px; }
 .tab.selected .muted-mark { color: var(--brand-stroke); }
-.tab:hover .close-tab,
-.tab.selected .close-tab,
-.tab:focus-within .close-tab { opacity: 1; }
-@media (forced-colors: active) { .close-tab { opacity: 1; } }
 .tab:not(.selected) .close-tab:hover {
   color: var(--text-primary);
   background: var(--surface-pressed);
