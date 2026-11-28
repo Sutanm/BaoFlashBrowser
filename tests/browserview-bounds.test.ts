@@ -9,14 +9,14 @@ describe('fixed viewport BrowserView bounds', () => {
   });
 
   it('restores the full viewport width behind the right-side clipping edge', () => {
-    expect(computeBrowserViewBounds({ x: 316, y: 94, width: 964, height: 706 }, 316)).toEqual({
-      x: 316, y: 94, width: 1280, height: 706,
+    expect(computeBrowserViewBounds({ x: 380, y: 94, width: 900, height: 706 }, 380)).toEqual({
+      x: 380, y: 94, width: 1280, height: 706,
     });
   });
 
   it('rounds native bounds and guards empty dimensions', () => {
-    expect(computeBrowserViewBounds({ x: 315.6, y: 94.4, width: 0, height: 0 }, 316)).toEqual({
-      x: 316, y: 94, width: 316, height: 1,
+    expect(computeBrowserViewBounds({ x: 379.6, y: 94.4, width: 0, height: 0 }, 380)).toEqual({
+      x: 380, y: 94, width: 380, height: 1,
     });
   });
 });

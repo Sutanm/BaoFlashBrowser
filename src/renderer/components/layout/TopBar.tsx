@@ -185,6 +185,7 @@ const TopBar: React.FC<TopBarProps> = ({
             <RotateCw className="w-4 h-4" />
           </button>
         )}
+        <RuffleToggle engineMode={flashEngineMode} ruffleSource={ruffleSource} onToggle={onToggleRuffle} />
         <div className="address-shell">
           <input
             ref={addressInputRef}
@@ -197,7 +198,6 @@ const TopBar: React.FC<TopBarProps> = ({
             spellCheck={false}
             autoComplete="off"
           />
-          <RuffleToggle engineMode={flashEngineMode} ruffleSource={ruffleSource} onToggle={onToggleRuffle} />
           <AddressToastHost closeLabel={LL.close()} />
         </div>
         <button onClick={onToggleBookmark} className="btn-icon" title={isBookmarked ? LL.addressbar.bookmarkRemove() : LL.addressbar.bookmarkAdd()}>

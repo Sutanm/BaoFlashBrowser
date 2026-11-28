@@ -119,7 +119,7 @@ const PasswordsPanel: React.FC = () => {
         <input type="password" className="input-text" placeholder={LL.password.setupPlaceholder()} value={setupPwd} onChange={(e) => setSetupPwd(e.target.value)} style={{ width: '100%' }} />
         <input type="password" className="input-text" placeholder={LL.password.confirmPlaceholder()} value={setupPwd2} onChange={(e) => setSetupPwd2(e.target.value)} style={{ width: '100%' }} />
         {setupError && <span className="pwd-error">{setupError}</span>}
-        <button onClick={handleSetup} className="btn-secondary" style={{ width: '100%' }}>{LL.password.setupBtn()}</button>
+        <button onClick={handleSetup} className="pwd-primary-button">{LL.password.setupBtn()}</button>
       </div>
     );
   }
@@ -127,7 +127,12 @@ const PasswordsPanel: React.FC = () => {
   if (!status.unlocked) {
     return (
       <div className="pwd-setup-container">
-        <div className="pwd-settings-bar">
+        <div className="pwd-setup-hero">
+          <span className="pwd-hero-icon"><Key className="w-6 h-6" /></span>
+          <p className="pwd-setup-hero-title">{LL.sidebar.passwords()}</p>
+          <p className="pwd-setup-hero-sub">{LL.password.autoFillHint()}</p>
+        </div>
+        <div className="pwd-enable-row">
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--text-primary)', cursor: 'pointer' }}>
             <input type="checkbox" checked={status.enabled} onChange={handleToggleEnabled} />
             {LL.password.enable()}
@@ -136,7 +141,7 @@ const PasswordsPanel: React.FC = () => {
         <div className="pwd-unlock-row">
           <input type="password" className="input-text" placeholder={LL.password.unlockPlaceholder()} value={unlockPwd}
             onChange={(e) => setUnlockPwd(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleUnlock()} style={{ width: '100%' }} />
-          <button className="btn-secondary" onClick={handleUnlock} style={{ width: '100%' }}>{LL.password.unlockBtn()}</button>
+          <button className="pwd-primary-button" onClick={handleUnlock}>{LL.password.unlockBtn()}</button>
         </div>
         {unlockError && <span className="pwd-error">{LL.password.wrongPassword()}</span>}
       </div>
@@ -149,7 +154,7 @@ const PasswordsPanel: React.FC = () => {
   const hosts = [...grouped.keys()].sort();
 
   return (
-    <div style={{ flex: 1, overflowY: 'auto' }}>
+    <div className="pwd-vault-page">
       <div className="pwd-settings-bar" style={{ borderBottom: '1px solid var(--border-light)' }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--text-primary)', cursor: 'pointer' }}>
           <input type="checkbox" checked={status.enabled} onChange={handleToggleEnabled} /> {LL.password.enable()}
@@ -157,7 +162,11 @@ const PasswordsPanel: React.FC = () => {
         <button className="btn-secondary" onClick={async () => { await api.lock(); setUnlockPwd(''); refreshStatus(); }} style={{ marginLeft: 'auto', fontSize: 12, padding: '2px 8px' }}>{LL.password.lock()}</button>
       </div>
       {hosts.length === 0 ? (
-        <div className="sidebar-empty">{LL.password.empty()}</div>
+        <div className="pwd-empty-state">
+          <span className="pwd-hero-icon"><Key className="w-6 h-6" /></span>
+          <strong>{LL.password.empty()}</strong>
+          <small>{LL.password.notSetupDesc()}</small>
+        </div>
       ) : (
         hosts.map((host) => {
           const items = grouped.get(host)!;

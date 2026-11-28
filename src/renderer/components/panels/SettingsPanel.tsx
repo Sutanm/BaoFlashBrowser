@@ -4,6 +4,9 @@ import { useI18nContext } from '@renderer/i18n/i18n-react';
 import ThemeToggle from './ThemeToggle';
 import type { Settings } from '@shared/types/settings';
 import type { DownloadEngine } from '@shared/types/downloads';
+import { ArrowLeft, ChevronRight, Download, Gauge, Globe2, KeyRound, Palette, Puzzle, Wrench } from 'lucide-react';
+
+type SettingsSection = 'general' | 'engine' | 'scripts' | 'downloads' | 'privacy' | 'appearance' | 'advanced';
 
 interface SettingsPanelProps {
   zoomPercent: number;
@@ -58,6 +61,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
   const [passwordStoreInitialized, setPasswordStoreInitialized] = useState(false);
   const [excludedSitesText, setExcludedSitesText] = useState('');
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
+  const [section, setSection] = useState<SettingsSection | null>(null);
 
   useEffect(() => {
     window.electronAPI?.config?.get().then((cfg) => {
@@ -215,10 +219,47 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
     if (url) onOpenUrl(url, true);
   }, [onOpenUrl]);
 
+  const sections: Array<{ id: SettingsSection; title: string; description: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'general', title: LL.settings.general(), description: LL.settings.restoreSessionHint(), icon: Globe2 },
+    { id: 'engine', title: LL.ruffle.flash(), description: LL.settings.ruffleHint(), icon: Gauge },
+    { id: 'scripts', title: LL.settings.userscriptCapacity.title(), description: LL.settings.userscriptCapacity.hint(), icon: Puzzle },
+    { id: 'downloads', title: LL.settings.download(), description: LL.settings.screenshot.dir(), icon: Download },
+    { id: 'privacy', title: LL.sidebar.passwords(), description: LL.password.autoFillHint(), icon: KeyRound },
+    { id: 'appearance', title: LL.settings.appearance(), description: LL.settings.theme(), icon: Palette },
+    { id: 'advanced', title: LL.settings.diagnostics(), description: LL.settings.diagnosticsHint(), icon: Wrench },
+  ];
+
+  if (section === null) {
+    return (
+      <div className="settings-menu-page">
+        <div className="settings-menu-list">
+          {sections.map(({ id, title, description, icon: Icon }) => (
+            <button key={id} type="button" className="settings-menu-item" onClick={() => setSection(id)}>
+              <span className="settings-menu-icon"><Icon className="w-4 h-4" /></span>
+              <span className="settings-menu-copy"><strong>{title}</strong><small>{description}</small></span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          ))}
+        </div>
+        <div className="settings-theme-preview">
+          <ThemeToggle width={300} height={104} />
+        </div>
+      </div>
+    );
+  }
+
+  const sectionTitle = sections.find((item) => item.id === section)?.title ?? LL.sidebar.settings();
+
   return (
-    <div className="settings-panel">
+    <div className={`settings-panel section-${section}`}>
+      <div className="settings-section-header">
+        <button type="button" className="btn-icon btn-icon-compact" onClick={() => setSection(null)} title={LL.back()}>
+          <ArrowLeft className="w-4 h-4" />
+        </button>
+        <strong>{sectionTitle}</strong>
+      </div>
       <div className="settings-grid">
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-general">
         <div className="panel-card-title">{LL.settings.general()}</div>
         <div className="field">
           <div className="field-label">{LL.settings.homepage()}</div>
@@ -278,7 +319,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         </div>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-engine">
         <div className="panel-card-title">{LL.ruffle.flash()}</div>
         <div className="field">
           <div className="field-label">{LL.settings.spoofVersion()}</div>
@@ -308,7 +349,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         <div className="field-hint">{LL.settings.lowEndModeHint()}</div>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-scripts">
         <div className="panel-card-title">{LL.settings.userscriptCapacity.title()}</div>
         <div className="field-hint" style={{ marginBottom: 8 }}>{LL.settings.userscriptCapacity.hint()}</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
@@ -337,7 +378,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         </div>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-engine">
         <div className="panel-card-title">{LL.settings.ruffle()}</div>
         <div className="field">
           <div className="field-label">{LL.settings.defaultEngine()}</div>
@@ -365,7 +406,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         <div className="field-hint">{LL.settings.ruffleHint()}</div>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-downloads">
         <div className="panel-card-title">{LL.settings.download()}</div>
         <div className="field">
           <div className="field-label">{LL.settings.downloadEngine()}</div>
@@ -380,7 +421,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         </div>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-downloads">
         <div className="panel-card-title">{LL.settings.screenshot.dir()}</div>
         <div className="field">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -398,7 +439,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         </div>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-privacy">
         <div className="panel-card-title">{LL.sidebar.passwords()}</div>
         <label className="field" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
           <span>
@@ -462,7 +503,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         </button>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-appearance">
         <div className="panel-card-title">{LL.settings.appearance()}</div>
         <div className="field" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <span style={{ fontSize: 13, color: 'var(--text-primary)' }}>{LL.settings.zoom()}</span>
@@ -475,14 +516,14 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ zoomPercent, onZoomIn, on
         </div>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-appearance">
         <div className="panel-card-title">{LL.settings.theme()}</div>
         <div className="field">
           <ThemeToggle />
         </div>
       </div>
 
-      <div className="panel-card">
+      <div className="panel-card settings-card settings-card-advanced">
         <div className="panel-card-title">{LL.settings.diagnostics()}</div>
         <button
           onClick={handleOpenSwf}

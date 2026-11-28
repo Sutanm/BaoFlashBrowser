@@ -35,9 +35,9 @@ app.whenReady().then(async () => {
 
     // Opening the library sidebar moves the fixed-size page viewport instead
     // of narrowing it. The right edge is clipped by the native window.
-    first.setBounds({ x: 316, y: 0, width: 640, height: 480 });
+    first.setBounds({ x: 380, y: 0, width: 640, height: 480 });
     const sidebarBounds = first.getBounds();
-    if (sidebarBounds.x !== 316 || sidebarBounds.width !== 640) {
+    if (sidebarBounds.x !== 380 || sidebarBounds.width !== 640) {
       throw new Error(`fixed viewport changed after sidebar shift: ${JSON.stringify(sidebarBounds)}`);
     }
     await Promise.all([load(first, 'first'), load(second, 'second')]);

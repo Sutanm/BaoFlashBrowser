@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import TopBar from './components/layout/TopBar';
 import DrawerSidebar from './components/layout/DrawerSidebar';
-import { isSidebarPanel, SIDEBAR_WIDTH } from './components/layout/DrawerSidebar';
+import { SIDEBAR_WIDTH } from './components/layout/DrawerSidebar';
 import NewTabPage from './components/newtab/NewTabPage';
 import UserscriptsPage from './components/userscripts/UserscriptsPage';
-import PasswordsPanel from './components/panels/PasswordsPanel';
-import SettingsPanel from './components/panels/SettingsPanel';
 import LoadingProgress from './components/overlays/LoadingProgress';
 import FindBar from './components/overlays/FindBar';
 import { useShortcut } from './hooks/useShortcut';
@@ -22,7 +20,6 @@ import TypesafeI18n, { useI18nContext } from './i18n/i18n-react';
 import { loadAllLocales } from './i18n/i18n-util.sync';
 import { isLocale } from './i18n/i18n-util';
 import { computeBrowserViewBounds } from './services/browserview-bounds';
-import { ArrowLeft } from 'lucide-react';
 
 const AppInner: React.FC = () => {
   const { LL, setLocale } = useI18nContext();
@@ -50,11 +47,11 @@ const AppInner: React.FC = () => {
   }, [settings.language, setLocale]);
 
   const [findBarVisible, setFindBarVisible] = useState(false);
-  const lastSidebarPanelRef = useRef<'favorites' | 'history' | 'downloads'>('favorites');
-  const sidebarOpen = isSidebarPanel(activePanel);
+  const lastSidebarPanelRef = useRef<NonNullable<typeof activePanel>>('favorites');
+  const sidebarOpen = activePanel !== null;
 
   useEffect(() => {
-    if (isSidebarPanel(activePanel)) lastSidebarPanelRef.current = activePanel;
+    if (activePanel !== null) lastSidebarPanelRef.current = activePanel;
   }, [activePanel]);
 
   // --- BrowserView bounds ---
@@ -147,10 +144,7 @@ const AppInner: React.FC = () => {
   const isOnNewTab = !activeTab || activeTab.url === 'about:newtab';
   const isOnUserscripts = activeTab?.url === 'about:userscripts';
   const isCrashed = activeTab?.crashed === true;
-  const fullPagePanel = activePanel === 'settings' || activePanel === 'passwords' || activePanel === 'userscripts'
-    ? activePanel
-    : null;
-  const browserViewHidden = isOnNewTab || isOnUserscripts || isCrashed || fullPagePanel !== null;
+  const browserViewHidden = isOnNewTab || isOnUserscripts || isCrashed;
 
   useEffect(() => {
     if (browserViewHidden) window.electronAPI.tab.setBounds(-9999, -9999, 1, 1);
@@ -213,7 +207,6 @@ const AppInner: React.FC = () => {
           currentTitle={activeTab?.title || ''}
           currentFavicon={activeTab?.favicon}
           onOpenUrl={(url, newTab) => {
-            setActivePanel(null);
             if (settings.linkBehavior === 'new-tab' && (newTab || activeTab?.url !== 'about:newtab')) {
               createTab(url);
             } else {
@@ -229,13 +222,13 @@ const AppInner: React.FC = () => {
           downloadCount={activeDownloadCount}
         />
 
-        <div style={{ display: isOnNewTab && !fullPagePanel ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
+        <div style={{ display: isOnNewTab ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
           <NewTabPage onNavigate={handleNavigate} bookmarks={favorites} />
         </div>
-        <div style={{ display: isOnUserscripts && !fullPagePanel ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
+        <div style={{ display: isOnUserscripts ? 'flex' : 'none', flex: '1 1 0%', flexDirection: 'column', minWidth: 0 }}>
           <UserscriptsPage />
         </div>
-        <div style={{ display: isCrashed && !fullPagePanel ? 'flex' : 'none', flex: '1 1 0%', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+        <div style={{ display: isCrashed ? 'flex' : 'none', flex: '1 1 0%', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16, minWidth: 0 }}>
           <div style={{ fontSize: 22, fontWeight: 600 }}>{LL.error.pageCrashed()}</div>
           <button
             type="button"
@@ -254,33 +247,6 @@ const AppInner: React.FC = () => {
           <div id="browserview-area" ref={bvAreaRef} className="browserview-native-area" />
         </div>
 
-        {fullPagePanel && (
-          <section className="internal-page-shell">
-            <header className="internal-page-header">
-              <button type="button" className="btn-icon" onClick={() => setActivePanel(null)} title={LL.back()}>
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-              <strong>
-                {fullPagePanel === 'settings' && LL.sidebar.settings()}
-                {fullPagePanel === 'passwords' && LL.sidebar.passwords()}
-                {fullPagePanel === 'userscripts' && LL.sidebar.userscripts()}
-              </strong>
-            </header>
-            <div className="internal-page-body">
-              {fullPagePanel === 'settings' && (
-                <SettingsPanel
-                  zoomPercent={Math.round((activeTab?.zoomFactor ?? 1) * 100)}
-                  onZoomIn={zoomIn}
-                  onZoomOut={zoomOut}
-                  onZoomReset={zoomReset}
-                  onOpenUrl={(url) => { setActivePanel(null); createTab(url); }}
-                />
-              )}
-              {fullPagePanel === 'passwords' && <PasswordsPanel />}
-              {fullPagePanel === 'userscripts' && <UserscriptsPage />}
-            </div>
-          </section>
-        )}
       </div>
       <LoadingProgress visible={activeTab?.isLoading ?? false} />
     </div>
