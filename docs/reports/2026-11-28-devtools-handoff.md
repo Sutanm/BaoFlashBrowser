@@ -82,7 +82,14 @@ DevTools 的入口、关闭键、语言、停靠记忆、右侧停靠**都已修
 | `1-baseline.png`（开 DevTools 前） | ~1548 / **1032**（绿色导航条与行内容铺到右侧） |
 | `3-closed.png`（关闭后 4 s） | ~952 / **635** ← 内容列停在旧宽度，右侧只剩背景与侧栏 |
 
-**OS 级截图**（`capture_window`，绕开 Electron）与 `capturePage()` 一致 → 不是截图假象，屏幕上就是这样。
+证据图（已入库）：
+
+| 开 DevTools 前（正常） | 关闭后（内容列停在旧宽度） |
+| --- | --- |
+| ![baseline](../evidence/screenshots/2026-11-28-white-edge-baseline.png) | ![closed](../evidence/screenshots/2026-11-28-white-edge-closed.png) |
+
+**OS 级截图**（`capture_window`，绕开 Electron，`docs/evidence/screenshots/2026-11-28-white-edge-os.png`）
+与 `capturePage()` 一致 → 不是截图假象，屏幕上就是这样。
 
 这三套自动判据都被 4399 骗过，写进来免得下次再走一遍：
 
