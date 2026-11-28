@@ -245,9 +245,18 @@ test('DevTools：焦点落进 DevTools 后，F12 仍然能把它关掉', {
 
     await press({ id: pageViewId, keyCode: 'F12' })
     await waitFor(async () => (await opened()) ? true : null, { message: 'F12 没有打开 DevTools' })
-    // 焦点必须已经进了 DevTools——否则这条用例就退化成了"普通关闭"，测不到用户报的那条。
+    /**
+     * 焦点必须**在开面板的后续动作之后仍然**落在 DevTools 里——否则这条用例就退化成了
+     * "普通关闭"，测不到用户报的那条。
+     *
+     * 为什么先等 700 ms：打开后我们会在 150 ms 时摘挂页面视图以刷新嵌入表面
+     * （`refreshPageSurface`），**那一步会把焦点清空**；用户是过一会儿才按第二次 F12 的。
+     * 2026-11-28 实测：不先等就会"用例绿、真机红"——`sendInputEvent` 直接投递到前端 DOM，
+     * 焦点为空也照样"通过"。
+     */
+    await new Promise((done) => setTimeout(done, 700))
     await waitFor(async () => (await focusInDevTools()) ? true : null,
-      { timeout: 10_000, message: '焦点没有进 DevTools，用例前提不成立' })
+      { timeout: 10_000, message: '摘挂视图后焦点没有留在 DevTools 里（F12 会因此没有落点）' })
 
     /**
      * 关闭键是装进 DevTools 前端文档里的（Electron 不为 devtools 的 WebContents 发

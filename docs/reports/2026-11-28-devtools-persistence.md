@@ -213,6 +213,52 @@ EUI 存在: {"EUI":"object","dock":"object","inst":"function"}
 或直接给上游开 issue（复现：Electron + 自绘标题栏 + `WebContentsView` 页面 + 侧停靠 DevTools +
 宽度 1100 的窗口 + 4399 这类有横向溢出的站点）。在当前内核上，**下部停靠是唯一没有白边的选择**。
 
+#### 3.6.2 摘挂视图的修法与其副作用（2026-11-28 晚）
+
+另一个会话按"DevTools 开/关时把页面视图摘下来再挂回去（`refreshPageSurface`）+ 派发一次 `resize`"
+改了白边，代码在工作区（`browser-window.ts`）。它确实跑起来了（日志
+`[devtools] opened/closed: reattached page surface 1100x639`），但**本机上右侧停靠在 1100×760
+的场景仍未消除**：`capturePage()` 上区内容右边界依旧是 686（关后 1 s / 4 s / 7 s 都是 686）。
+所以这条修法在当前树上的有效性**待确认**（可能是不同站点/尺寸下有效），登记在此避免重复验证。
+
+它带来的副作用是确定的，并且已经被用户抓到：**摘挂视图会把焦点清空**，导致"F12 打开后按 F12 关不掉"。
+详见 §3.7（已修）。
+
+### 3.7 摘挂视图会**清空焦点**：F12 打开后按 F12 关不掉（2026-11-28 晚，已修）
+
+§3.6.2 的修法把白边挡了一部分，但引入一个回归：**摘挂视图会把焦点清空**。
+
+实测（`probe-f12-focus.cjs`，前台）：
+
+```text
+基线:               opened=false focus=1（外壳）
+打开后 +400ms:      opened=true  frontId=4  focus=4        ← 正常
+打开后 +900ms:      opened=true  frontId=4  focus=null     ← 150 ms 后摘挂视图，焦点没了
+向焦点发 F12:       opened=true                            ← 没有落点，关不掉
+```
+
+用户看到的就是"F12 打开后，再按 F12 关不掉"。**而且旧用例是绿的**——因为
+`webContents.sendInputEvent` 直接投递到 DevTools 前端的 DOM，焦点为空也照样触发我们的 keydown 钩子。
+这是典型的"用例绿、真机红"。
+
+修法（`browser-window.ts` 的 `refreshPageSurface`）：
+
+1. 摘挂**之前**记下 `webContents.getFocusedWebContents()`，挂回去之后调它的 `focus()`；
+   原来为空就退回页面本身。
+2. 同一窗口内的连续触发**合并**（`devtools-opened` 在 Electron 里会连发两次，实测日志两行），
+   避免连做两遍摘挂 + 两遍焦点恢复。
+
+用例同步收紧：打开后**先等 700 ms**（跨过摘挂），再断言"焦点仍然在 DevTools 里"，然后才按 F12。
+反证：把 `focusedBefore.focus()` 换成空操作 → 用例失败并指名
+`摘挂视图后焦点没有留在 DevTools 里（F12 会因此没有落点）`。
+
+真实按键复验（`SendKeys` 驱动真窗口，不是注入）：
+
+```text
+ 25660 ms  OPEN    focus=null → 26175 ms focus=4   ← 真实 F12 打开，焦点落在 DevTools
+ 30217 ms  CLOSED  focus=4                          ← 真实 F12 再次按下，关掉了
+```
+
 ### 3.2 真实按键时间线（`SendKeys` 驱动真窗口，非注入）
 
 ```text

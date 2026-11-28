@@ -166,6 +166,10 @@ const closingSides = new WeakSet<WebContents>()
 function closeAfterRemembering(contents: WebContents, front: WebContents | null): void {
   if (closingSides.has(contents)) return
   closingSides.add(contents)
+  // 当前前端实例即将销毁：先丢弃旧的运行期观测值，避免原生 X 关闭或
+  // 读不到播报文本时把上一次运行的侧永久覆盖分区 Preferences。
+  const partition = sessionPartition(contents.session) ?? ''
+  observedSides.delete(partition)
   const done = (): void => {
     closingSides.delete(contents)
     if (!contents.isDestroyed() && contents.isDevToolsOpened()) contents.closeDevTools()

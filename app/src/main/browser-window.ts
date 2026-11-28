@@ -1448,24 +1448,47 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
      * 用窗口级 1px 抖动而不是只动视图矩形：页面视口没跟着恢复时，只改视图 `setBounds`
      * 不会触发渲染进程重算（实测 same-bounds 是空操作，±1px 也可能被吞），窗口级改动一定会走完整重排。
      */
-    contents.on('devtools-closed', () => {
-      setTimeout(() => {
-        if (!live() || contents.isDestroyed()) return
-        void contents.executeJavaScript('innerWidth').then((width: unknown) => {
-          if (!live() || contents.isDestroyed() || typeof width !== 'number') return
-          const bounds = view.getBounds()
-          // 正常情况：innerWidth ≈ 视图宽 - 滚动条（0~20 之间）。差出一个数量级才动手。
-          if (width > bounds.width * 0.7) return
-          console.warn(`[devtools] 关闭后页面视口没恢复：innerWidth=${width}，视图宽=${bounds.width}；强制整窗重排`)
-          const [contentWidth, contentHeight] = window.getContentSize()
-          if (contentWidth < 2 || contentHeight < 2) return
-          window.setContentSize(contentWidth - 1, contentHeight)
-          setTimeout(() => {
-            if (!window.isDestroyed()) window.setContentSize(contentWidth, contentHeight)
-          }, 80)
-        }).catch(() => { /* 页面已不可执行（崩溃/导航中）就算了 */ })
+    /**
+     * DevTools 改变原生分割尺寸时，强制刷新页面 WebContentsView 的嵌入表面。
+     *
+     * 合并同一窗口内的连续触发：`devtools-opened` 在 Electron 里**可能连发两次**
+     * （2026-11-28 实测同一次打开打出两行 `opened` 日志），而每次刷新都要摘挂视图 + 还焦点，
+     * 连做两遍会多一次渲染表面重建与焦点抖动。所以这里只保留最后一次。
+     */
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
+    const refreshPageSurface = (reason: string): void => {
+      if (refreshTimer) clearTimeout(refreshTimer)
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined
+        if (!live() || contents.isDestroyed() || window.isDestroyed()) return
+        const bounds = pageBounds(tab)
+        if (bounds.width <= 0 || bounds.height <= 0) return
+        /**
+         * 摘挂视图会**把焦点清空**（2026-11-28 实测：`devtools-opened` 后 150 ms 摘挂页面视图，
+         * 焦点从 DevTools 变成 `getFocusedWebContents() === null`）。焦点一没，按键就没有落点：
+         * 用户看到的就是"F12 打开后按 F12 关不掉"。所以摘挂前后要把焦点原样还回去。
+         */
+        const focusedBefore = webContents.getFocusedWebContents()
+        const mounted = window.contentView.children.includes(view)
+        if (mounted) window.contentView.removeChildView(view)
+        view.setBounds(bounds)
+        window.contentView.addChildView(view)
+        view.setVisible(!tab.error)
+        overlays.setActivePage(contents)
+        if (focusedBefore && !focusedBefore.isDestroyed()) {
+          focusedBefore.focus()
+        } else if (!contents.isDestroyed()) {
+          contents.focus()
+        }
+        console.info(`[devtools] ${reason}: reattached page surface ${bounds.width}x${bounds.height}`)
+        void contents.executeJavaScript(
+          'window.dispatchEvent(new Event("resize")); requestAnimationFrame(() => window.dispatchEvent(new Event("resize")))',
+          true
+        ).catch(() => { /* 页面已不可执行（崩溃/导航中）就算了 */ })
       }, 150)
-    })
+    }
+    contents.on('devtools-opened', () => refreshPageSurface('opened'))
+    contents.on('devtools-closed', () => refreshPageSurface('closed'))
     guardContents(contents, {
       engine: () => tab.engine,
       openerUrl: () => safe(() => contents.getURL(), ''),

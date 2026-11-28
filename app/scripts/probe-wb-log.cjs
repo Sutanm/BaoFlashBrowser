@@ -1,0 +1,32 @@
+const { _electron: electron } = require('playwright')
+const { mkdirSync, rmSync } = require('node:fs')
+const { join, resolve } = require('node:path')
+const { tmpdir } = require('node:os')
+const ROOT = resolve(__dirname, '..')
+const sleep = (ms) => new Promise((d) => setTimeout(d, ms))
+async function main() {
+  const PROFILE = join(tmpdir(), 'bao-wb-log')
+  rmSync(PROFILE, { recursive: true, force: true })
+  mkdirSync(PROFILE, { recursive: true })
+  delete process.env.ELECTRON_RUN_AS_NODE
+  const app = await electron.launch({ executablePath: process.env.ELECTRON_EXEC_PATH, args: [ROOT, `--user-data-dir=${PROFILE}`], timeout: 20000 })
+  const tail = []
+  const onData = (buf) => { const s = String(buf); for (const line of s.split('\n')) if (line.includes('[devtools]')) tail.push(line.trim()) }
+  app.process().stdout?.on('data', onData)
+  app.process().stderr?.on('data', onData)
+  const shell = app.windows().find((p) => p.url().endsWith('/out/renderer/index.html')) ?? await app.waitForEvent('window', { predicate: (p) => p.url().endsWith('/out/renderer/index.html'), timeout: 30000 })
+  const address = shell.getByRole('textbox', { name: '地址栏' })
+  await address.fill('data:text/html,<title>t</title><h1>t</h1>')
+  await address.press('Enter')
+  await sleep(2000)
+  const handle = await app.browserWindow(shell)
+  const pageId = await handle.evaluate((w) => w.contentView.children.filter((c) => c.webContents && c.webContents !== w.webContents)[0].webContents.id)
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).sendInputEvent({ type: 'keyDown', keyCode: 'F12' }), pageId)
+  await sleep(2500)
+  await app.evaluate(({ webContents }) => { const f = webContents.getFocusedWebContents(); if (f) f.sendInputEvent({ type: 'keyDown', keyCode: 'F12' }) })
+  await sleep(2000)
+  console.log('devtools 日志行:', JSON.stringify(tail, null, 1))
+  await app.close().catch(() => {})
+  rmSync(PROFILE, { recursive: true, force: true })
+}
+main().catch((e) => { console.error(e); process.exit(1) })
