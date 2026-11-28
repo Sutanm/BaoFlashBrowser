@@ -267,7 +267,7 @@ E39 里同名函数在 `shell/browser/api/electron_api_web_contents_view.cc` L84
 - 常驻预热（`overlay.prewarm=always`）已实现并成为默认档：在 `window.show()` 之前建好文档，首次点开即为热路径。
 - 完整记录：[2026-11-25-overlay-shared-process-demo.md](../discussions/2026-11-25-overlay-shared-process-demo.md)（§5 原型、§6 切默认与自愈、§7 常驻预热与三档语义）。
 - 注意：早期评审稿 [overlay-shared-process-review.md](../discussions/2026-11-25-overlay-shared-process-review.md) 与提问稿
-  [overlay-experience-question.md](../discussions/2026-11-25-overlay-experience-question.md) 里的「preload 不继承、角色判定要重写、
+  [overlay-experience-question.md](../archive/2026-11-25-overlay-experience-question.md)（**已归档**）里的「preload 不继承、角色判定要重写、
   预热不划算」等前提，已在落地过程中被逐条解决或推翻；读那两篇时以本节的落地结论为准。
 
 **剩余候选**：见 [patch-candidates.md](patch-candidates.md)（未采用补丁登记册，含"何时再看"的触发条件）。当前没有"值得做"的内核补丁；

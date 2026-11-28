@@ -72,7 +72,7 @@
 - 何时再看：上面那条用例在**前台**跑挂时，先按 #52844 定位，再决定是否值得重打 Chromium patch 集。
 - **2026-11-27 补记（两次实测后收窄口径）**：
   1. **这三条都不是"最小化→还原白屏"的修复**。真机探针确认那次白屏是
-     [`layout()` 在最小化期间套用 `getContentSize()=0×0`](../../reports/2026-11-27-host-restore-white-screen.md)
+     [`layout()` 在最小化期间套用 `getContentSize()=0×0`](../reports/2026-11-27-host-restore-white-screen.md)
      导致的应用层缺陷，与 `SetBackgroundThrottling` 无关（页面视图从不调用它）。
   2. **硬规则：页面视图禁止设 `backgroundThrottling:false`**。那是 #52844 / #42378 的入场券
      （隐藏期间关节流 → `WasShown()` 绕过视图 → 表面永不嵌入），而 39 线**永远不会**拿到修复

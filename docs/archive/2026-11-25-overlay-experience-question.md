@@ -1,5 +1,7 @@
-> **历史快照（2026-11-25 22:40 标注）**：这篇是当时为了向外部求建议写的问题稿，**前提已过时**，
-> 结论以 [overlay-shared-process-demo.md](2026-11-25-overlay-shared-process-demo.md) §5–§7 为准。
+> **已归档（2026-11-29）。** 这是当时向外部求建议用的问题稿，**前提已过时**；
+> 结论以 [overlay-shared-process-demo.md](../discussions/2026-11-25-overlay-shared-process-demo.md) §5–§7 为准。
+> 归档说明见 [`archive/README.md`](README.md)。正文保持原样，不再更新。
+>
 > 主要失效点：
 >
 > | 本文说法 | 现在的事实 |

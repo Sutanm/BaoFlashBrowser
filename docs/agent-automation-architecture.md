@@ -1,7 +1,7 @@
 # BaoFlashBrowser Next：Agent 与自动化架构
 
 > **状态：现行权威文档（SSOT）**
-> 生效日期：2026-11-24；最近裁决回填：2026-11-25
+> 生效日期：2026-11-24；最近裁决回填：2026-11-25；**事实基线复核：2026-11-29（`f56d0ad`）**
 > 适用范围：产品定位、浏览器能力接口、Agent、自动化、工作流、CDP、页面感知、坐标系统、任务权限与相关交付顺序。
 
 本文覆盖并取代以下旧结论：
@@ -18,47 +18,61 @@
 
 ### 1.1 项目阶段
 
-截至提交 `f87a769`：
+截至提交 `f56d0ad`（2026-11-29）：
 
 | 里程碑 | 状态 | 说明 |
 | --- | --- | --- |
 | M0 · 可复现的运行时 | **已通过** | 自编译 Electron 39 / Chromium 142 运行时可供应用使用；独立复建与正式发布门禁仍是发布前遗留 |
 | M1 · 浏览器薄切片 | **已验收**（2026-11-23） | 验收对象 `70edb64`；外壳、标签、双引擎、输入、焦点、恢复和成品 smoke 已结项 |
-| M2 · 测试版 | **实施中，尚未整体验收** | `70edb64` 之后的设置、叠加层、插件发现、标签休眠等属于 M2 增量 |
+| M2 · 测试版 | **实施中，尚未整体验收** | `70edb64` 之后的设置、叠加层、插件发现、标签休眠、收藏夹、DevTools 收口等属于 M2 增量；剩余范围见 [m2-beta §3](kickoff/m2-beta.md#3-剩余范围) |
 | M3 · 专项能力 | **未立项、未验收** | CDP Hub、Page Map、自动化运行时和 Agent Host 从本阶段按独立闸门推进 |
 
 M0–M3 是唯一项目里程碑。本文后面的 A0–A6 是 Agent/自动化架构工作流，不是第二套项目阶段。
 
 ### 1.2 已实现能力
 
+> 本节口径：**2026-11-29 按 `f56d0ad` 复核**。只列「正式源码存在 + 有测试或运行证据」的能力；
+> 与 M2 阶段进度的对应关系见 [kickoff/README](kickoff/README.md)。
+
 Next 已实现的主要能力是：
 
-- Electron 39 / Chromium 142 自编译运行时；
+- Electron 39 / Chromium 142 自编译运行时（11 条内核补丁，见[内核补丁记录](kernel/README.md)）；
 - Vue 外壳、WebContentsView 标签、窗口与弹窗；
-- PPAPI / Ruffle 双引擎及切换；
+- PPAPI / Ruffle 双引擎及切换（两阶段切换，切换过程可见）；
 - 全局稳定的标签业务 ID 和 WebContents 绑定代际；
 - 页面、外壳、内部页的 Session 隔离；
 - 沙箱、权限、导航、弹窗和 IPC 发送者校验；
-- SQLite 设置存储、主题/默认引擎/飞窗预热/标签休眠设置和站点引擎规则；
-- `bao://settings` 内部设置页和快捷设置叠加层；
+- SQLite 设置存储（schema v3）、主题/默认引擎/飞窗预热/标签休眠设置和站点引擎规则；
+- `bao://settings` 内部设置页、`bao://newtab` 新标签页、`bao://favorites` 收藏夹管理页，
+  与共用的飞窗（快捷设置 / 引擎面板 / 收藏夹 / 编辑气泡）；
+- **收藏夹**：树形存储（两个永久根 + 任意层级）、地址栏星标与编辑气泡、收藏夹横条、
+  管理页（增删改 / 拖动排序 / 导入 Chrome/Edge 书签 HTML）；
+- 站点图标（favicon）管道与 Chromium 142 的 chrome 尺寸对齐；
 - Flash 插件手动导入与有界自动发现；
 - 后台标签休眠和用户“保持活跃”标记；
 - 标签活动租约：休眠判定的统一权威，`keepAwake` 已映射为 `user` 长期租约，
   标签关闭、窗口关闭与过期均确定性清理（[报告](reports/2026-11-24-activity-lease.md)）；
-- 崩溃恢复：默认正常退出后重启不恢复；异常退出时外壳提示，用户确认后才按会话重建标签
+- 崩溃恢复：默认正常退出后重启不恢复；异常退出时外壳以**叠加层警示气泡**提示，用户确认后才按会话重建标签
   （保留引擎、置顶、静音、`keepAwake`，后台标签以休眠状态恢复）；设置项 `session.startup`
   可改为每次启动都恢复（`continue`）；存储升级到 schema v2
-  （[报告](reports/2026-11-24-session-restore.md)）；
-- 真实输入、Flash、Ruffle、后台窗口和成品包回归测试。
+  （[报告](reports/2026-11-24-session-restore.md)、[气泡](reports/2026-11-26-session-bubble.md)）；
+- **统一能力入口**：外壳 10 类标签动作全部经 `runCapability`（actor / 显式 target / 代际校验 / 结构化调用记录），
+  A1-a–A1-c 已交付（[合同](reports/2026-11-26-capability-contract.md)、[账本](reports/2026-11-26-tab-registry-wiring.md)、
+  [接线](reports/2026-11-26-capability-service.md)）；
+- 标签手势对齐 Chromium：拖拽排序动画、落点分区、拖动期跟随窗口、单标签整窗拖动；
+- DevTools：F12 / `Ctrl+Shift+I` 双入口、停靠侧与语言按分区记忆、右侧停靠（内核 0010/0011）、
+  白边由内核 0012 收口（[ADR-0005](adr/0005-devtools-right-dock-kernel-patch.md)）；
+- 观测底座：外壳渲染线程 100 ms 心跳 + 浮层长任务归因（[报告](reports/2026-11-26-startup-heartbeat.md)）；
+- 单实例运行，二次启动在已运行实例里开新窗口；
+- 真实输入、Flash、Ruffle、后台窗口和成品包回归测试（隐藏全量 37 文件 / 0 失败，unit 399 条）。
 
 这些 M2 增量已经交付并有测试证据，但不代表 M2 整体通过。M2 尚未完成的主要产品项是：
 
-- 书签与历史；
+- 历史（访客记录、查询、清理）——收藏夹已完成，历史未做；
 - 下载策略与 UI；
 - 标签分组与搜索；
 - 完整 i18n；
-- 两阶段引擎切换；
-- 存储清理与异常退出的完整验证；
+- 存储清理的缓存/设置档与异常退出的完整验证；
 - 签名、分发、独立复建、兼容矩阵和正式发布门禁。
 
 ### 1.3 已设计但尚未实现
@@ -68,13 +82,18 @@ Next 已实现的主要能力是：
 - CDP Hub；
 - CDP domain 仲裁与多消费者逻辑会话；
 - OOPIF 自动接管；
-- `navigationId`；
 - Page Map、Target Registry、Surface Registry；
-- TargetRef 和统一坐标平面；
-- 人机共用指代（`TargetRef` 双产出者、`ShellRef`）与交互形态（§6.5、§14.4）；
+- 统一坐标平面（Coordinate Plane）；
+- 人机共用指代**的产出侧**（`TargetRef` 的 `producedBy` 与 `ShellRef` 类型与校验器已在
+  `app/src/shared/capability.ts`，但**没有任何 UI 生产者**；§6.5、§14.4 的交互形态）；
 - Automation Runtime 和 Workflow Runtime；
 - Agent Host、AgentSession、AgentTask；
 - Agent 权限管线、任务审计与模型 Adapter。
+
+> **已实现但容易误记的两项**：`bindingId` / `navigationId` 已经落地并在能力层强制校验
+> （`app/src/main/tab-registry.ts` 的 `TabIdentitySnapshot` + `resolve()`），不再是"待设计"；
+> `TargetRef`/`ShellRef` 的**类型、校验器和合同 harness** 也已存在，缺的只是**产出它们的 UI**。
+> 详见 [能力合同报告](reports/2026-11-26-capability-contract.md) 与 [A1 退出核对](reports/2026-11-26-a1-exit-review.md) §2。
 
 测试代码直接使用 `webContents.debugger` 只能证明输入路径可行，不代表 CDP Hub 已经完成。
 

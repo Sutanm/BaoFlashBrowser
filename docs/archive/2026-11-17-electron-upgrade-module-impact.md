@@ -1,5 +1,10 @@
 # Electron 11 → 38/39（Chromium 138 / 140 / 142）模块影响评估
 
+> **已归档（2026-11-29）。** 这是**迁移开工前**的影响评估，迁移早已完成；文中「`BrowserView` 130 处 /
+> 25 个源文件」等盘点针对的是老项目（Electron 11），不是本仓库。现行技术栈与内核基线见
+> [ADR-0002](../adr/0002-next-stack-baseline.md) 与 [ADR-0003](../adr/0003-kernel-baseline-e39-142.md)。
+> 归档说明见 [`archive/README.md`](README.md)。正文保持原样，不再更新。
+
 - 状态：评估（未实施，不含代码改动）
 - 日期：2026-11-17
 - 基线：`electron 11.5.0` / Chromium `87.0.4280.141`（`package.json` 实测）

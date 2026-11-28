@@ -2,6 +2,8 @@
 
 此目录用于存放 BaoFlashBrowser Next 各阶段的立项、实施与验收记录。M0–M3 是唯一项目里程碑；Agent/自动化工作流的阶段映射见[现行权威架构 §18](../agent-automation-architecture.md#18-交付顺序)。旧架构第 6 节仅保留为 M0/M1 的历史立项依据。
 
+> 文档在哪、哪份算数：先看[文档地图与单一事实源](../README.md)。已失效的历史文档在 [`docs/archive/`](../archive/README.md)。
+
 ## 阶段文件
 
 | 阶段 | 文件 | 状态 |

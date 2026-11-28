@@ -175,12 +175,22 @@ npm run runtime:check
 
 ## 7. 校验清单（新机器就绪的判定）
 
+**先设环境变量**（每个新 PowerShell 窗口都要重设；不设的话每条冒烟用例都会红）：
+
+```powershell
+cd app
+$env:ELECTRON_EXEC_PATH = "$PWD\.runtime\win-x64\electron.exe"
+```
+
 ```powershell
 npm run runtime:check   # ✔ 内核匹配（含 tag）+ ✔ 插件匹配（或明确的告警）
 npm run typecheck       # 通过
-npm run smoke           # 21/21
-npm run pack:win        # 来源校验 5 个文件 + 内核校验通过（可选，验证打包链）
+npm run test:unit       # 28 个文件 / 399 条通过
+npm run smoke           # 37 个文件 / 0 失败（4 并发，约 140 s）
+npm run pack:win        # 来源校验 + 内核校验通过（可选，验证打包链）
 npm run smoke:packaged  # 通过（可选，验证真产物）
 ```
 
-四项全绿即可认为环境就绪。前两项任何一项失败，先回到 §2 的运行时路径排查。
+前四项全绿即可认为环境就绪；任何一项失败，先回到 §2 的运行时路径排查。
+跑测试的完整规范（按改动选范围、新增用例要登记哪两处、失败先看什么）见
+[`app/README.md`](../../app/README.md#跑测试先设环境变量再选范围)。

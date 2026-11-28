@@ -47,7 +47,7 @@
   又把 `render-process-gone` 从同步改成异步（应用依赖该事件做 `rebuild()`），属于无证据的语义变更。
 
 **处置**：撤回（`git reset` 到 `08dac9259e`）。上游原文保留在
-[upstream/upstream-51900-render-process-gone-ordering.patch](../../kernel/upstream/upstream-51900-render-process-gone-ordering.patch) 作参考。
+[upstream/upstream-51900-render-process-gone-ordering.patch](../../../kernel/upstream/upstream-51900-render-process-gone-ordering.patch) 作参考。
 
 ## 二、#51562：探针错了，但补丁仍然不该落
 

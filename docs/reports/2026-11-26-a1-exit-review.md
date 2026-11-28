@@ -38,9 +38,12 @@ A1 的六条退出条件里，**五条有直接证据、一条（harness）达�
 
 ```powershell
 cd app
-npm run typecheck
-npm run test:unit        # 283
-npm run test:data        # 11
 $env:ELECTRON_EXEC_PATH = (Resolve-Path '.runtime\win-x64\electron.exe').Path
-npm run smoke            # 30 个文件，0 失败
+npm run typecheck
+npm run test:unit        # 2026-11-26 实测 283；2026-11-29 复跑 399
+npm run test:data        # 11
+npm run smoke            # 2026-11-26 实测 30 个文件 0 失败；2026-11-29 复跑 37 个文件 0 失败
 ```
+
+> **复核（2026-11-29，提交 `f56d0ad`）**：六条结论全部仍成立，只有计数随时间增长
+> （unit 283 → 399、smoke 30 → 37 文件）。`tab-ops` 里「10 类标签动作恒为 `human-ui`」这条断言仍在跑。

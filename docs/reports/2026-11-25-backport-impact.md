@@ -7,11 +7,11 @@
 
 | 补丁 | 上游 | 改动 | 落在哪 | 用户/团队可感的变化 | 回归风险面 | 覆盖用例 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [0003](0003-51200-hidden-view-drag-regions.patch) | #51200 | +7/−1，1 文件 | `WebContentsView::NonClientHitTest` | 隐藏的 WCV（飞窗）不再把 `app-region: drag` 区贡献给父窗口命中测试 → **飞窗收起后那块区域点击不再拖窗口** | 窗口拖动/命中测试 | `quick-settings`、`titlebar`，探针 `drag-region-e39-repro.js` |
-| [0004](0004-50688-wrappable-deferred-destruction.patch) | #50688 | +34/−3，2 文件 | `gin_helper::Wrappable` / `WrappableBase` | **退出时不再因「WebContents 在 JS 侧被 GC 时析构」而崩溃**（`Invoke in DisallowJavascriptExecutionScope`） | 所有 gin 包装对象的析构时机（全进程级） | 每次冒烟的退出路径；探针 `batch1-scenarios-probe.js` 的 `wrappable-gc` |
-| [0006](0006-53031-detached-view-bounds.patch) | #53031 | +20/−3，2 文件 | `InspectableWebContentsView::Layout` | 视图**不在窗口里**时设 bounds 也会把尺寸传给页面 → **叠加层首次 `setBounds`（早于 `addChildView`）不再得到 0×0 视口** | 视图尺寸传播；叠加层首帧 | `quick-settings`、`overlay-prewarm-hidden`，探针 `probe-detached.js` |
-| [0007](0007-49959-webcontents-clone.patch) | #49959 | +44/−1，3 文件 | `electron_api_web_contents.{cc,h}` + 文档 | **零行为变化**（新增 `clone()`，产品未使用） | 主进程 API 面 +1 个方法 | 无（未接入；clone 语义见 batch3 记录） |
-| [0008](0008-frameless-resize-band-dpi.patch) | 自研 | +16/−2，1 文件 | `FramelessView::ResizingBorderHitTest` | **无边框窗口边缘可抓区 3–4 → 8 物理像素**（150% DPI）；100% DPI 下不变 | 窗口边缘命中测试（含页面四边 8 px） | `startup`/`titlebar`/`tabs` 等点击类用例；探针 `probe-resize-band.js` |
+| [0003](../kernel/0003-51200-hidden-view-drag-regions.patch) | #51200 | +7/−1，1 文件 | `WebContentsView::NonClientHitTest` | 隐藏的 WCV（飞窗）不再把 `app-region: drag` 区贡献给父窗口命中测试 → **飞窗收起后那块区域点击不再拖窗口** | 窗口拖动/命中测试 | `quick-settings`、`titlebar`，探针 `drag-region-e39-repro.js` |
+| [0004](../kernel/0004-50688-wrappable-deferred-destruction.patch) | #50688 | +34/−3，2 文件 | `gin_helper::Wrappable` / `WrappableBase` | **退出时不再因「WebContents 在 JS 侧被 GC 时析构」而崩溃**（`Invoke in DisallowJavascriptExecutionScope`） | 所有 gin 包装对象的析构时机（全进程级） | 每次冒烟的退出路径；探针 `batch1-scenarios-probe.js` 的 `wrappable-gc` |
+| [0006](../kernel/0006-53031-detached-view-bounds.patch) | #53031 | +20/−3，2 文件 | `InspectableWebContentsView::Layout` | 视图**不在窗口里**时设 bounds 也会把尺寸传给页面 → **叠加层首次 `setBounds`（早于 `addChildView`）不再得到 0×0 视口** | 视图尺寸传播；叠加层首帧 | `quick-settings`、`overlay-prewarm-hidden`，探针 `probe-detached.js` |
+| [0007](../kernel/0007-49959-webcontents-clone.patch) | #49959 | +44/−1，3 文件 | `electron_api_web_contents.{cc,h}` + 文档 | **零行为变化**（新增 `clone()`，产品未使用） | 主进程 API 面 +1 个方法 | 无（未接入；clone 语义见 batch3 记录） |
+| [0008](../kernel/0008-frameless-resize-band-dpi.patch) | 自研 | +16/−2，1 文件 | `FramelessView::ResizingBorderHitTest` | **无边框窗口边缘可抓区 3–4 → 8 物理像素**（150% DPI）；100% DPI 下不变 | 窗口边缘命中测试（含页面四边 8 px） | `startup`/`titlebar`/`tabs` 等点击类用例；探针 `probe-resize-band.js` |
 
 合计：`+121/−10`，涉及 8 个内核文件（含 1 个文档）。
 

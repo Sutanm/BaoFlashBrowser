@@ -2,6 +2,23 @@
 
 自编译内核（[142 真机报告 §10.16](../reports/2026-11-21-142-flash-runtime.md)）的补丁序列记录。这里只登记**已验证**的补丁，每条都附构建标识与复现步骤。
 
+## 0. 当前运行时（唯一权威数值）
+
+装机运行时是 `app/.runtime/win-x64/electron.exe`，与 [`app/scripts/runtime-manifest.json`](../../app/scripts/runtime-manifest.json) 逐项对齐（`npm run runtime:check` 校验）：
+
+| 项 | 当前值 |
+| --- | --- |
+| 内核 tag | `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right+rtl-left+page-scroll` |
+| 大小 / SHA-256 | 232,042,496 B / `4F10510524F6476B8F01B3CB49101170B8B61D8CC7C4C2B84E7C975F283A55AA` |
+| 已进入二进制的补丁 | 0001、0002、0003、0004、0006、0007、0008、0009、0010、0011、0012（逐条见下文） |
+| 未采用 | 0005（E39 不触发，原文留档） |
+| 插件 | `pepflashplayer64.dll` 29.0.0.171，SHA-256 `85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F` |
+
+> 本页正文里出现的其余 SHA-256 是**历史构建**的标识（每条补丁落地时那一刻的产物），保留用于追溯；
+> 判断"现在装的是哪个"只看本节与 `runtime-manifest.json`。
+
+## 1. 基线：页面渲染沙箱与 PPAPI 实例化（0001）
+
 | 项 | 值 |
 | --- | --- |
 | 补丁 | [`0001-ppapi-renderer-plugin-path-check.patch`](0001-ppapi-renderer-plugin-path-check.patch) |
@@ -22,7 +39,7 @@
 - 没有 `ppapi` 子进程，`app.getAppMetrics()` 里没有 `Pepper Plugin`；
 - 浏览器日志里连 `PpapiPluginProcessHost::Init()` 的 `Ppapi sandbox on Windows is not supported.` 都没有 —— 插件进程**从未被请求**。
 
-关闭该视图的沙箱（`sandbox: false`，无需进程级 `--no-sandbox`）后一切正常。三组对照（`sandbox` / `--no-sandbox` 的四种组合）见 [M1 增量记录 §3](../reports/2026-11-22-m1-shell-increment.md#3-配置与沙箱例外)。
+关闭该视图的沙箱（`sandbox: false`，无需进程级 `--no-sandbox`）后一切正常。三组对照（`sandbox` / `--no-sandbox` 的四种组合）见 [M1 增量记录 §3](../reports/2026-11-22-m1-shell-increment.md#3-配置与沙箱已修复无例外)。
 
 ## 根因
 
@@ -114,7 +131,8 @@ Windows 实测中，`app.getAppMetrics()` 报告 Pepper Plugin 的 `integrityLev
 构建标识 `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right+rtl-left`。
 `out/Rel/electron.exe` 大小 232,042,496 B、SHA-256 `572EB72FD74DAED6F8DA49613403078733B57DAA4A16AE5785E47A592E507CC3`
 （2026-11-28 18:21 增量编译：`inspectable_web_contents.obj` + 链接；上一版只含 0010 的是 `4644E874…`，
-备份在 `app/.runtime/backup/electron.exe.before-0011`）。
+备份在 `app/.runtime/backup/electron.exe.before-0011`）。**叠上 0012 后的产物即 §0 的
+`4F105105…`（当前运行时）**。
 
 **改什么**：`LoadCompleted()` 里那段 WCO 保护的 `right → undocked` / RTL `left → undocked`，
 在命令行带 `--bao-devtools-dock-right` 时**整段**跳过。
@@ -138,14 +156,19 @@ Windows 实测中，`app.getAppMetrics()` 报告 Pepper Plugin 的 `integrityLev
 | `openDevTools({mode:'right'})` | 停靠右侧，页面视口 1100×673 → 545×673，公告"已停靠至right"（补丁前是"已取消停靠"） |
 | 应用侧 `probe-devtools-modes.cjs` | left / bottom / right 三种侧都按 `mode` 生效 |
 | `node scripts/test.cjs smoke --only=tab-ops --foreground --serial` | 4/4，连跑 3 轮 12/12（含"偏好为 right 时必须真的右侧停靠"） |
-| `node scripts/test.cjs smoke`（隐藏全量） | 36 文件 / 0 失败 |
+| `node scripts/test.cjs smoke`（隐藏全量） | 当时 36 文件 / 0 失败（2026-11-29 复跑为 **37 文件 / 0 失败**，用例随迭代增长） |
 
-**已知未闭环**：侧停靠（左/右）在**窄窗口**下关闭 DevTools 后仍可能留下未重绘的页面（4399 @1100×760
-实测：右/左都出现，下部停靠正常，1600×1000 + 右侧正常）。根因看起来在 Chromium 的停靠/重绘，不在本补丁；
-应用侧试过窗口抖动、视图隐藏/显示、缩放微抖、页面 CSS 重排、`transform` 重建合成层，**都不能修复**。
-判据与证据见[报告 §3.6](../reports/2026-11-28-devtools-persistence.md)，发布门禁用例是
-[`app/tests/smoke/devtools-white-edge.test.cjs`](../../app/tests/smoke/devtools-white-edge.test.cjs)
-（现在 `skip`，闭环后去掉即可）。
+**已知未闭环（已被 0012 收口，见下）**：侧停靠（左/右）在**窄窗口**下关闭 DevTools 后曾留下"右侧一片白"
+（4399 @1100×760 实测：右/左都出现，下部停靠正常，1600×1000 + 右侧正常）。当时判断为"Chromium 的停靠/重绘"
+问题，应用侧试过窗口抖动、视图隐藏/显示、缩放微抖、页面 CSS 重排、`transform` 重建合成层，**都不能修复**。
+
+> **2026-11-28 深夜更正**：上面那段判断是**错的**。白边的真因是页面被**横向滚走**（`window.scrollX`
+> 0→675），不是绘制；"应用侧手段全无效"是因为它们都没在改 `scrollX` 这个量。真正的修法在内核：
+> [`0012-devtools-dock-keeps-page-scroll.patch`](0012-devtools-dock-keeps-page-scroll.patch)（见下文
+> 「DevTools 停靠不再横滚页面」）。回归门禁换成 [`app/tests/smoke/devtools-dock-scroll.test.cjs`](../../app/tests/smoke/devtools-dock-scroll.test.cjs)
+> （判据是 `scrollX`，已做负样本验证；早先那份按像素判的 `devtools-white-edge.test.cjs` 已删）。
+> 判据演变与错误结论的留档见 [handoff §3](../reports/2026-11-28-devtools-handoff.md) 与
+> [ADR-0005「后果」](../adr/0005-devtools-right-dock-kernel-patch.md)。
 
 **账目**：`runtime-manifest.json` 的 `kernel.patches` 曾经漏记 0009（它确实在这个二进制里——
 `cr/src` 的 HEAD 就是 `ab3f164c9d704 fix(ppapi): restore Flash font pipeline`）。现在有了
@@ -200,16 +223,21 @@ E39（`v39.8.10`）已结束支持，官方修复想用只能单条回拣。候�
 
 | 补丁 | 内容 | 状态 |
 | --- | --- | --- |
-| [`0012-devtools-dock-keeps-page-scroll.patch`](0012-devtools-dock-keeps-page-scroll.patch) | 换停靠侧是 `close-then-show`：那一次 `Layout()` 会走"DevTools 未显示"分支把页面设成**整窗宽**（实测 545→1100→545），同时隐藏带焦点的视图把焦点交给页面、Blink 恢复上次聚焦元素并横滚（4399 上 `scrollX` 0→675）。站点又普遍 `html{overflow-x:hidden}`，于是页面停在横向滚动位置，表现为"右侧一片白"。补丁：过渡期间不改页面矩形、并临时把页面视图的 `FocusBehavior` 置 `NEVER`；`InspectableWebContents::CloseDevTools()` 也不再无条件把焦点还给页面 | **已应用并重建**（SHA-256 `4F10510524F6476B8F01B3CB49101170B8B61D8CC7C4C2B84E7C975F283A55AA`）。验证：同一份本地副本 `scrollX` 停靠前/后/关闭后均为 0（负样本 0/675/675），关闭后与基线像素差 74.9%→0.3%；门禁 `app/tests/smoke/devtools-dock-scroll.test.cjs` 已做负样本验证 |
+| [`0012-devtools-dock-keeps-page-scroll.patch`](0012-devtools-dock-keeps-page-scroll.patch) | 换停靠侧是 `close-then-show`：那一次 `Layout()` 会走"DevTools 未显示"分支把页面设成**整窗宽**（实测 545→1100→545），同时隐藏带焦点的视图把焦点交给页面、Blink 恢复上次聚焦元素并横滚（4399 上 `scrollX` 0→675）。站点又普遍 `html{overflow-x:hidden}`，于是页面停在横向滚动位置，表现为"右侧一片白"。补丁：过渡期间不改页面矩形、并临时把页面视图的 `FocusBehavior` 置 `NEVER`；`InspectableWebContents::CloseDevTools()` 也不再无条件把焦点还给页面 | **已应用并重建**（SHA-256 `4F10510524F6476B8F01B3CB49101170B8B61D8CC7C4C2B84E7C975F283A55AA`）。验证：同一份本地副本 `scrollX` 停靠前/后/关闭后均为 0（负样本 0/675/675），关闭后与基线像素差 74.9%→0.3%；门禁 `app/tests/smoke/devtools-dock-scroll.test.cjs` 已做负样本验证。上游已开 [electron#56086](https://github.com/electron/electron/issues/56086)（39.8.10 与 45.5.0 均复现），合入后本补丁可删 |
+
 ### DevTools 右侧停靠的 RTL 修正（0011）
 
 | 补丁 | 内容 | 状态 |
 | --- | --- | --- |
 | [`0011-devtools-dock-right-rtl-left.patch`](0011-devtools-dock-right-rtl-left.patch) | 把 `--bao-devtools-dock-right` 的放行范围从「整段 WCO 保护」收窄到「仅 `right` 分支」，保住 RTL 下 `left` 的保护 | **已应用并重建**（2026-11-28 18:21，增量编译 `inspectable_web_contents.obj` + 链接）。验证：`runtime:check` 哈希匹配；`tab-ops` 的「偏好为 right 时必须真的右侧停靠」仍通过；**RTL 行为 A/B**（`scripts/probe-devtools-rtl.cjs`）：RTL+left → 不停靠（保护生效）、RTL+right → 停靠、LTR+left → 停靠；对旧内核跑第一条得到"停靠了"（0010 的缺陷）。注意 RTL 需要 `locales/ar.pak`，缺 pak 时 `--lang` 会被静默忽略 |
 
-当前分支 `bao/e39-batch4`（`a5693f61ab` → `08dac9259e` → `5faf91f967` → `c244a99d9c` → `353fb66eb0`），构建产物 SHA-256 `0A7C92A9…0D7B1DE3F`，
-已装配进 `app/.runtime/win-x64`（tag `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch1`），
-`runtime:check` 通过、冒烟 0 失败（当时 50 通过；用例数随后续迭代增长，现行期望见 [app/README.md](../../app/README.md)）。增量记录见 [2026-11-25-e39-backport-batch1](../reports/2026-11-25-e39-backport-batch1.md)。
+回拣内核树的提交链：`bao/e39-batch4`（`a5693f61ab` → `08dac9259e` → `5faf91f967` → `c244a99d9c` → `353fb66eb0`），
+之后 `bao/142-265` 线上再叠 0009→0010→0011→0012（`cr/src` HEAD = `ab3f164c9d704` 起的增量编译）。
+现行产物与 tag 见本文 §0；逐批增量记录见
+[batch1](../reports/2026-11-25-e39-backport-batch1.md) · [batch2](../reports/2026-11-25-e39-backport-batch2.md) · [batch3](../reports/2026-11-25-e39-backport-batch3.md) · [batch4](../reports/2026-11-25-e39-backport-batch4.md)。
 
 旧内核整体备份在 `app/.runtime/win-x64-before-e39-batch1`（`5BB2274F…`），`runtime-manifest.json` 的 `fallbackTag` 亦指向它。回退只需换回目录并把 manifest 的 exe 哈希改回去。
 `assemble-dist` → `runtime:prepare` → 更新清单。
+`app/.runtime/` 下还有若干历史目录（`win-x64-before-e39-batch1`、`…-batch2-test`、`…-batch3-test`、
+`win-x64-before-ppapi-process-sandbox`、`win-x64-pre-ppapi-sandbox` 等），它们是回退点，不是现行运行时；
+`ELECTRON_EXEC_PATH` 只应指向 `app/.runtime/win-x64/electron.exe`。

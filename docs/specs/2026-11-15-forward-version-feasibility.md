@@ -3,7 +3,7 @@
 > 评估日期：2026-11-15（**最后一次状态更新：2026-11-17**）
 > 评估对象：在已跑通 **Chromium 138（Electron 37）** 的基础上，继续往高版本推进是否可行、代价多大
 > 方法：在本地完整 git 历史（tag 覆盖到 149）上做**删除面、依赖漂移、IPC 层演化、Blink 稳定性**四项实测
-> 关联文档：[`2026-11-14-electron138-flash-port.md`](2026-11-14-electron138-flash-port.md)、[`2026-11-14-flash-port-ai-runbook.md`](2026-11-14-flash-port-ai-runbook.md)、[`2026-11-17-chromium140-ppapi-revival-ai-guide.md`](2026-11-17-chromium140-ppapi-revival-ai-guide.md)
+> 关联文档：[`2026-11-14-electron138-flash-port.md`](../archive/2026-11-14-electron138-flash-port.md)（已归档）、[`2026-11-14-flash-port-ai-runbook.md`](../archive/2026-11-14-flash-port-ai-runbook.md)（已归档）、[`2026-11-17-chromium140-ppapi-revival-ai-guide.md`](../archive/2026-11-17-chromium140-ppapi-revival-ai-guide.md)（已归档）
 
 > ⚠️ **阅读提示（2026-11-17）**：本文是**按时间追加的运行日志**，早期小节里"卡在××""未出帧"等结论已被后续小节覆盖。
 > **当前状态以 §1.14.11 为准**；每一节若已过时，节首会标注 `> 状态：…`。编号里出现的 `1.14.7b / 1.14.8b` 是当时并行排查留下的分支编号。
@@ -884,7 +884,7 @@ Flash 29 + FlxInvaders: interactive=3, digests=3098cac21a2e / 245eefe2a7d0 / b39
    - `PPB_WebSocket` 目前是桩；`PPB_BrowserFont_Trusted` 已改用 138 原生 `web_font.cc`（真实度量+绘制）。
 4. **环境项**：系统级 `%WINDIR%\SysWOW64\Macromed\Flash\mms.cfg` 需加 `EOLUninstallDisable=1` 才能彻底压掉 Flash 34 的 EOL 提示（需管理员，产品安装期写）。
 
-**16 个阶段、逐文件清单与 25 条错误字典**见 [`2026-11-17-chromium140-ppapi-revival-ai-guide.md`](2026-11-17-chromium140-ppapi-revival-ai-guide.md)。
+**16 个阶段、逐文件清单与 25 条错误字典**见 [`2026-11-17-chromium140-ppapi-revival-ai-guide.md`](../archive/2026-11-17-chromium140-ppapi-revival-ai-guide.md)（已归档，对 142 不适用）。
 
 #### 1.14.12 方案 A 落地（2026-11-18）：FlushAck 改为"帧呈现后"发送
 

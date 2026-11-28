@@ -1,12 +1,12 @@
 # 同一份 Pepper Flash 29 在 Chromium 87 / 自定义 142 上为何显示不同字体？
 
-> **状态：已归档（2026-11-27 结案）。** 本文是问题未解决时的**过程稿**：结论停在"差异定位在两个宿主组合之间"，
+> **状态：已归档（2026-11-27 结案，2026-11-29 迁入 `docs/archive/`）。** 本文是问题未解决时的**过程稿**：结论停在"差异定位在两个宿主组合之间"，
 > 并提出了若干待验证方向（GDI 字体枚举、版本通告、`_sans` 对照等）。这些方向后续被逐条实测否证，
 > 真正的根因是**通用字族被 Electron 39 的字体默认表解析成 `Noto Sans SC`**，以及**插件进程从未初始化
 > Blink 的字体渲染样式**。
 >
-> **现行结论以此为准：[`reports/2026-11-27-flash-font-rendering.md`](reports/2026-11-27-flash-font-rendering.md)。**
-> 内核补丁：[`kernel/0009-ppapi-flash-font-pipeline.patch`](kernel/0009-ppapi-flash-font-pipeline.patch)。
+> **现行结论以此为准：[`reports/2026-11-27-flash-font-rendering.md`](../reports/2026-11-27-flash-font-rendering.md)。**
+> 内核补丁：[`kernel/0009-ppapi-flash-font-pipeline.patch`](../kernel/0009-ppapi-flash-font-pipeline.patch)。
 >
 > 正文保留原样，作为排查过程的记录（其中"补丁未改绘制代码"的判断成立；"需要先比对两份 SWF"的提议
 > 经验证不必要——换掉字体族后观感即恢复，证明文本走宿主接口，与 SWF 内容无关）。
@@ -46,7 +46,7 @@
 
 **没有找到受支持的官方覆盖途径。** [Electron 11.5.0 的注册实现](https://github.com/electron/electron/blob/v11.5.0/shell/app/electron_content_client.cc#L98-L149)把路径和版本分开处理：版本串用于构造插件描述和 `plugin.version`。这段代码并不设置 AVM2 的版本属性。[AS3 文档](https://airsdk.dev/reference/actionscript/3.0/flash/system/Capabilities.html#version)定义 `Capabilities.version` 为正在运行的 Player 平台与版本（Windows 形如 `WIN 29,0,0,171`）。这里给出的是预期格式，不是对本机的读数。
 
-本项目的[注册代码](../app/src/main/plugins.ts#L55-L59)确实传入描述串和版本串；[上方注释](../app/src/main/plugins.ts#L19-L30)称“通告 34 就切到雅黑”。这与这次「改 34 后重启仍是宋体」的实测不符，应视为待证假设，而不是已验证机制。外层页面仍可能根据浏览器插件描述选择不同 SWF 或参数，那是**加载器分支**，不是覆写 Player 属性。仅改通告后字体不变，也不能替代在 SWF 内读版本。本次未修改程序逻辑。
+本项目的[注册代码](../../app/src/main/plugins.ts#L55-L59)确实传入描述串和版本串；[上方注释](../../app/src/main/plugins.ts#L19-L30)称“通告 34 就切到雅黑”。这与这次「改 34 后重启仍是宋体」的实测不符，应视为待证假设，而不是已验证机制。外层页面仍可能根据浏览器插件描述选择不同 SWF 或参数，那是**加载器分支**，不是覆写 Player 属性。仅改通告后字体不变，也不能替代在 SWF 内读版本。本次未修改程序逻辑。
 
 ## 建议的第一轮对照（无需改游戏）
 

@@ -1,9 +1,14 @@
 # Chromium 140 / Electron 38 原生 PPAPI Flash 复活手册（AI 二次实现版）
 
+> **已归档（2026-11-29）。** 140 只是往 142 走的跳板，早已越过；本文的逐文件清单与错误字典
+> 对当前内核（E39.8.10 / Chromium 142）不成立。现行依据见
+> [内核补丁记录](../kernel/README.md) 与 [142 真机报告](../reports/2026-11-21-142-flash-runtime.md)。
+> 归档说明见 [`archive/README.md`](README.md)。正文保持原样，不再更新。
+
 > **目标读者**：另一个 AI 代理（或工程师），要从 138 的 PPAPI 代码出发，在 **Chromium 140 + Electron v38** 上把原生 Flash 重新跑起来，并输出一帧真实 SWF 画面。
 > **本文性质**：可执行 runbook + 逐文件清单 + 错误字典。**每一步都有判定标准**；未通过不要进下一步。
 > **实测状态（2026-11-17）**：✅ 已完成。Flash 29.0.0.171 在 Chromium 140 上完整渲染 `FlxInvaders.swf`（`interactiveFrames=3`，画面为真实游戏）。
-> 背景：[`2026-11-15-forward-version-feasibility.md`](2026-11-15-forward-version-feasibility.md)（可行性/历程）、[`2026-11-14-flash-port-ai-runbook.md`](2026-11-14-flash-port-ai-runbook.md)（138 版手册）。
+> 背景：[`2026-11-15-forward-version-feasibility.md`](../specs/2026-11-15-forward-version-feasibility.md)（可行性/历程）、[`2026-11-14-flash-port-ai-runbook.md`](2026-11-14-flash-port-ai-runbook.md)（138 版手册）。
 
 ---
 

@@ -1,5 +1,10 @@
 # Flash 接入复现手册（AI 读者版）
 
+> **已归档（2026-11-29）。** 本文是 **138** 基线的分步 runbook，按它执行会重建一棵 138 树，
+> 与当前运行时（E39.8.10 / Chromium 142）不兼容。现行重建路径见
+> [内核补丁记录](../kernel/README.md) 与 [开发环境 §5](../kickoff/dev-environment.md#5-慢路径自己重建内核)。
+> 归档说明见 [`archive/README.md`](README.md)。正文保持原样，不再更新。
+
 > 目标读者：**另一个 AI 代理**，在**另一台电脑**上，从零复现"自建 Electron 单内核 + 原生 PPAPI Flash"。
 > 本文是**可执行 runbook**：每一步都给出命令、判定标准和已知失败模式。
 > 配套背景文档：[`2026-11-14-electron138-flash-port.md`](2026-11-14-electron138-flash-port.md)（历程）、[`2026-11-11-qax-chromium102-flash.md`](https://github.com/Sutanm/BaoFlashBrowser/blob/8973e6a5740d0bd0252d1948aec9e4f8ac37eda2/docs/specs/2026-11-11-qax-chromium102-flash.md)（前期调研）。

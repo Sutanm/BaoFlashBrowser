@@ -172,6 +172,6 @@ DEPOT_TOOLS_WIN_TOOLCHAIN=0 ./third_party/ninja/ninja.exe -C out/Rel electron
 
 - 内核补丁：[`docs/kernel/0009-ppapi-flash-font-pipeline.patch`](../kernel/0009-ppapi-flash-font-pipeline.patch)
 - 内核补丁索引：[`docs/kernel/README.md`](../kernel/README.md)
-- 用户侧既有记录：[`docs/flash-device-fonts-win.md`](../flash-device-fonts-win.md)（早于本次定位，结论已被本文件覆盖）
+- 用户侧既有记录：[`docs/archive/2026-11-27-flash-device-fonts-win.md`](../archive/2026-11-27-flash-device-fonts-win.md)（**已归档**；早于本次定位，结论已被本文件覆盖）
 - 日志与截图：`D:\tmp\font-*.log`（`font-bf.log` 含 19852 次字体请求的完整分布；`font-trace.log` 含 GDI patch 零命中证据）
 - 图像测量脚本：`D:\tmp\imgtool\`（`png.js` 自写 PNG 解码、`imports.js` PE 导入表解析）

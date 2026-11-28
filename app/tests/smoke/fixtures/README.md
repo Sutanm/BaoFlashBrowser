@@ -46,5 +46,5 @@ D:\tools\flex-sdk\bin\mxmlc.bat Keyprobe.as   # 产物即 keyprobe.swf
 - 服务器以 `application/x-shockwave-flash` 返回 `.swf`，否则插件不会接管。
 
 样本只验证「插件注册 + SWF 执行 + 变量桥」这一条链路。站点兼容规则、Stage3D 与全屏等
-能力仍按 [142 真机报告 §10.16](../../../docs/reports/2026-11-21-142-flash-runtime.md) 的既有结论
+能力仍按 [142 真机报告 §10.16](../../../../docs/reports/2026-11-21-142-flash-runtime.md) 的既有结论
 和后续增量分别验收。

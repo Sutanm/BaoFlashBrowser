@@ -1,5 +1,10 @@
 # Electron 37 / Chromium 138 单内核 Flash 移植历程
 
+> **已归档（2026-11-29）。** 本文记录的是 **138 基线**的移植历程；当前内核基线是
+> **E39.8.10 / Chromium 142.0.7444.265**（[ADR-0003](../adr/0003-kernel-baseline-e39-142.md)）。
+> 现行依据：[内核补丁记录](../kernel/README.md)、[142 真机报告](../reports/2026-11-21-142-flash-runtime.md)。
+> 归档说明见 [`archive/README.md`](README.md)。正文保持原样，不再更新。
+
 > 记录时间：2026-11-13 晚 ~ 2026-11-14
 > 目标：不用双内核、不用 CEF，在**自建的 Electron**单内核上跑原生 PPAPI Flash
 > 版本策略：138（Electron 37）优先；打不通再回退 132；打通后逐步上探

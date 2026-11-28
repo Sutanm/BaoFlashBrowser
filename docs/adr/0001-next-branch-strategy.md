@@ -2,7 +2,7 @@
 
 - 状态：**已接受**（2026-11-15）
 - 决策人：项目负责人
-- 关联：[`../specs/2026-11-14-electron138-flash-port.md`](../specs/2026-11-14-electron138-flash-port.md)、[`../specs/2026-11-15-forward-version-feasibility.md`](../specs/2026-11-15-forward-version-feasibility.md)
+- 关联：[`../archive/2026-11-14-electron138-flash-port.md`](../archive/2026-11-14-electron138-flash-port.md)（已归档）、[`../specs/2026-11-15-forward-version-feasibility.md`](../specs/2026-11-15-forward-version-feasibility.md)
 
 ## 背景
 

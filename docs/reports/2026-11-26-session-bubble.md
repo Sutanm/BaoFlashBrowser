@@ -69,7 +69,7 @@
 - **语义不同**：飞窗是用户主动打开、点外面就收的面板；气泡是启动时自动出现、必须回答的警示框。
 - **共享载体不共享语义**：同一个视图、同一个渲染进程（共享进程模式下就是外壳的进程），
   所以**不新增进程、不新增 WebContents、零常驻内存增量**——对比"给气泡单开一个
-  `WebContentsView`"独立渲染进程 +114 MB（[11-25 overlay 实测 §5.1](../discussions/2026-11-25-overlay-shared-process-demo.md#L63-L73)）。
+  `WebContentsView`"独立渲染进程 +114 MB（[11-25 overlay 实测 §5.1](../discussions/2026-11-25-overlay-shared-process-demo.md)）。
 
 接线（全部走已有的叠加层通道，不新增 IPC 通道）：
 

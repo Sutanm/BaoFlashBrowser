@@ -80,7 +80,7 @@ E39 适配点：上游用 `gin::ConvertToV8(isolate, wrapper)`，E39 的 `gin_he
 | 本项目（Ruffle 的 `preload/page.js`） | `window.RufflePlayer.version = "0.1.0"`、播放器画布存在 | **`window.RufflePlayer` 为 undefined、`<embed>` 未被替换** |
 
 结论：克隆体拿不到页面 preload，**上游亦然**——属于 Electron 的行为，不是移植缺陷。
-对本品的影响：Ruffle 标签与 PPAPI 标签都不可 clone，故 clone 在页面标签上没有适用场景（详见 [batch3 记录](../../reports/2026-11-25-e39-backport-batch3.md) §3.5）。
+对本品的影响：Ruffle 标签与 PPAPI 标签都不可 clone，故 clone 在页面标签上没有适用场景（详见 [batch3 记录](../../../reports/2026-11-25-e39-backport-batch3.md) §3.5）。
 
 ## 4. 风险与待验证
 

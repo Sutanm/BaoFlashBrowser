@@ -1,7 +1,8 @@
 # M2 实施与验收：测试版
 
 **状态：实施中，尚未整体验收。** 2026-11-23 建立；2026-11-24 按提交 `f87a769` 更新；2026-11-26 按提交
-`0065e56` 回填 11-24 之后的 42 个提交，并重写 A1 进度口径。
+`0065e56` 回填 11-24 之后的 42 个提交，并重写 A1 进度口径；**2026-11-29 按提交 `f56d0ad` 回填 11-26 之后的
+83 个提交**（收藏夹四轮、DevTools 全部收口、拖出与标签手势、单实例、审计修复批次）。
 
 M2 的历史退出口径来自旧架构 §6：书签/历史、会话与下载基础能力通过；存储与清理验证覆盖异常退出；明确兼容矩阵、产物完整性、分发授权、更新及签名处置。现行补充要求见[Agent 与自动化架构 §18](../agent-automation-architecture.md#18-交付顺序)：M2 同步建立 Agent-ready 浏览器能力底座，但不交付正式 Agent。
 
@@ -23,7 +24,7 @@ M2 的历史退出口径来自旧架构 §6：书签/历史、会话与下载基
 | 会话数据清理（存储清理首档） | 已交付；设置页「数据」分区可清除已保存的会话与退出标记，清除后本次运行停止记录、下次启动恢复记录 | [会话恢复报告 §8](../reports/2026-11-24-session-restore.md#8-后续增量同日会话数据清理入口) |
 | 站点引擎规则清理（存储清理第二档） | 已交付；「数据」分区可清除全部「记住的引擎」规则，已打开的标签不重载、来源回到默认，新导航按默认引擎 | [会话恢复报告 §9](../reports/2026-11-24-session-restore.md#9-后续增量同日站点引擎规则清理存储清理第二档) |
 | 新窗口形态对齐 Chrome | 已交付；`target=_blank` 与无 features 的 `window.open` 开新标签，只有带 features 的才开弹窗（保留 `window.opener`），弹窗继续沿用同站限制 | [新窗口形态报告](../reports/2026-11-24-popup-vs-newtab.md) |
-| **两阶段引擎切换** | 已交付；候选 WebContents 准备 → 提交/取消，提交前校验导航代际，候选准备不再无限期占用原视图，失败保留原引擎与原视图。**切换过程可见**（2026-11-27）：候选在准备阶段就挂到旧页上面、旧视图留作退路，引擎面板点档位即关 | `engine-switch` 用例 11 条；[反馈报告](../reports/2026-11-27-engine-switch-feedback.md#7-实施记录2026-11-27)；`c174ca2`、`3c47247`、`9089b9b` |
+| **两阶段引擎切换** | 已交付；候选 WebContents 准备 → 提交/取消，提交前校验导航代际，候选准备不再无限期占用原视图，失败保留原引擎与原视图。**切换过程可见**（2026-11-27）：候选在准备阶段就挂到旧页上面、旧视图留作退路，引擎面板点档位即关 | `engine-switch` 用例 11 条；[反馈报告](../reports/2026-11-27-engine-switch-feedback.md)（§7 实施记录）；`c174ca2`、`3c47247`、`9089b9b` |
 | **休眠硬门禁（ADR-0004）** | 已交付；含 Flash 内容与加载中的标签一律不休眠，判据是帧树 DOM 探测而不是引擎类型；阴性结果不缓存 | [ADR-0004](../adr/0004-liveness-over-memory-reclaim.md)、`a5e5d5a`、`1337064`、`0a53381` |
 | **拖出标签失败回滚** | 已交付；休眠标签拖出失败时按休眠态退回原窗口，不丢标签 | `tearoff` 用例 8 条；`aa46086` |
 | **会话异常退出语义收口** | 已交付；退出标记新增 `pending`（重启中崩溃仍算异常）、零标签投影清掉旧会话、站点规则迁移原子化 | `session-restore` 用例 7 条；`44422fa` |
@@ -33,6 +34,12 @@ M2 的历史退出口径来自旧架构 §6：书签/历史、会话与下载基
 | **窗口控制器判据纯化（A1 前置）** | 已交付；地址/文档身份判断与 Flash 内容判定从 2340 行闭包里抽出为纯模块，行为零变化，Flash 判据从此可被能力层复用（ADR-0004 只允许一份实现） | [判据纯化报告](../reports/2026-11-26-window-extraction.md) |
 | **最小化→还原白屏修复** | 已交付并**真机手动验收通过（2026-11-27）**；`layout()` 在最小化/内容区为 0 时不再套用（`getContentSize()` 返回 `0×0` 会把页面视图压扁，而还原不补发 `resize`），`restore`/`maximize`/`show` 三个事件补一次布局；页面视图**不设** `backgroundThrottling:false`（那是 Electron #52844 的入场券，39 线无此修复） | `host-restore` 用例（前台，先红后绿）；[根因报告](../reports/2026-11-27-host-restore-white-screen.md) |
 | 测试与发布门禁增量 | 已交付部分；并行 smoke、按改动/按名字选跑、构建指纹、PPAPI 沙箱进程断言、来源校验、前台闸门 85/85 | [前台冒烟基线](../reports/2026-11-25-foreground-smoke.md)、`cda66c0` |
+| **收藏夹四轮** | 已交付；存储层（schema v3 文件夹树）→ 星标与编辑气泡 → 收藏夹横条 → `bao://favorites` 管理页（增删改、拖动排序、导入 Chrome/Edge 书签 HTML）；尺寸与 favicon 管道同期对齐 Chromium 142 | [存储层](../reports/2026-11-26-bookmarks-store.md)、[横条](../reports/2026-11-26-bookmark-bar.md)、[管理页](../reports/2026-11-27-favorites-page.md)、[尺寸与图标](../reports/2026-11-26-chrome-metrics-favicon.md)；`bookmarks`/`bookmark-bar`/`favorites`/`favicon` 用例 |
+| **标签手势对齐 Chromium** | 已交付；拖拽排序动画（Transform + FLIP，模型只在松手时变一次）、落点三分区（tabs / chrome / content / outside）、拖动期跟随窗口、按住指回标签栏即时取消、单标签整窗拖动 | [拖出跟随窗口](../reports/2026-11-28-tearoff-follow-window.md)；`tabs`、`tearoff`、`tab-ops` 用例；`d629e4a`、`07ae383`、`c3be5e3` |
+| **DevTools 全部收口** | 已交付；F12 单键入口、停靠侧/语言按分区记忆、焦点在 DevTools 里也能按 F12 关、右侧停靠走内核 0010+0011、白边由内核 0012 根治并换成 `scrollX` 判据的门禁 | [F12](../reports/2026-11-28-devtools-f12.md)、[持久化](../reports/2026-11-28-devtools-persistence.md)、[交接单](../reports/2026-11-28-devtools-handoff.md)、[ADR-0005](../adr/0005-devtools-right-dock-kernel-patch.md)；上游 [electron#56086](https://github.com/electron/electron/issues/56086) |
+| **审计复核与修复批次** | 已交付；主进程 P1/P2 修复（DevTools 归属、拖出回滚、手势归属…）、9 条审计回归用例、白边门禁 | [审计复核](../reports/2026-11-28-audit-verification.md)；`7bf58d6`、`e66b44c` |
+| **单实例与二次启动** | 已交付；`requestSingleInstanceLock`，二次启动在已运行实例里开新窗口（argv 带地址时当首个标签） | `startup` 用例；`c750309` |
+| 测试与发布门禁增量（续） | 已交付部分；隐藏全量 **37 文件 / 0 失败**（4 并发 ≈140 s）、unit **28 文件 / 399 条**、data **11 条** | 本文 §6 |
 
 “已交付”只描述对应增量，不表示 M2 整体通过。
 
@@ -46,14 +53,15 @@ A1 属于当前 M2 的基础工作，采用增量重构。为避免“多线并�
 | A1-a | Capability 合同与纯层：`ActorKind`/`ActionContext`、`BrowserTarget`、`TargetRef`（含 `producedBy`）、`ShellRef`、动作与稳定错误码、结构化调用记录、纯校验器 + 合同 harness | **已交付（2026-11-26）**，见[能力合同报告](../reports/2026-11-26-capability-contract.md) |
 | A1-b | 提取 Tab / Window / BrowsingContext 注册表（只提取 Capability 需要的部分，不做目录式重写） | **TabRegistry 已交付（2026-11-26）**：代际收口（字段已删）+ 生命周期事件；Window/BrowsingContext 注册表移入 A1-c，与第一个消费者一起做（无消费者不建空壳），见[接线报告](../reports/2026-11-26-tab-registry-wiring.md) |
 | A1-c | Capability 服务接线：动作走统一入口、代际可观察、休眠持有租约的标签不被销毁 | **已交付标签动作（2026-11-26）**：统一入口 + 世界快照 + 调用记录落地，外壳 10 类标签动作全部走入口（	ab-menu/snapshot 除外）；ShellRef 解析与两个注册表未接，见[能力入口报告](../reports/2026-11-26-capability-service.md) |
-| A1-d | 外壳 UI 的关键标签动作改走 Capability API | 未开始 |
-| A1-e | A1 退出条件回填与全量验证 | **已核对（2026-11-26）**：六条中五条有直接证据、harness 达成于合同层；遗留项与理由见[退出条件核对](../reports/2026-11-26-a1-exit-review.md) |
+| A1-d | 外壳 UI 的关键标签动作改走 Capability API | **已完成（2026-11-26）**：外壳 10 类标签动作全部经 `runCapability`（`select`/`close`/`duplicate`/`pin`/`mute`/`move`/`navigate`/`reload`/`set-engine`/`tearoff`）；`tab-menu`（原生菜单回调）与 `snapshot` 不走能力层，理由见[能力入口报告](../reports/2026-11-26-capability-service.md)。⚠ 本条曾写成「未开始」，2026-11-29 按代码与 [A1 退出核对](../reports/2026-11-26-a1-exit-review.md) 第 1 条更正 |
+| A1-e | A1 退出条件回填与全量验证 | **已核对（2026-11-26，2026-11-29 复跑一致）**：六条中五条有直接证据、harness 达成于合同层；遗留项与理由见[退出条件核对](../reports/2026-11-26-a1-exit-review.md)。**待 SSOT owner 在 §18-A1 回填最终状态** |
 
-**进度（2026-11-26）**：活动租约已落地（`user` 为唯一生产者，`keepAwake` 映射为无期限
+**进度（2026-11-29）**：活动租约已落地（`user` 为唯一生产者，`keepAwake` 映射为无期限
 `preventsDiscard` 租约，休眠判定统一走 `blocksDiscard()`，标签关闭/窗口关闭/过期均确定性清理），
-见[活动租约报告](../reports/2026-11-24-activity-lease.md)。A1-a 交付了合同与校验器，**但尚未接线**：
-运行时没有任何代码路径导入它，因此对现有行为零影响（这是刻意的——没有消费者的执行器不建空壳）。
-注册表提取、服务接线、UI 适配仍未开始；`session-restore` / `download` / `devtools` / `system`
+见[活动租约报告](../reports/2026-11-24-activity-lease.md)。A1-a（合同与校验器）、A1-b（TabRegistry 账本）、
+A1-c（统一入口接线，外壳 10 类标签动作全部经 `runCapability`）均**已交付并接通**，条件见
+[能力入口报告](../reports/2026-11-26-capability-service.md)；A1-d（UI 适配到新 API）与
+A1-e（退出条件回填与全量验证）的状态见下表。`session-restore` / `download` / `devtools` / `system`
 四种租约 owner 仍只有登记能力，接入时须同时交付 holder 身份与定向清理。
 
 M2 不包含 CDP Hub、Page Map、Automation Runtime、Agent Host、模型 Adapter 或无人值守写操作；这些从 M3 按 A2–A6 独立立项。
@@ -62,7 +70,7 @@ M2 不包含 CDP Hub、Page Map、Automation Runtime、Agent Host、模型 Adapt
 
 | 项目 | 当前状态 | M2 退出要求 |
 | --- | --- | --- |
-| 书签与历史 | 部分完成（2026-11-26）：收藏夹存储层已交付（schema v3 文件夹树、纯层校验、迁移），UI 与历史未做 | SQLite 迁移、查询/清理、外壳入口和回归测试 |
+| 书签与历史 | **收藏夹已完成四轮**（2026-11-27）：存储层 schema v3 文件夹树、星标与编辑气泡、收藏夹横条、`bao://favorites` 管理页（增删改 / 拖动排序 / 导入书签 HTML）、favicon 管道；**历史（访客记录、查询、清理）未做** | SQLite 迁移、查询/清理、外壳入口和回归测试 |
 | 会话恢复 | 已交付崩溃恢复（正常退出不恢复、异常退出提示 + 用户确认）；会话数据清理入口已交付；遗留：滚动/表单/窗口布局不恢复 | 正常退出、异常退出、休眠标签和引擎信息恢复 |
 | 下载 | 当前默认拒绝 | 身份、分区、策略、UI、暂停/恢复和失败语义 |
 | 标签分组与搜索 | 未实现 | 与稳定 tabId、窗口迁移和会话恢复一致 |
@@ -94,7 +102,26 @@ M2 只有同时满足以下条件才能写“已通过”：
 | 证据链接 | — |
 | 遗留事项 | — |
 
-## 6. 挂起（明确不在 M2 本轮开工范围）
+## 6. 复核方式（2026-11-29 实测，作为当前基线）
+
+```powershell
+cd app
+$env:ELECTRON_EXEC_PATH = "$PWD\.runtime\win-x64\electron.exe"   # 不设就每条用例都红
+npm run typecheck                     # 通过
+node scripts/test.cjs unit            # 28 个文件 / 399 条通过，约 2 s
+node scripts/test.cjs data            # 11 条通过，约 20 s
+node scripts/test.cjs smoke           # 37 个文件 / 0 失败，4 并发约 140 s
+```
+
+`smoke` 的用例数随迭代增长，**以 `scripts/test.cjs` 的 `suites.smoke` 数组为准**；
+跑法、选范围与新增用例要登记的三处见 [`app/README.md`](../../app/README.md#跑测试先设环境变量再选范围)。
+
+> 已知抖动（2026-11-29 实测一次）：4 并发全量里 `tabs.test.cjs` 的「拖拽换位按重叠一半判定」偶发
+> `Cannot finish Animation with an infinite target effect end`——是测试辅助函数对**无限循环动画**
+> （标签加载转圈 `throbber-*`）调用 `animation.finish()` 抛错，单跑该文件 9/9 通过。
+> 属测试工具问题，不是产品缺陷；复跑仍现时应改 `dragTabToClientX` 只 finish 有限时长动画。
+
+## 7. 挂起（明确不在 M2 本轮开工范围）
 
 | 项 | 挂起理由 | 解除条件 |
 | --- | --- | --- |
