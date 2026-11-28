@@ -109,13 +109,22 @@ Windows 实测中，`app.getAppMetrics()` 报告 Pepper Plugin 的 `integrityLev
 ## DevTools 右侧停靠（0010）
 
 补丁 [`0010-devtools-dock-right-wco.patch`](0010-devtools-dock-right-wco.patch) 应用于
-`353fb66eb0`（`…e39-batch4` 那棵树），构建标识 `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right`。
-`out/Rel/electron.exe` 大小 232,042,496 B、SHA-256 `4644E874A2E03E0A354A422A1A3E515E1ED2E2D0AC1BBAFD83F1373A0D387257`
-（构建于 2026-11-28，只增量编译了 `inspectable_web_contents.obj` + 链接）。
+`353fb66eb0`（`…e39-batch4` 那棵树），随后又叠了
+[`0011-devtools-dock-right-rtl-left.patch`](0011-devtools-dock-right-rtl-left.patch)（见下）。
+构建标识 `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right+rtl-left`。
+`out/Rel/electron.exe` 大小 232,042,496 B、SHA-256 `572EB72FD74DAED6F8DA49613403078733B57DAA4A16AE5785E47A592E507CC3`
+（2026-11-28 18:21 增量编译：`inspectable_web_contents.obj` + 链接；上一版只含 0010 的是 `4644E874…`，
+备份在 `app/.runtime/backup/electron.exe.before-0011`）。
 
 **改什么**：`LoadCompleted()` 里那段 WCO 保护的 `right → undocked` / RTL `left → undocked`，
-在命令行带 `--bao-devtools-dock-right` 时跳过（`left → undocked` 只在 RTL 下生效，行为不变）。
+在命令行带 `--bao-devtools-dock-right` 时**整段**跳过。
 应用启动时无条件加这个开关（见 `app/src/main/index.ts`），未打补丁的内核会忽略未知开关。
+
+> **2026-11-28 审计更正**：这里原来写「`left → undocked` 只在 RTL 下生效，行为不变」。
+> 前半句对，**后半句错**——开关加在 `if` 的**外层条件**上，所以 RTL 下 `left` 的保护也被一起
+> 跳过了。本机界面是 zh-CN（LTR），跑不出来，但它确实是行为变化。
+> 已由 [`0011-devtools-dock-right-rtl-left.patch`](0011-devtools-dock-right-rtl-left.patch) 修正，
+> 并**已重建进当前 `electron.exe`**（把放行范围收窄到 `right` 分支，`left` 的保护照旧）。
 
 **为什么**：主窗口是 `titleBarStyle: 'hidden'` + `titleBarOverlay`（WCO 开启），Electron 会把 DevTools 的
 `right` 强制改成 `undocked`——"右侧停靠"在应用层永远拿不到，只能靠运行期 `setDockSide` 绕，
@@ -134,7 +143,15 @@ Windows 实测中，`app.getAppMetrics()` 报告 Pepper Plugin 的 `integrityLev
 **已知未闭环**：侧停靠（左/右）在**窄窗口**下关闭 DevTools 后仍可能留下未重绘的页面（4399 @1100×760
 实测：右/左都出现，下部停靠正常，1600×1000 + 右侧正常）。根因看起来在 Chromium 的停靠/重绘，不在本补丁；
 应用侧试过窗口抖动、视图隐藏/显示、缩放微抖、页面 CSS 重排、`transform` 重建合成层，**都不能修复**。
-详见[报告 §3.6](../reports/2026-11-28-devtools-persistence.md)。
+判据与证据见[报告 §3.6](../reports/2026-11-28-devtools-persistence.md)，发布门禁用例是
+[`app/tests/smoke/devtools-white-edge.test.cjs`](../../app/tests/smoke/devtools-white-edge.test.cjs)
+（现在 `skip`，闭环后去掉即可）。
+
+**账目**：`runtime-manifest.json` 的 `kernel.patches` 曾经漏记 0009（它确实在这个二进制里——
+`cr/src` 的 HEAD 就是 `ab3f164c9d704 fix(ppapi): restore Flash font pipeline`）。现在有了
+`npm run kernel:check`（[`app/scripts/kernel-manifest-check.cjs`](../../app/scripts/kernel-manifest-check.cjs)）：
+`docs/kernel/*.patch` 的每一份都必须登记在 `patches` / `pendingPatches` / `unusedPatches` 三选一，
+三者两两不相交，登记的路径必须存在。
 
 **回退**：
 
@@ -178,6 +195,12 @@ E39（`v39.8.10`）已结束支持，官方修复想用只能单条回拣。候�
 另：`#51562`（约束后缩水）**不采用**——真实症状只在 `frame:true + setMaximumSize` 组合，产品路径不触发，
 且补丁依赖 E39 不存在的 `GetRestoredFrameBorderInsets()`。两条判定过程见
 [batch1-recheck.md](../evidence/probes/2026-11-25-upstream-electron-probe/batch1-recheck.md)。
+
+### DevTools 右侧停靠的 RTL 修正（0011）
+
+| 补丁 | 内容 | 状态 |
+| --- | --- | --- |
+| [`0011-devtools-dock-right-rtl-left.patch`](0011-devtools-dock-right-rtl-left.patch) | 把 `--bao-devtools-dock-right` 的放行范围从「整段 WCO 保护」收窄到「仅 `right` 分支」，保住 RTL 下 `left` 的保护 | **已应用并重建**（2026-11-28 18:21，增量编译 `inspectable_web_contents.obj` + 链接）。验证：`runtime:check` 哈希匹配、`tab-ops` 的「偏好为 right 时必须真的右侧停靠」仍通过 |
 
 当前分支 `bao/e39-batch4`（`a5693f61ab` → `08dac9259e` → `5faf91f967` → `c244a99d9c` → `353fb66eb0`），构建产物 SHA-256 `0A7C92A9…0D7B1DE3F`，
 已装配进 `app/.runtime/win-x64`（tag `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch1`），

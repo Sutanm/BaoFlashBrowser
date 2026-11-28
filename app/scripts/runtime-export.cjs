@@ -1,7 +1,8 @@
 const { spawnSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
-const { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } = require('node:fs')
-const { join, relative, resolve } = require('node:path')
+const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs')
+const { join, resolve } = require('node:path')
+const runtimeLayout = require('./runtime-layout.cjs')
 
 /**
  * 导出自编译内核运行时，供其它机器搭建开发环境。
@@ -14,15 +15,31 @@ const { join, relative, resolve } = require('node:path')
  */
 const root = resolve(__dirname, '..')
 const mode = process.argv.includes('--byop') ? 'byop' : 'internal'
-const runtime = join(root, '.runtime', 'win-x64')
+
+/** `--name=value` 形式的参数（只用于脚本间传递，不给终端用户记）。 */
+function argValue(name) {
+  const prefix = `--${name}=`
+  const hit = process.argv.find((arg) => arg.startsWith(prefix))
+  return hit === undefined ? undefined : hit.slice(prefix.length)
+}
+
+/**
+ * `--runtime-root=<dir>` / `--out=<zip>`：往返门禁与二次导出用。
+ *
+ * 默认值保持原样（`.runtime/win-x64` → `dist/runtime-win-x64-<tag>-<mode>.zip`），
+ * 所以手工用法不受影响。门禁**必须**能指定输入与输出，否则它校验的不是本次要发布的东西，
+ * 而且会把开发者已经导出的同名归档删掉（2026-11-28 审计 P2）。
+ */
+const runtime = argValue('runtime-root') ? resolve(argValue('runtime-root')) : join(root, '.runtime', 'win-x64')
+const outOption = argValue('out')
 const plugin = join(runtime, 'pepflashplayer64.dll')
 
 if (!existsSync(join(runtime, 'electron.exe'))) {
-  console.error('缺少 .runtime/win-x64/electron.exe：先按 docs/kickoff/dev-environment.md 准备运行时。')
+  console.error(`缺少 ${join(runtime, 'electron.exe')}：先按 docs/kickoff/dev-environment.md 准备运行时。`)
   process.exit(1)
 }
 if (mode === 'internal' && !existsSync(plugin)) {
-  console.error('internal 包需要 .runtime/win-x64/pepflashplayer64.dll（BYOP 插件请自行放到该目录）。')
+  console.error(`internal 包需要 ${plugin}（BYOP 插件请自行放到该目录）。`)
   console.error('若只想要不含 Adobe 二进制的包，用 --byop。')
   process.exit(1)
 }
@@ -34,34 +51,52 @@ function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex').toUpperCase()
 }
 
-const files = {}
-const skipped = []
-const walk = (dir) => {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name)
-    if (entry.isDirectory()) {
-      walk(path)
-      continue
-    }
-    const rel = relative(runtime, path).replaceAll('\\', '/')
-    if (mode === 'byop' && entry.name === 'pepflashplayer64.dll') {
-      skipped.push(rel)
-      continue
-    }
-    files[rel] = sha256(path)
-  }
+/**
+ * 归档内容 = **白名单**（`scripts/runtime-layout.json`），不是整个目录。
+ *
+ * 2026-11-28 审计 P1：原先 `walk()` 遍历整个 `.runtime/win-x64`，于是内核备份
+ * （`electron.exe.bak` / `electron.exe.before-0010`）与重复嵌套的 `locales/locales/`
+ * （440 个文件 / 108 MB）全都进了归档。白名单同时解决了「归档体积」与「来路可解释」。
+ *
+ * 顺带把 `RUNTIME-MANIFEST.json` 挡在外面（它本来也不在白名单里）：否则二次导出会把它
+ * 按**旧内容**写进 `files` 再覆盖该文件，下一次导入就会报「清单声明了不存在的文件」
+ * （审计 P2，见 `runtime-import.cjs` 的校验顺序）。
+ */
+const profile = mode === 'byop' ? 'public' : 'internal'
+const allowed = runtimeLayout.listAllowed(runtime, profile)
+
+/** 导出前再对一遍仓库清单：来源不对的运行时不该被做成"可分发的归档"。 */
+const problems = []
+for (const rel of allowed) {
+  const key = `.runtime/win-x64/${rel}`
+  const expected = repoManifest.files?.[key]
+  if (!expected) continue
+  const actual = sha256(join(runtime, rel))
+  if (actual !== expected) problems.push(`${rel}\n  期望 ${expected}\n  实际 ${actual}`)
 }
-walk(runtime)
+if (problems.length > 0) {
+  console.error('运行时与仓库清单不一致，拒绝导出：')
+  for (const line of problems) console.error(`  ✘ ${line}`)
+  console.error('换内核/插件后请更新 app/scripts/runtime-manifest.json 并在提交信息里写明来源。')
+  process.exit(1)
+}
+
+const files = {}
+for (const rel of allowed) files[rel] = sha256(join(runtime, rel))
+const skipped = mode === 'byop' && existsSync(plugin) ? ['pepflashplayer64.dll'] : []
+const dropped = runtimeLayout.unexpected(runtime, profile)
+if (dropped.length > 0) {
+  console.warn(`[export] 运行时目录里有 ${dropped.length} 个文件不在白名单，未进归档：${dropped.slice(0, 5).join(', ')}${dropped.length > 5 ? ' …' : ''}`)
+}
 
 const staging = mkdtempSync(join(root, '.runtime', 'export-'))
 try {
-  cpSync(runtime, staging, {
-    recursive: true,
-    filter(path) {
-      if (mode !== 'byop') return true
-      return !path.endsWith('pepflashplayer64.dll')
-    }
-  })
+  // 逐文件复制白名单内容：不再整目录 cpSync，归档里物理上只有该有的东西。
+  for (const rel of allowed) {
+    const to = join(staging, rel)
+    mkdirSync(join(to, '..'), { recursive: true })
+    cpSync(join(runtime, rel), to)
+  }
   const manifest = {
     product: 'BaoFlashBrowser Next · 开发运行时',
     profile: mode,
@@ -79,7 +114,8 @@ try {
 
   const dist = join(root, 'dist')
   mkdirSync(dist, { recursive: true })
-  const zip = join(dist, `runtime-win-x64-${kernelTag}-${mode}.zip`)
+  const zip = outOption ? resolve(outOption) : join(dist, `runtime-win-x64-${kernelTag}-${mode}.zip`)
+  mkdirSync(join(zip, '..'), { recursive: true })
   rmSync(zip, { force: true })
 
   // Windows 自带 Compress-Archive（项目只在 Windows 上构建）

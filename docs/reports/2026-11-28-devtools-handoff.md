@@ -24,10 +24,15 @@ DevTools 的入口、关闭键、语言、停靠记忆、右侧停靠**都已修
 ## 2. 内核状态（已构建并安装）
 
 - 树：`D:\electron-build-142\cr\src`，补丁：`docs/kernel/0010-devtools-dock-right-wco.patch`
-  （`inspectable_web_contents.cc` 的 `LoadCompleted()` 里给 WCO 保护加 `--bao-devtools-dock-right` 开关）。
-- 产物：`out/Rel/electron.exe`，232,042,496 B，SHA-256 `4644E874A2E03E0A354A422A1A3E515E1ED2E2D0AC1BBAFD83F1373A0D387257`。
-- 已装进 `app/.runtime/win-x64/electron.exe`（回退件 `electron.exe.before-0010`）；`.runtime/` 不进 git。
-- `app/scripts/runtime-manifest.json`：tag 加了 `+devtools-dock-right`、patches 加了 0010、exe 哈希已更新。
+  （`inspectable_web_contents.cc` 的 `LoadCompleted()` 里给 WCO 保护加 `--bao-devtools-dock-right` 开关）
+  + [`0011-devtools-dock-right-rtl-left.patch`](../kernel/0011-devtools-dock-right-rtl-left.patch)
+  （把放行范围收窄到 `right` 分支，保住 RTL 下 `left` 的保护）。
+- 产物：`out/Rel/electron.exe`，232,042,496 B，SHA-256 `572EB72FD74DAED6F8DA49613403078733B57DAA4A16AE5785E47A592E507CC3`
+  （2026-11-28 18:21 重建，tag `…+devtools-dock-right+rtl-left`）。
+- 已装进 `app/.runtime/win-x64/electron.exe`（上一版只含 0010 的备份在
+  `app/.runtime/backup/electron.exe.before-0011`，`4644E874…`）；`.runtime/` 不进 git。
+- `app/scripts/runtime-manifest.json`：tag、patches（10 项）、exe 哈希均已同步；
+  `npm run kernel:check` 会检查补丁账目（`docs/kernel/*.patch` 必须登记在 patches/pendingPatches/unusedPatches 之一）。
 - 构建方式（增量只要 2 步，几分钟）：
   ```powershell
   cd D:\electron-build-142\cr\src

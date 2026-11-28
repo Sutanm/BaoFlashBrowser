@@ -1,0 +1,32 @@
+diff --git a/shell/browser/ui/inspectable_web_contents.cc b/shell/browser/ui/inspectable_web_contents.cc
+index 2969631..154f447 100644
+--- a/shell/browser/ui/inspectable_web_contents.cc
++++ b/shell/browser/ui/inspectable_web_contents.cc
+@@ -580,18 +580,25 @@ void InspectableWebContents::LoadCompleted() {
+       // position overlaps with the position of window controls to avoid
+       // broken layout.
+       // BaoFlashBrowser: the WCO guard also swallows an explicit "right" dock,
+       // so a saved right-side dock always reopened as an undocked window and the
+       // user could never keep that choice. We draw the window controls ourselves
+       // and only ask for "right" when the panel can be docked, hence the opt-out.
++      //
++      // The opt-out below is scoped to the "right" branch on purpose. The RTL
++      // "left" guard is a different thing: window controls sit at the PHYSICAL
++      // top-right corner, so an RTL UI that docks DevTools on the left would put
++      // the panel under them. Skipping that guard too (which 0010 did by putting
++      // the switch on the outer condition) silently removed the protection for
++      // RTL users (2026-11-28 audit).
+       const bool allow_right_dock = base::CommandLine::ForCurrentProcess()->HasSwitch(
+           "bao-devtools-dock-right");
+-      if (win && win->IsWindowControlsOverlayEnabled() && !allow_right_dock) {
++      if (win && win->IsWindowControlsOverlayEnabled()) {
+         if (IsAppRTL() && dock_state_ == "left") {
+           dock_state_ = "undocked";
+-        } else if (dock_state_ == "right") {
++        } else if (dock_state_ == "right" && !allow_right_dock) {
+           dock_state_ = "undocked";
+         }
+       }
+     }
+ #endif
+     std::u16string javascript = base::UTF8ToUTF16(

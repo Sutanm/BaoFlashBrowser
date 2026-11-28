@@ -1,0 +1,63 @@
+{
+  "说明": "自编译内核 dist 的文件白名单——打包、运行时归档导出、本地自检三条路共用的单一事实源。规则：只允许列在这里的文件进入产物或归档；内核升级后若出现新文件，构建会因『多余文件』失败，必须在这里显式加一行并写明来源，而不是放宽规则。更换 Electron 大版本时用 `npm run runtime:layout:sync` 生成草案再人工 review。",
+  "files": [
+    "electron.exe",
+    "chrome_100_percent.pak",
+    "chrome_200_percent.pak",
+    "d3dcompiler_47.dll",
+    "dxcompiler.dll",
+    "dxil.dll",
+    "ffmpeg.dll",
+    "icudtl.dat",
+    "libEGL.dll",
+    "libGLESv2.dll",
+    "msvcp140.dll",
+    "msvcp140_atomic_wait.dll",
+    "resources.pak",
+    "snapshot_blob.bin",
+    "v8_context_snapshot.bin",
+    "vccorlib140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "vk_swiftshader.dll",
+    "vk_swiftshader_icd.json",
+    "vulkan-1.dll",
+    "resources/default_app.asar",
+    "angledata/VkICD_mock_icd.json",
+    "hyphen-data/manifest.json",
+    "pepflashplayer64.dll"
+  ],
+  "备注": "pepflashplayer64.dll 是 BYOP 素材：internal 包要求它存在，public 包（BYOP）按 profileExclude 剔除。",
+  "globs": [
+    "locales/*.pak",
+    "locales/*.pak.info"
+  ],
+  "required": [
+    "electron.exe",
+    "resources/default_app.asar"
+  ],
+  "requiredGlobs": [
+    "locales/*.pak"
+  ],
+  "profileExclude": {
+    "public": [
+      "pepflashplayer64.dll"
+    ]
+  },
+  "forbiddenBasenames": [
+    "*.bak",
+    "*.before-*",
+    "*.old",
+    "*.orig",
+    "RUNTIME-MANIFEST.json"
+  ],
+  "forbiddenPaths": [
+    "README.md"
+  ],
+  "forbiddenPrefixes": [
+    "locales/locales/",
+    "angledata/angledata/",
+    "hyphen-data/hyphen-data/"
+  ],
+  "禁止说明": "forbidden* 是第二道闸：它拦的是『就算白名单写错也不该进产物』的东西（内核备份、归档清单、重复嵌套目录）。按三种粒度表达，别混用：forbiddenBasenames 任意层级都拦（`.bak` 出现在哪里都可疑）；forbiddenPaths 只拦**包根**那个确切路径（运行时目录的 README 会落到包根，而 `licenses/README.md` 是合法许可文件）；forbiddenPrefixes 拦整棵重复嵌套目录。"
+}

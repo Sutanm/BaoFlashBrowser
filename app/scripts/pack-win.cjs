@@ -3,27 +3,9 @@ const { createHash } = require('node:crypto')
 const { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs')
 const { dirname, join, resolve } = require('node:path')
 const { build } = require('./build.cjs')
+const runtimeLayout = require('./runtime-layout.cjs')
 
 build()
-
-/**
- * 发布门禁（2026-11-26 审计）：**导出物必须能被导入脚本装回来**。
- *
- * 两种 profile 各跑一次往返（export → import → 校验关键件 → 清理），只校验「关键件」与
- * 「包完整性」两份契约，不碰开发者正在用的 `.runtime/win-x64`。慢（约 1–2 分钟），但比发布
- * 一个装不回来的归档便宜——上一版两种归档都装不回来，而"导出成功"给了相反的暗示。
- * 没有自编译运行时的机器上，脚本自己会跳过并返回 0。
- */
-if (process.env.BAO_SKIP_RUNTIME_ROUNDTRIP !== '1') {
-  const roundtrip = spawnSync(process.execPath, [join(__dirname, 'runtime-roundtrip.cjs')], {
-    stdio: 'inherit',
-    windowsHide: true
-  })
-  if (roundtrip.status !== 0) {
-    console.error('运行时归档往返校验失败：导出物装不回来，拒绝打包。')
-    process.exit(roundtrip.status ?? 1)
-  }
-}
 
 const root = resolve(__dirname, '..')
 const dist = join(root, 'dist')
@@ -121,10 +103,40 @@ if (PROFILE === 'internal' && signingRequested && process.env.BAO_ALLOW_SIGN_INT
 console.log(`[pack] profile=${PROFILE}${signingRequested ? '（已请求签名）' : ''}`)
 
 /** 插件是 BYOP 素材：内部包需要它，公开包必须把它剔掉。 */
-const plugin = join(root, '.runtime', 'win-x64', 'pepflashplayer64.dll')
+const runtimeDir = manifestSource.runtimeDir
+const plugin = join(runtimeDir, 'pepflashplayer64.dll')
 if (PROFILE === 'internal' && !existsSync(plugin)) {
-  console.error('缺少 .runtime/win-x64/pepflashplayer64.dll，先运行 npm run runtime:prepare。')
+  console.error(`缺少 ${plugin}，先运行 npm run runtime:prepare。`)
   process.exit(1)
+}
+
+/**
+ * 发布门禁（2026-11-26 审计；2026-11-28 审计 P2 重做）：**导出物必须能被导入脚本装回来**。
+ *
+ * 位置和参数都是这次重做的重点：
+ * - 必须放在 `PROFILE` 与 `verifyProvenance()` **之后**——否则它对着 `.runtime/win-x64`
+ *   验了半天，真正要打包的却是 `ELECTRON_EXEC_PATH` 指的另一个目录；
+ * - 必须把 `--runtime-root` 与 `--profile` 传下去，并带 `--require`：目录不存在时**失败**
+ *   而不是"跳过并返回 0"（旧实现让这道门禁在缺运行时的机器上一直空转）；
+ * - 归档落在临时目录里（脚本自己 mkdtemp），不再删/覆盖 `dist/` 里已有的同名归档。
+ *
+ * 慢（约 2–3 分钟，含二次往返），但比发布一个装不回来的归档便宜。
+ */
+if (process.env.BAO_SKIP_RUNTIME_ROUNDTRIP !== '1') {
+  console.log(`[pack] 运行时归档往返校验（profile=${PROFILE}，目录 ${runtimeDir}）`)
+  const roundtrip = spawnSync(process.execPath, [
+    join(__dirname, 'runtime-roundtrip.cjs'),
+    `--profile=${PROFILE}`,
+    `--runtime-root=${runtimeDir}`,
+    '--require'
+  ], {
+    stdio: 'inherit',
+    windowsHide: true
+  })
+  if (roundtrip.status !== 0) {
+    console.error('运行时归档往返校验失败：导出物装不回来，拒绝打包。')
+    process.exit(roundtrip.status ?? 1)
+  }
 }
 
 /**
@@ -139,6 +151,47 @@ if (!existsSync(electronExecutable)) {
   console.error(`找不到自编译 Electron：${electronExecutable}，先运行 npm run runtime:prepare。`)
   process.exit(1)
 }
+if (dirname(resolve(electronExecutable)) !== resolve(runtimeDir)) {
+  console.error(`[pack] 来源校验目录与 ELECTRON_EXEC_PATH 不是同一个：${runtimeDir} vs ${dirname(electronExecutable)}`)
+  process.exit(1)
+}
+
+/**
+ * 干净 staging（2026-11-28 审计 P1）。
+ *
+ * electron-builder 的 `electronDist` 是**整目录复制**：来源目录里有什么，产物里就有什么。
+ * 于是内核备份（`electron.exe.bak` / `electron.exe.before-0010`）和一整份重复嵌套的
+ * `locales/locales/`（实测 445 个文件）都会进公开包——而所有既有门禁都只检查
+ * 「清单里声明过的文件」，看不见多出来的东西。
+ *
+ * 这里先按 `scripts/runtime-layout.json` 的白名单造一份干净目录，让 electron-builder
+ * 物理上只可能看到白名单文件。产物因此**不需要事后清理**，中间态也是可审计的。
+ *
+ * 注意：staging 路径只通过 spawnSync 的 `env` 传下去，**不能**写回 `process.env`——
+ * `verifyProvenance()` 是读 `process.env.ELECTRON_EXEC_PATH` 决定校验哪个目录的。
+ */
+const staging = join(root, '.cache', 'runtime-staging', PROFILE)
+const staged = runtimeLayout.stageInto(runtimeDir, staging, PROFILE)
+const stagedMissing = runtimeLayout.missingRequired(staging, PROFILE)
+if (stagedMissing.length > 0) {
+  console.error(`[pack] 白名单必需的运行时文件缺失：\n${stagedMissing.join('\n')}`)
+  console.error('[pack] 检查 scripts/runtime-layout.json 与 .runtime 目录；换内核后新增的文件要显式加进白名单。')
+  process.exit(1)
+}
+const stagedExecutable = join(staging, 'electron.exe')
+if (!existsSync(stagedExecutable)) {
+  console.error(`[pack] staging 里没有 electron.exe：${staging}`)
+  process.exit(1)
+}
+// 体积先记下来：打包结束后 staging 就被删了（见 spawnSync 之后）。
+const stagedSize = statSync(stagedExecutable).size
+console.log(`[pack] 干净 staging：${staged.files.length} 个文件 / ${(staged.bytes / 1024 / 1024).toFixed(0)} MB（目录 ${staging}）`)
+const dropped = runtimeLayout.unexpected(runtimeDir, PROFILE)
+if (dropped.length > 0) {
+  // 只提示不失败：开发机上有备份件是正常流程（见 docs/reports/2026-11-28-devtools-handoff.md §2）。
+  // 真要它失败请跑 `npm run runtime:check`。
+  console.warn(`[pack] 来源目录里 ${dropped.length} 个文件不在白名单，已被排除（不会进产物）：${dropped.slice(0, 5).join(', ')}${dropped.length > 5 ? ' …' : ''}`)
+}
 
 const result = spawnSync(process.execPath, [
   require.resolve('electron-builder/cli.js'),
@@ -150,17 +203,22 @@ const result = spawnSync(process.execPath, [
   stdio: 'inherit',
   // 隐藏宿主里跑时不要弹出控制台窗口。
   windowsHide: true,
-  env: { ...process.env, ELECTRON_EXEC_PATH: electronExecutable }
+  // 只把 staging 路径传下去（见上面的注释：不能写回 process.env）。
+  env: { ...process.env, ELECTRON_EXEC_PATH: stagedExecutable }
 })
+
+// 打包读完即弃：staging 有 400+ MB，留着没有价值，删掉免得磁盘上多一份运行时。
+rmSync(staging, { recursive: true, force: true })
+rmSync(join(root, '.cache', 'runtime-staging'), { recursive: true, force: true })
 
 if (result.error) throw result.error
 process.exitCode = result.status ?? 1
 if (result.status !== 0) process.exit()
 
-/** 产物自检：内核来源、插件唯一性、许可文件。 */
+/** 产物自检：内核来源、插件唯一性、许可文件、白名单黑名单。 */
 const unpacked = join(output, 'win-unpacked')
 const packaged = join(unpacked, 'BaoFlashBrowser Next.exe')
-const runtimeSize = statSync(electronExecutable).size
+const runtimeSize = stagedSize
 const packagedSize = statSync(packaged).size
 // PE 资源写入会让产物与运行时差几十字节到几 KB；差到 MB 级说明换了内核。
 // 签名/资源编辑会改变 PE 体积，有证书时放宽到 1MB。
@@ -170,6 +228,18 @@ if (Math.abs(packagedSize - runtimeSize) > sizeTolerance) {
     `打包产物不是自编译内核：运行时 ${runtimeSize} 字节，产物 ${packagedSize} 字节。` +
     ' 请确认 ELECTRON_EXEC_PATH 指向自编译 Electron。'
   )
+  process.exit(1)
+}
+
+/**
+ * 白名单黑名单闸（2026-11-28 审计 P1）：产物里**不允许**出现内核备份、运行时清单、
+ * 重复嵌套目录。staging 已经让这些文件进不来，所以这里是第二道闸——它同时防住
+ * 「白名单被放宽」与「electron-builder 自己带进来」两种情况。
+ */
+const junk = runtimeLayout.assertClean(unpacked)
+if (junk.length > 0) {
+  console.error(`产物包含不该发布的东西：\n${junk.join('\n')}`)
+  console.error('检查 scripts/runtime-layout.json 的 forbidden* 与 staging 流程。')
   process.exit(1)
 }
 
@@ -183,8 +253,8 @@ const walk = (dir) => {
 }
 walk(unpacked)
 if (PROFILE === 'public') {
-  // BYOP：公开包不带任何 Adobe 二进制。electron-builder 会把内核 dist 目录整体复制过来，
-  // 插件就是随内核目录进来的，所以在打完之后剔除并断言清零。
+  // BYOP：公开包不带任何 Adobe 二进制。现在插件在 staging 阶段就被剔掉了，所以这里
+  // 期望**零份**；仍然是删除 + 清零断言两步，防的是「白名单或 profileExclude 被改错」。
   for (const copy of pluginCopies) rmSync(copy, { force: true })
   const leftover = []
   const rescan = (dir) => {
@@ -244,6 +314,21 @@ function signatureStatus(exe) {
   }
 }
 const signature = signatureStatus(packaged)
+/**
+ * 公开包必须**真的签名有效**才允许产出（2026-11-28 审计）。
+ *
+ * 旧实现只把 `Authenticode=NotSigned` 写进 `manifest.releaseBlockers` 然后照样成功退出，
+ * 于是「功能 smoke 全绿」很容易被读成「可以发布」——而实际产物根本没有签名。
+ * 发布门禁的意义就在于：不满足条件时**构建失败**，而不是留下一条谁都不会去读的清单文字。
+ *
+ * 内部预览（`BAO_ALLOW_UNSIGNED_PUBLIC=1`）仍然放行，但会继续把这一条写进 releaseBlockers。
+ */
+if (PROFILE === 'public' && signature.verified !== true && process.env.BAO_ALLOW_UNSIGNED_PUBLIC !== '1') {
+  console.error(`[pack] 公开包未通过 Authenticode 验证（${signature.status}），拒绝产出。`)
+  console.error('[pack] 提供 WIN_CSC_LINK / CSC_LINK 并确保证书链完整有效；')
+  console.error('[pack] 仅供内部预览时可设置 BAO_ALLOW_UNSIGNED_PUBLIC=1（产物仍会标注 releaseBlockers）。')
+  process.exit(1)
+}
 const manifest = {
   product: 'BaoFlashBrowser Next',
   profile: PROFILE,

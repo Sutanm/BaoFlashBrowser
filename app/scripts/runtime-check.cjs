@@ -1,6 +1,7 @@
 const { createHash } = require('node:crypto')
 const { existsSync, readFileSync, statSync } = require('node:fs')
 const { join, resolve } = require('node:path')
+const runtimeLayout = require('./runtime-layout.cjs')
 
 /**
  * 本地开发环境的自检（换机器 / 重装 / 拉新分支后先跑这个）。
@@ -57,12 +58,68 @@ if (!existsSync(plugin)) {
   }
 }
 
+/**
+ * 白名单自检（2026-11-28 审计 P1）。
+ *
+ * 本文件原来是「只检查清单里声明过的文件」，所以 `.runtime/win-x64` 里多出来的
+ * `electron.exe.bak` / `electron.exe.before-0010` / 重复嵌套的 `locales/locales/`
+ * 全都看不见——而它们会被整目录复制进产物与归档。
+ *
+ * 现在反向枚举一遍，并按「能不能一眼看懂」聚合成摘要（否则重复嵌套目录会刷 440 行）：
+ * - 命中 `forbidden*`（内核备份、运行时清单、重复嵌套目录）→ **失败**，这是会污染产物的一类；
+ * - 其余不在白名单的文件 → **警告**，提示要么删掉、要么显式加进 `runtime-layout.json`。
+ */
+const runtimeDir = join(root, '.runtime', 'win-x64')
+let runtimeUnusable = !existsSync(runtime)
+if (existsSync(runtimeDir)) {
+  const forbidden = runtimeLayout.forbidden(runtimeDir)
+  const forbiddenSet = new Set(forbidden)
+  const extra = runtimeLayout.unexpected(runtimeDir).filter((rel) => !forbiddenSet.has(rel))
+  const missing = runtimeLayout.missingRequired(runtimeDir)
+
+  /** 把「嵌套目录」折叠成一行：locales/locales/（440 项）。 */
+  const prefixes = (runtimeLayout.layout.forbiddenPrefixes ?? []).map((prefix) => prefix.replaceAll('\\', '/'))
+  const grouped = []
+  const loose = []
+  for (const rel of forbidden) {
+    const prefix = prefixes.find((entry) => rel.startsWith(entry))
+    if (prefix) {
+      const bucket = grouped.find((entry) => entry.prefix === prefix)
+      if (bucket) bucket.count += 1
+      else grouped.push({ prefix, count: 1 })
+    } else {
+      loose.push(rel)
+    }
+  }
+
+  if (loose.length > 0 || grouped.length > 0) {
+    const detail = [
+      ...loose.slice(0, 6).map((rel) => `    ${rel}`),
+      ...(loose.length > 6 ? [`    …（另有 ${loose.length - 6} 个同类文件）`] : []),
+      ...grouped.map((entry) => `    ${entry.prefix}（重复嵌套目录，${entry.count} 项）`)
+    ].join('\n')
+    problems.push(
+      `运行时目录里有 ${forbidden.length} 个不该存在的文件——它们会被整目录复制进产物与归档：\n${detail}\n` +
+      '  内核备份请移到 .runtime/backup/；重复嵌套目录可直接删除。'
+    )
+  }
+  for (const rel of missing) problems.push(`运行时缺少必需文件：${rel}`)
+  if (extra.length > 0) {
+    warnings.push(
+      `运行时目录里有 ${extra.length} 个文件不在白名单（不会进产物，建议删掉或加进 scripts/runtime-layout.json）：\n    ` +
+      extra.slice(0, 5).join('\n    ') + (extra.length > 5 ? `\n    …（另有 ${extra.length - 5} 项）` : '')
+    )
+  }
+  if (forbidden.length === 0 && missing.length === 0) lines.push('运行时目录只有白名单文件（无内核备份/重复嵌套目录）')
+}
+
 for (const line of lines) console.log(`  ✔ ${line}`)
 for (const line of warnings) console.warn(`  ! ${line}`)
 for (const line of problems) console.error(`  ✘ ${line}`)
 
 if (problems.length > 0) {
-  console.error(`
+  if (runtimeUnusable) {
+    console.error(`
 本地运行时不可用。两种恢复方式：
 
 A. 从已有环境的机器复制（推荐，几分钟）
@@ -77,6 +134,9 @@ B. 自己重建内核（数小时，需要 VS BuildTools + depot_tools + 约 100
 
 细节见 docs/kickoff/dev-environment.md。
 `)
+  } else {
+    console.error('\n运行时本身可用，但目录内容不合规（见上面 ✘）。修好这几项再打包；它会影响产物与归档的内容。')
+  }
   process.exit(1)
 }
 
