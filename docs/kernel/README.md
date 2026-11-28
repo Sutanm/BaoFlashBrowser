@@ -200,7 +200,7 @@ E39（`v39.8.10`）已结束支持，官方修复想用只能单条回拣。候�
 
 | 补丁 | 内容 | 状态 |
 | --- | --- | --- |
-| [`0011-devtools-dock-right-rtl-left.patch`](0011-devtools-dock-right-rtl-left.patch) | 把 `--bao-devtools-dock-right` 的放行范围从「整段 WCO 保护」收窄到「仅 `right` 分支」，保住 RTL 下 `left` 的保护 | **已应用并重建**（2026-11-28 18:21，增量编译 `inspectable_web_contents.obj` + 链接）。验证：`runtime:check` 哈希匹配、`tab-ops` 的「偏好为 right 时必须真的右侧停靠」仍通过 |
+| [`0011-devtools-dock-right-rtl-left.patch`](0011-devtools-dock-right-rtl-left.patch) | 把 `--bao-devtools-dock-right` 的放行范围从「整段 WCO 保护」收窄到「仅 `right` 分支」，保住 RTL 下 `left` 的保护 | **已应用并重建**（2026-11-28 18:21，增量编译 `inspectable_web_contents.obj` + 链接）。验证：`runtime:check` 哈希匹配；`tab-ops` 的「偏好为 right 时必须真的右侧停靠」仍通过；**RTL 行为 A/B**（`scripts/probe-devtools-rtl.cjs`）：RTL+left → 不停靠（保护生效）、RTL+right → 停靠、LTR+left → 停靠；对旧内核跑第一条得到"停靠了"（0010 的缺陷）。注意 RTL 需要 `locales/ar.pak`，缺 pak 时 `--lang` 会被静默忽略 |
 
 当前分支 `bao/e39-batch4`（`a5693f61ab` → `08dac9259e` → `5faf91f967` → `c244a99d9c` → `353fb66eb0`），构建产物 SHA-256 `0A7C92A9…0D7B1DE3F`，
 已装配进 `app/.runtime/win-x64`（tag `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch1`），

@@ -143,9 +143,21 @@ node scripts/probe-white-edge.cjs --hold=45000    # 收尾后停住，供 OS 级
 3. **继续查嵌入层**：需要对 Chromium 合成器/`SurfaceEmbed` 做更强的手段（重新 attach 一个新
    `WebContentsView` 会丢页面状态，对 Flash 浏览器不可接受），成本最高。
 
-**RTL 那条与白边无关**：`--lang=ar` 与 `--force-ui-direction=rtl` 在本机都**不能**让 `IsAppRTL()`
-变真（实测 `app.getLocale()` 仍是 zh-CN，左侧停靠照常生效），所以 0011 的收益只能在真正的 RTL
-语言环境里观测。脚本见 `app/scripts/probe-devtools-rtl.cjs`。
+**RTL 那条与白边无关，且已经实测完毕**。关键坑：RTL 需要对应的**语言包**（`locales/ar.pak`），
+而运行时里只有 `en-US.pak` / `zh-CN.pak` —— 缺 pak 时 `--lang=ar` 会被**静默忽略**
+（`getLocale()` 仍返回 zh-CN），看起来像"开关没生效"。补上 pak 后立刻变 `ar`，
+**不需要改 Windows 显示语言**（`--force-ui-direction=rtl` 也验证过，无效，别再用）。
+
+0011 的三条行为断言（`scripts/probe-devtools-rtl.cjs`，会自己临时补 pak 并在测完删除）：
+
+| 场景 | 期望 | 实测 |
+| --- | --- | --- |
+| RTL + 偏好 left | 保护生效 → **不停靠** | `innerWidth 1101 → 1101` ✓ |
+| RTL + 偏好 right | 0011 只为 right 开口子 → 停靠 | `1101 → 546` ✓ |
+| LTR + 偏好 left | 对照：不受 RTL 保护影响 → 停靠 | `1101 → 546` ✓ |
+
+同一探针对**旧内核**（`backup/electron.exe.before-0011` 拷回运行时目录）跑第一条得到 `1101 → 546`
+（停靠了），即 0010 的行为 —— 这就是 0011 修掉的那条。
 ## 4. 已经踩过的坑（省时间用）
 
 1. `devtools-opened` 触发时 `devToolsWebContents` 还是 **null**（约 500 ms 后才就绪）→ 必须轮询等。

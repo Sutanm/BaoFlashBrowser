@@ -50,7 +50,32 @@ writeFileSync(prefsFile, JSON.stringify({
 const FIXTURE = '<!doctype html><meta charset="utf-8"><title>rtl</title>' +
   '<style>body{margin:0}div{width:2400px;height:900px;background:linear-gradient(90deg,#123,#48c)}</style><div></div>'
 
+/**
+ * RTL 需要**对应的语言包**（`locales/<lang>.pak`）。
+ *
+ * 踩过的坑（2026-11-28）：运行时里只有 `en-US.pak` / `zh-CN.pak`（electron-builder 只保留这两种），
+ * 于是 `--lang=ar` 被**静默忽略** —— `app.getLocale()` 仍返回 zh-CN，左侧停靠照常生效，
+ * 看起来像"开关没生效"，其实是语言根本没切过去。实测 `--lang=en-US`（有 pak）正常，
+ * `--lang=ar`（缺 pak）回落，补上 pak 后立刻变 `ar`。
+ *
+ * 所以这里从 `node_modules/electron/dist/locales` 临时补一条，测完删掉 —— 运行时目录保持干净。
+ */
+function ensureLocalePak(lang) {
+  const runtime = resolve(__dirname, '..', '.runtime', 'win-x64', 'locales')
+  const target = join(runtime, `${lang}.pak`)
+  if (require('node:fs').existsSync(target)) return { added: false, path: target }
+  const stock = resolve(__dirname, '..', 'node_modules', 'electron', 'dist', 'locales', `${lang}.pak`)
+  if (!require('node:fs').existsSync(stock)) {
+    throw new Error(`既没有 ${target} 也没有随 npm 装的 ${stock}；RTL 需要这条语言包`)
+  }
+  require('node:fs').mkdirSync(runtime, { recursive: true })
+  require('node:fs').copyFileSync(stock, target)
+  console.log(`[rtl] 临时补入语言包 ${target}（测完删除）`)
+  return { added: true, path: target }
+}
+
 async function main() {
+  const pak = ensureLocalePak(lang)
   const { createServer } = require('node:http')
   const server = createServer((_request, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(FIXTURE))
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -106,6 +131,7 @@ async function main() {
     await app.close().catch(() => {})
     server.close()
     rmSync(profile, { recursive: true, force: true })
+    if (pak.added) rmSync(pak.path, { force: true })
   }
 }
 

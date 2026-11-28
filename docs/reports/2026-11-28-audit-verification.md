@@ -933,4 +933,7 @@ F1–F17 **全部实施**。本轮改了源码，与开头的"未改代码"不�
    三个本地 fixture 都复现不出来，触发条件里还有 4399 特有的东西没被复制。详见交接单 §3。
 2. **代码签名**：本机没有证书，`pack:win:public` 现在会**失败**（这是有意的）。要出对外产物必须提供 `WIN_CSC_LINK` / `CSC_LINK`。
 3. **internal 包**未在 0011 之后重跑（只跑了 public）。internal 特有的断言只有"插件恰好一份且哈希一致"。
-4. **RTL 验证**：0011 的收益需要**真的 RTL 语言环境**才能实测。本机已否掉两条捷径：`--lang=ar` 与`--force-ui-direction=rtl` 都不会让 `app.getLocale()`/`IsAppRTL()` 变真（实测左侧停靠照常生效），所以只能把 Windows 显示语言改成阿拉伯语/希伯来语（要重新登录）。探针：`scripts/probe-devtools-rtl.cjs`（切换 `ELECTRON_EXEC_PATH` 即可对新旧内核做 A/B，前提是真的 RTL 环境 + 把备份 exe 拷回运行时目录，裸 exe 不能独立启动）。
+4. **RTL：已验证**（不是遗留项）。三条行为断言全中：RTL+left → 不停靠（保护生效）、
+   RTL+right → 停靠、LTR+left → 停靠；对旧内核跑第一条得到"停靠了"，即 0010 的缺陷行为。
+   关键坑：RTL 需要 `locales/ar.pak`，缺了它 `--lang=ar` 会被静默忽略（`getLocale()` 仍是 zh-CN）；
+   **不需要改 Windows 显示语言**。探针 `scripts/probe-devtools-rtl.cjs` 会自己补/删该 pak。
