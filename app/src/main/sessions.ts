@@ -143,3 +143,17 @@ export function getInternalSession(): Session {
   internalSession ??= denyDownloads(applyPermissionPolicy(session.fromPartition(INTERNAL_PARTITION)))
   return internalSession
 }
+
+/**
+ * 反查一个 Session 的分区名（`persist:bao-next-pages` 这种）。
+ *
+ * 用途只有一个：DevTools 把偏好持久化在**分区目录**里（`Partitions/<名字>/Preferences`），
+ * 见 `devtools.ts`。只认我们自己创建的那三个会话，别的 Session 一律返回 `undefined`
+ * （调用方据此走"没有记录"的降级分支，不去猜别人的目录）。
+ */
+export function sessionPartition(target: Session): string | undefined {
+  if (pageSession && target === pageSession) return PAGE_PARTITION
+  if (shellSession && target === shellSession) return SHELL_PARTITION
+  if (internalSession && target === internalSession) return INTERNAL_PARTITION
+  return undefined
+}

@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { launchApp, startFixtureServer, waitFor } = require('./helpers.cjs')
+const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises')
+const { tmpdir } = require('node:os')
+const { dirname, join } = require('node:path')
+const { launchApp, launchAppAt, startFixtureServer, waitFor } = require('./helpers.cjs')
 
 async function run(shell, command) {
   const result = await shell.evaluate((payload) => window.baoBrowser.run(payload), command)
@@ -206,5 +209,157 @@ test('DevTools：F12 与 Ctrl+Shift+I 都能开关页面视图的开发者工具
   } finally {
     await close()
     await server.close()
+  }
+})
+
+test('DevTools：焦点落进 DevTools 后，F12 仍然能把它关掉', {
+  timeout: 180_000,
+  skip: (process.env.BAO_SMOKE_HIDDEN === '1' || process.env.BAO_SMOKE_BACKGROUND === '1') &&
+    'DevTools 会开窗口并抢焦点，留给前台测试'
+}, async () => {
+  // 2026-11-28 用户报告：按 F12 打开后，必须先点一下页面把焦点抢回来才能再按 F12 关闭。
+  // 根因是按键落在 DevTools 自己的 WebContents 上，而那里**不会**触发 before-input-event
+  // （见 app/src/main/devtools.ts 的注释）；现在靠 DevTools 前端里的 keydown 捕获 + console 桥关闭。
+  const server = await startFixtureServer({ '/one': '<!doctype html><meta charset="utf-8"><title>one</title><h1>one</h1>' })
+  const { app, shell, close } = await launchApp()
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/one`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: 'one', exact: true }).waitFor({ timeout: 30_000 })
+    const { id: pageViewId } = await viewContents(app, shell)
+
+    const press = (payload) => app.evaluate(({ webContents }, input) => {
+      const contents = input.id === 'focused'
+        ? webContents.getFocusedWebContents()
+        : webContents.fromId(input.id)
+      if (!contents) throw new Error('没有可用的 WebContents')
+      contents.sendInputEvent({ type: 'keyDown', keyCode: input.keyCode })
+    }, payload)
+    const opened = () => app.evaluate(({ webContents }, id) => {
+      const contents = webContents.fromId(id)
+      return Boolean(contents && contents.isDevToolsOpened())
+    }, pageViewId)
+    const focusInDevTools = () => app.evaluate(({ webContents }) =>
+      Boolean(webContents.getFocusedWebContents()?.getURL().startsWith('devtools://')))
+
+    await press({ id: pageViewId, keyCode: 'F12' })
+    await waitFor(async () => (await opened()) ? true : null, { message: 'F12 没有打开 DevTools' })
+    // 焦点必须已经进了 DevTools——否则这条用例就退化成了"普通关闭"，测不到用户报的那条。
+    await waitFor(async () => (await focusInDevTools()) ? true : null,
+      { timeout: 10_000, message: '焦点没有进 DevTools，用例前提不成立' })
+
+    /**
+     * 关闭键是装进 DevTools 前端文档里的（Electron 不为 devtools 的 WebContents 发
+     * `before-input-event`）。首开时前端还在加载/被语言播种重载一次，这一小段时间里的按键会落空，
+     * 所以这里像用户那样连按几次；**不放宽断言**——连按仍然关不掉就失败。
+     */
+    let closed = false
+    for (let attempt = 0; attempt < 12 && !closed; attempt += 1) {
+      await press({ id: 'focused', keyCode: 'F12' })
+      closed = await waitFor(async () => (await opened()) ? null : true,
+        { timeout: 1_500, message: '焦点在 DevTools 里按 F12 没能关闭' }).then(() => true).catch(() => false)
+    }
+    assert.equal(closed, true, '焦点在 DevTools 里按 F12 关不掉（需要先点页面才能关）')
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', {
+  timeout: 180_000,
+  skip: (process.env.BAO_SMOKE_HIDDEN === '1' || process.env.BAO_SMOKE_BACKGROUND === '1') &&
+    'DevTools 会开窗口并抢焦点，留给前台测试'
+}, async () => {
+  /**
+   * 两条都是 2026-11-28 用户报告的现象：
+   * - 换成右侧停靠后关掉重开又回到下部（我们每次 `openDevTools({mode:'bottom'})` 覆盖了偏好）；
+   * - 换个标签页 DevTools 又变英文（语言偏好是**分区级**的，`bao://` 与网页各一份）。
+   *
+   * 这里用"预置分区偏好"的方式复现用户的既有状态：`currentDockState = left`（本内核能恢复的
+   * 停靠侧之一；`right` 会退化成取消停靠，见 devtools.ts 的说明），语言不预置 → 应由我们播种。
+   */
+  const profilePath = await mkdtemp(join(tmpdir(), 'bao-next-devtools-'))
+  const prefsFile = join(profilePath, 'Partitions', 'bao-next-pages', 'Preferences')
+  await mkdir(dirname(prefsFile), { recursive: true })
+  await writeFile(prefsFile, JSON.stringify({
+    electron: { devtools: { preferences: { currentDockState: '"left"' } } }
+  }))
+  const server = await startFixtureServer({ '/one': '<!doctype html><meta charset="utf-8"><title>one</title><h1>one</h1>' })
+  const { app, shell, close } = await launchAppAt(profilePath)
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/one`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: 'one', exact: true }).waitFor({ timeout: 30_000 })
+    const { id: pageViewId } = await viewContents(app, shell)
+
+    const pageWidth = () => app.evaluate(({ webContents }, id) =>
+      webContents.fromId(id).executeJavaScript('innerWidth'), pageViewId)
+    const press = (target) => app.evaluate(({ webContents }, input) => {
+      const contents = input === 'focused' ? webContents.getFocusedWebContents() : webContents.fromId(input)
+      if (!contents) throw new Error('没有可用的 WebContents')
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'F12' })
+    }, target)
+    const opened = () => app.evaluate(({ webContents }, id) => {
+      const contents = webContents.fromId(id)
+      return Boolean(contents && contents.isDevToolsOpened())
+    }, pageViewId)
+    /** DevTools 前端的真实文案（面板在 shadow DOM 里，要递归穿进去）。 */
+    const devtoolsText = () => app.evaluate(async ({ webContents }, id) => {
+      const page = webContents.fromId(id)
+      const front = page && !page.isDestroyed() ? page.devToolsWebContents : null
+      if (!front || front.isDestroyed()) return ''
+      return front.executeJavaScript(`(() => {
+        const texts = []
+        const visit = (root) => {
+          for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot)
+          for (const el of root.querySelectorAll('*')) {
+            if (el.children.length === 0) {
+              const text = (el.textContent || '').trim()
+              if (text) texts.push(text)
+            }
+          }
+        }
+        visit(document)
+        return Array.from(new Set(texts)).join(' ')
+      })()`, true).catch(() => '')
+    }, pageViewId)
+    const baseline = await pageWidth()
+
+    await press(pageViewId)
+    await waitFor(async () => (await opened()) ? true : null, { message: 'F12 没有打开 DevTools' })
+    // 左侧停靠 = 页面视口变窄；被强制回下部时宽度不变、只有高度变。
+    await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null,
+      { timeout: 15_000, message: `停靠侧没有沿用分区偏好：页面宽度仍是 ${await pageWidth()}（期望小于 ${baseline}）` })
+
+    // 关掉再开：偏好仍然生效（用户报的"关掉重开又变回下部"）。
+    // 关闭键装在前端文档里，首开时前端可能正在加载/被语言播种重载，所以像用户那样连按几次。
+    let closed = false
+    for (let attempt = 0; attempt < 12 && !closed; attempt += 1) {
+      await press('focused')
+      closed = await waitFor(async () => (await opened()) ? null : true,
+        { timeout: 1_500, message: 'F12 没能关闭 DevTools' }).then(() => true).catch(() => false)
+    }
+    assert.equal(closed, true, 'F12 没能关闭 DevTools（连按 12 次）')
+    await press(pageViewId)
+    await waitFor(async () => (await opened()) ? true : null, { message: 'F12 第二次没有打开 DevTools' })
+    await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null,
+      { timeout: 15_000, message: '重开后又没沿用停靠偏好（回到了下部）' })
+
+    // 语言：DevTools 的 UI 语言应跟应用语言一致（应用是 zh-CN → 面板是中文）。
+    // 播种发生在**首次**打开 DevTools 时（写偏好 + 重载一次前端），所以这里给足时间重试。
+    const locale = await app.evaluate(({ app: electronApp }) => electronApp.getLocale())
+    const expectChinese = locale.toLowerCase().startsWith('zh')
+    await waitFor(async () => {
+      const text = await devtoolsText()
+      if (!text) return null
+      return expectChinese === /[\u4e00-\u9fa5]/.test(text) ? true : null
+    }, { timeout: 30_000, message: `DevTools 语言没有跟随应用语言（locale=${locale}）` })
+  } finally {
+    await close()
+    await server.close()
+    await rm(profilePath, { recursive: true, force: true, maxRetries: 3 })
   }
 })

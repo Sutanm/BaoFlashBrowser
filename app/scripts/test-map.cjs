@@ -184,6 +184,11 @@ const RULES = [
     tests: ['isolation', 'permissions', 'link-target', 'popup']
   },
   {
+    // 页面视图的 DevTools 支撑：F12 关闭键、停靠侧与语言偏好（按分区持久化）。
+    match: [/^src\/main\/devtools\.ts$/],
+    tests: ['tab-ops']
+  },
+  {
     // 活动租约（保持活跃 / 休眠豁免 / 拖出后保留）。
     match: [/^src\/main\/activity-lease\.ts$/],
     tests: ['tab-discard', 'tearoff']

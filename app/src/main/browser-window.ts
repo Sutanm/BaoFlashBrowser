@@ -38,6 +38,7 @@ import { createShellOverlays } from './shell-overlays'
 import type { PageFrame } from './shell-overlays'
 import { attachPopupChrome } from './popup-chrome'
 import { activityLeases } from './activity-lease'
+import { bindDevToolsSupport, togglePageDevTools } from './devtools'
 import { tabRegistry } from './tab-registry'
 import type { TabLifecycleKind } from './tab-registry'
 import { CapabilityCallLog, validateCapabilityCall } from './capability-contract'
@@ -1432,6 +1433,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       if (!live() || event.defaultPrevented) return
     if (tab.host?.shortcut(tab, input)) event.preventDefault()
     })
+    // F12 / Ctrl+Shift+I 关 DevTools、语言播种（见 devtools.ts 的文件头：为什么必须在这里做）。
+    bindDevToolsSupport(contents)
     guardContents(contents, {
       engine: () => tab.engine,
       openerUrl: () => safe(() => contents.getURL(), ''),
@@ -2913,13 +2916,13 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     return false
   }
 
-  /** 切换当前标签页面的 DevTools。应用菜单被移除后，入口只有 F12 与 Ctrl+Shift+I。 */
+  /**
+   * 切换当前标签页面的 DevTools。应用菜单被移除后，入口只有 F12 与 Ctrl+Shift+I；
+   * 停靠侧与语言偏好都交给 `devtools.ts`（分区级持久化，用户改过就沿用）。
+   */
   function toggleDevTools(tab: Tab): void {
     if (!tab.view) return
-    const contents = tab.view.webContents
-    if (contents.isDestroyed()) return
-    if (contents.isDevToolsOpened()) contents.closeDevTools()
-    else contents.openDevTools({ mode: 'bottom' })
+    togglePageDevTools(tab.view.webContents)
   }
 
   /** 摘除标签但保留其 WebContents：跨窗口移动时页面状态与插件内存态不变。 */
