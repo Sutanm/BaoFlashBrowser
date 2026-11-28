@@ -4,7 +4,7 @@ const { mkdtemp, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
-const { audioStateOf, clickSessionBubble, launchAppAt, page, pageViewBounds, sessionBubbleState, startFixtureServer, waitFor, waitForSessionBubble, waitForSessionBubbleGone } = require('./helpers.cjs')
+const { audioStateOf, clickSessionBubble, launchAppAt, overlayEval, page, pageViewBounds, sessionBubbleState, startFixtureServer, waitFor, waitForSessionBubble, waitForSessionBubbleGone } = require('./helpers.cjs')
 
 /**
  * 崩溃恢复（Chrome 的「恢复页面」气泡语义，M2）：
@@ -370,6 +370,78 @@ test('气泡显示时打开齿轮飞窗：气泡让位，会话按「忽略」�
         assert.equal(state.sessionPrompt, undefined, '已经顶掉过的会话不应再次提示')
       } finally {
         await third.close()
+      }
+    })
+  } finally {
+    await server.close()
+  }
+})
+
+/**
+ * 程序化提示**不是**回答（2026-11-28 审计 P1）。
+ *
+ * 上一条用例证明的是「用户点齿轮 = 已回答」。但 toast / notice 是状态 watcher 自动弹的
+ * （外壳消息、标签 notice、设置保存失败……），它不代表用户想放弃这次恢复。
+ * 旧实现一律按「气泡被顶掉 = 已确认」处理，于是**一条自动提示就能永久丢掉整份崩溃会话**
+ * 并解除写盘保护。
+ */
+test('气泡显示时的程序化提示：排队等回答，不顶掉会话', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/a': page('A'), '/b': page('B') })
+  try {
+    await withProfile(async (profilePath) => {
+      const first = await launchAppAt(profilePath)
+      try {
+        await prepareTabs(first.shell, server.baseUrl)
+        await waitForSession(profilePath, (tab) =>
+          tab.url === `${server.baseUrl}/b` && tab.keepAwake === true && tab.engine === 'ruffle')
+        first.app.process().kill('SIGKILL')
+        await new Promise((done) => setTimeout(done, 800))
+      } finally {
+        await first.close()
+      }
+
+      const second = await launchAppAt(profilePath)
+      try {
+        await waitForSessionBubble(second.app)
+        const before = await snapshot(second.shell)
+        assert.ok(before.sessionPrompt, '前置条件：应当有恢复提示')
+
+        // 走**和外壳 `showToast` 完全相同**的通路（`setToast` → `set-toast` → `showOverlay`），
+        // 但不去点任何按钮：这就是"程序化弹了一条提示"。
+        await second.shell.evaluate(() => window.baoOverlay.setToast({
+          bounds: { x: 0, y: 120, width: 420, height: 48 },
+          text: '这是一条自动提示'
+        }))
+        // 给主进程足够的时间去走完（错误的）"顶掉 → 丢会话"路径。
+        await new Promise((done) => setTimeout(done, 800))
+
+        const stillThere = await snapshot(second.shell)
+        assert.ok(stillThere.sessionPrompt, '程序化 toast 顶掉了恢复提示（会话被当成已回答丢弃）')
+        assert.ok(await sessionBubbleState(second.app), '气泡应当仍在显示')
+        assert.equal(stillThere.tabs.length, 1, '顶掉气泡不该建出任何标签')
+
+        // 此刻排队的那条提示还没显示（它在等气泡的结论）。
+        const toastWhileBubble = () => overlayEval(second.app, `(() => {
+          const node = document.querySelector('.toast')
+          if (!node || node.getClientRects().length === 0) return null
+          return (node.textContent ?? '').trim()
+        })()`).catch(() => null)
+        assert.equal(await toastWhileBubble(), null, '气泡还在时不该把提示显示出来')
+
+        // 用户点「忽略」：气泡收起，排队的提示随即显示。
+        await clickSessionBubble(second.app, false)
+        await waitForSessionBubbleGone(second.app)
+        const shown = await waitFor(async () => {
+          const text = await toastWhileBubble()
+          return text && text.includes('这是一条自动提示') ? text : null
+        }, { message: '气泡收起后排队的提示没有显示出来' })
+        assert.ok(shown.includes('这是一条自动提示'))
+
+        const after = await snapshot(second.shell)
+        assert.equal(after.sessionPrompt, undefined, '用户回答之后提示应当消失')
+        assert.equal(after.tabs.length, 1, '选「忽略」不该恢复标签')
+      } finally {
+        await second.close()
       }
     })
   } finally {

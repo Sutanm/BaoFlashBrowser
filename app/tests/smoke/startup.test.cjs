@@ -2,7 +2,8 @@ const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
 const { test } = require('node:test')
 const { resolve } = require('node:path')
-const { launchApp, page, startFixtureServer, waitFor, waitForTabLabel } = require('./helpers.cjs')
+const { isShellPage, launchApp, page, startFixtureServer, waitFor, waitForTabLabel } = require('./helpers.cjs')
+
 
 /**
  * 自动化模式：`npm run smoke` 默认隐藏窗口。直接运行此文件仍支持两种模式：
@@ -187,5 +188,56 @@ test('单实例：二次启动在新进程里退出，并在已运行实例里�
     })
   } finally {
     await close()
+  }
+})
+
+/**
+ * 二次启动**没带网址**时必须开空白新标签页（2026-11-28 审计 P2）。
+ *
+ * 旧实现把「首实例启动地址」写成了 `openShellWindow()` 的**默认参数**：
+ * `address: string | undefined = initialAddress()` 在实参显式传 `undefined` 时仍会求值，
+ * 于是"再双击一次图标"会重新打开首实例启动时那个网址，而不是 Chrome 语义的空白新标签页。
+ */
+test('单实例：二次启动不带网址时开空白新标签页，不复用首实例的地址', { timeout: 90_000 }, async () => {
+  const executable = process.env.ELECTRON_EXEC_PATH
+  assert.ok(executable, '请设置 ELECTRON_EXEC_PATH 为自编译 Electron 的绝对路径。')
+  const server = await startFixtureServer({ '/first': page('首实例页面') })
+  // 首实例**带网址**启动——只有这样才可能"被复用"。
+  const { app, shell, profilePath, close } = await launchApp({ args: [`${server.baseUrl}/first`] })
+  try {
+    await waitForTabLabel(shell, '首实例页面')
+    const shellsOf = async () => (await app.windows()).filter((candidate) => !candidate.isClosed() && isShellPage(candidate))
+    const before = (await shellsOf()).length
+
+    const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = process.env
+    // 第二实例：命令行**没有**网址。
+    const child = spawn(executable, [resolve(__dirname, '../..'), `--user-data-dir=${profilePath}`], {
+      env,
+      stdio: 'ignore'
+    })
+    const code = await new Promise((done, fail) => {
+      const timer = setTimeout(() => fail(new Error('第二实例没有退出：可能没拿到锁却继续常驻。')), 30_000)
+      child.on('exit', (value) => {
+        clearTimeout(timer)
+        done(value)
+      })
+    })
+    assert.equal(code, 0, '第二实例应直接退出')
+
+    const fresh = await waitFor(async () => {
+      const shells = await shellsOf()
+      return shells.length > before ? shells.find((candidate) => candidate !== shell) ?? null : null
+    }, { message: '二次启动没有开出新窗口' })
+
+    const state = await waitFor(async () => {
+      const result = await fresh.evaluate(() => window.baoBrowser.run({ type: 'snapshot' })).catch(() => null)
+      return result?.ok ? result.state : null
+    }, { message: '新窗口没有应答快照' })
+    assert.equal(state.tabs.length, 1, '新窗口应当只有一个标签页')
+    assert.equal(state.tabs[0].internal, 'newtab',
+      `二次启动复用了首实例的地址：新标签是 ${state.tabs[0].address}`)
+  } finally {
+    await close()
+    await server.close()
   }
 })

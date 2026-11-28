@@ -471,3 +471,242 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
     await rm(profilePath, { recursive: true, force: true, maxRetries: 3 })
   }
 })
+
+/* ------------------------------------------------------------------ *
+ * DevTools 摘挂的归属守卫（2026-11-28 审计 P1）
+ *
+ * 两个用例分别盯住同一段代码的两条路径：
+ * 1. **同一窗口内切标签**：150 ms 定时器必须发现「标签已经不活动了」而收手；
+ * 2. **跨窗口移交**：监听器跟着 WebContents 走，但闭包捕获的是旧窗口——移交后旧闭包不能再动手，
+ *    新窗口必须接上。第 2 条的时间窗是**无限**的（只要旧窗口还活着），所以它比第 1 条更严重。
+ * ------------------------------------------------------------------ */
+
+/** 窗口里当前挂着的**页面**视图（排除外壳自身与 DevTools 自己的视图）。 */
+function pageViewsOf(windowHandle) {
+  return windowHandle.evaluate((window) => window.contentView.children
+    .filter((child) => child.webContents && child.webContents !== window.webContents)
+    .filter((child) => !(child.webContents.getURL() ?? '').startsWith('devtools://'))
+    .map((child) => child.webContents.id))
+}
+
+/** 在主进程里给某个页面视图按一次键（DevTools 的 F12 只认真实输入事件）。 */
+function pressInPage(app, id, keyCode, modifiers = []) {
+  return app.evaluate(({ webContents }, input) => {
+    const contents = webContents.fromId(input.id)
+    if (!contents) throw new Error('页面视图已销毁')
+    contents.sendInputEvent({ type: 'keyDown', keyCode: input.keyCode, modifiers: input.modifiers })
+  }, { id, keyCode, modifiers })
+}
+
+test('DevTools：切走标签后，延迟重挂不会把旧视图挂回来', {
+  timeout: 180_000,
+  skip: (process.env.BAO_SMOKE_HIDDEN === '1' || process.env.BAO_SMOKE_BACKGROUND === '1') &&
+    'DevTools 会开窗口并抢焦点，留给前台测试'
+}, async () => {
+  const server = await startFixtureServer({
+    '/one': '<!doctype html><meta charset="utf-8"><title>one</title><h1>one</h1>',
+    '/two': '<!doctype html><meta charset="utf-8"><title>two</title><h1>two</h1>'
+  })
+  /**
+   * 把重挂延迟放大到 1.5 s：正常是 150 ms，用例不可能稳定地"抢在定时器之前切标签"。
+   * 这是测试专用旁路（`BAO_DEVTOOLS_REFRESH_MS`），默认不设时行为与生产完全一致。
+   */
+  const { app, shell, close } = await launchApp({ env: { BAO_DEVTOOLS_REFRESH_MS: '1500' } })
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/one`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: 'one', exact: true }).waitFor({ timeout: 30_000 })
+    let state = await run(shell, { type: 'snapshot' })
+    const oneId = activeOf(state).id
+
+    // 复制出一个标签并导航到 /two：两个标签各自有独立的页面视图。
+    await run(shell, { type: 'duplicate', id: oneId })
+    await waitFor(async () => (await run(shell, { type: 'snapshot' })).tabs.length === 2,
+      { message: '复制后应当有两个标签' })
+    await address.fill(`${server.baseUrl}/two`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: 'two', exact: true }).waitFor({ timeout: 30_000 })
+    state = await run(shell, { type: 'snapshot' })
+    const twoId = activeOf(state).id
+    assert.notEqual(twoId, oneId)
+
+    const handle = await app.browserWindow(shell)
+    // 视图 id 必须在打开 DevTools **之前**取：打开后 `children` 里会多出 devtools 视图。
+    await run(shell, { type: 'select', id: oneId })
+    const oneViewId = await waitFor(async () => {
+      const ids = await pageViewsOf(handle)
+      return ids.length === 1 ? ids[0] : null
+    }, { message: '切到第一个标签后应只有它一个页面视图' })
+    await run(shell, { type: 'select', id: twoId })
+    const twoViewId = await waitFor(async () => {
+      const ids = await pageViewsOf(handle)
+      return ids.length === 1 && ids[0] !== oneViewId ? ids[0] : null
+    }, { message: '切到第二个标签后应只有它一个页面视图' })
+
+    // 回到 /one 并打开 DevTools；然后**立刻**切到 /two（远早于 1.5 s 的定时器）。
+    await run(shell, { type: 'select', id: oneId })
+    await pressInPage(app, oneViewId, 'F12')
+    await waitFor(() => app.evaluate(({ webContents }, id) => {
+      const contents = webContents.fromId(id)
+      return Boolean(contents && contents.isDevToolsOpened())
+    }, oneViewId), { message: 'F12 没有打开 DevTools' })
+    await run(shell, { type: 'select', id: twoId })
+
+    // 等过定时器：旧实现会在这一拍把 /one 的视图重新挂到窗口上（两个页面视图并存）。
+    await new Promise((done) => setTimeout(done, 2_500))
+    const mounted = await pageViewsOf(handle)
+    assert.deepEqual(mounted, [twoViewId], `切走标签后仍挂着多余的页面视图：${mounted.join(', ')}（期望只有 ${twoViewId}）`)
+
+    // 切回 /one：视图要能被正常挂回来（守卫不能把正常路径也挡掉）。
+    await run(shell, { type: 'select', id: oneId })
+    await waitFor(async () => {
+      const ids = await pageViewsOf(handle)
+      return ids.length === 1 && ids[0] === oneViewId ? true : null
+    }, { message: '切回第一个标签后它的视图没有被挂回来' })
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+test('DevTools：标签移到新窗口后，旧窗口不再抢页面、新窗口接管重挂', {
+  timeout: 180_000,
+  skip: (process.env.BAO_SMOKE_HIDDEN === '1' || process.env.BAO_SMOKE_BACKGROUND === '1') &&
+    'DevTools 会开窗口并抢焦点，留给前台测试'
+}, async () => {
+  const server = await startFixtureServer({
+    '/one': '<!doctype html><meta charset="utf-8"><title>one</title><h1>one</h1>',
+    '/two': '<!doctype html><meta charset="utf-8"><title>two</title><h1>two</h1>'
+  })
+  const { app, shell, close } = await launchApp()
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/one`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: 'one', exact: true }).waitFor({ timeout: 30_000 })
+    let state = await run(shell, { type: 'snapshot' })
+    const oneId = activeOf(state).id
+    await run(shell, { type: 'add' })
+    await address.fill(`${server.baseUrl}/two`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: 'two', exact: true }).waitFor({ timeout: 30_000 })
+    state = await run(shell, { type: 'snapshot' })
+    const twoId = activeOf(state).id
+
+    const sourceHandle = await app.browserWindow(shell)
+    await run(shell, { type: 'select', id: oneId })
+    const oneViewId = await waitFor(async () => {
+      const ids = await pageViewsOf(sourceHandle)
+      return ids.length === 1 ? ids[0] : null
+    }, { message: '第一个标签的页面视图没挂上' })
+    await pressInPage(app, oneViewId, 'F12')
+    await waitFor(() => app.evaluate(({ webContents }, id) => {
+      const contents = webContents.fromId(id)
+      return Boolean(contents && contents.isDevToolsOpened())
+    }, oneViewId), { message: 'F12 没有打开 DevTools' })
+
+    // 把带 DevTools 的标签拖出到新窗口。源窗口还剩 /two，所以不会因为"空窗口"被关掉——
+    // 这正是"旧闭包仍能动手"的条件。
+    const bounds = await sourceHandle.evaluate((window) => window.getBounds())
+    const moved = await shell.evaluate(({ id, x, y }) =>
+      window.baoBrowser.run({ type: 'tearoff', id, screenX: x, screenY: y }),
+    { id: oneId, x: bounds.x + bounds.width + 300, y: bounds.y + 80 })
+    assert.equal(moved.ok, true, `拖出失败：${moved.code ?? ''}`)
+
+    const target = await waitFor(async () => {
+      for (const candidate of await app.windows()) {
+        if (candidate.isClosed() || candidate === shell) continue
+        const result = await candidate.evaluate(() => window.baoBrowser.run({ type: 'snapshot' })).catch(() => null)
+        if (result?.state?.tabs?.some((tab) => tab.id === oneId)) return candidate
+      }
+      return null
+    }, { message: '没有找到接管该标签的新窗口' })
+    const targetHandle = await app.browserWindow(target)
+
+    // 移交后页面只能挂在新窗口里。
+    await waitFor(async () => {
+      const ids = await pageViewsOf(targetHandle)
+      return ids.length === 1 && ids[0] === oneViewId ? true : null
+    }, { message: '移交后新窗口没有挂上该页面视图' })
+
+    // 在新窗口里关掉再打开 DevTools：旧实现在这里会把页面抢回源窗口。
+    await pressInPage(app, oneViewId, 'F12')
+    await waitFor(() => app.evaluate(({ webContents }, id) => {
+      const contents = webContents.fromId(id)
+      return Boolean(contents && !contents.isDevToolsOpened())
+    }, oneViewId), { message: '新窗口里 F12 没能关掉 DevTools' })
+    await pressInPage(app, oneViewId, 'F12')
+    await waitFor(() => app.evaluate(({ webContents }, id) => {
+      const contents = webContents.fromId(id)
+      return Boolean(contents && contents.isDevToolsOpened())
+    }, oneViewId), { message: '新窗口里 F12 没能重新打开 DevTools' })
+    await new Promise((done) => setTimeout(done, 600))
+
+    const inTarget = await pageViewsOf(targetHandle)
+    const inSource = await pageViewsOf(sourceHandle)
+    assert.deepEqual(inTarget, [oneViewId], `移交后的页面应当留在新窗口：${inTarget.join(', ')}`)
+    assert.ok(!inSource.includes(oneViewId), `页面被旧窗口抢回去了：源窗口挂载 ${inSource.join(', ')}`)
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+/**
+ * 原生右键菜单的动作必须和能力入口是同一条路（2026-11-28 审计 P2）。
+ *
+ * 菜单是系统弹窗，Playwright 点不到；主进程在**未打包构建**里把模板留在
+ * `__baoLastTabMenu` 上，用例直接调用某个菜单项的 `click`，然后看能力调用记录。
+ * 旧实现是 `click: () => setPinned(tab, …)` 的直连，日志里一条都不会有。
+ */
+test('标签右键菜单：菜单项走能力入口，留下调用记录', { timeout: 120_000 }, async () => {
+  const server = await startFixtureServer({ '/one': '<!doctype html><meta charset="utf-8"><title>one</title><h1>one</h1>' })
+  const { app, shell, close } = await launchApp()
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/one`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: 'one', exact: true }).waitFor({ timeout: 30_000 })
+    const state = await run(shell, { type: 'snapshot' })
+    const tabId = state.activeId
+
+    // 弹出菜单（原生弹窗，不阻塞命令通道）。
+    await run(shell, { type: 'tab-menu', id: tabId })
+    const labels = await waitFor(async () => {
+      const list = await app.evaluate(() => {
+        const menu = globalThis.__baoLastTabMenu
+        return Array.isArray(menu) ? menu.map((item) => item.label ?? item.type) : null
+      })
+      return list ?? null
+    }, { message: '没有取到右键菜单模板' })
+    assert.ok(labels.includes('固定标签页'), `菜单里没有「固定标签页」：${labels.join(', ')}`)
+
+    const before = (await app.evaluate(() => globalThis.__baoCapabilityCalls())).length
+    const invoked = await app.evaluate(() => {
+      const menu = globalThis.__baoLastTabMenu
+      const item = menu.find((entry) => entry.label === '固定标签页')
+      if (!item || typeof item.click !== 'function') return false
+      item.click()
+      return true
+    })
+    assert.equal(invoked, true, '没能调用到菜单项的 click')
+
+    await waitFor(async () => {
+      const calls = await app.evaluate(() => globalThis.__baoCapabilityCalls())
+      return calls.length > before && calls.some((call) => call.action === 'tab.pin' && call.outcome === 'ok')
+        ? true : null
+    }, { message: '菜单动作没有留下 tab.pin 的能力调用记录（说明它绕过了能力入口）' })
+
+    // 行为也要真的生效。
+    const pinned = await waitFor(async () => {
+      const next = await run(shell, { type: 'snapshot' })
+      const tab = next.tabs.find((entry) => entry.id === tabId)
+      return tab?.pinned ? tab : null
+    }, { message: '菜单里的「固定标签页」没有生效' })
+    assert.equal(pinned.id, tabId)
+  } finally {
+    await close()
+    await server.close()
+  }
+})

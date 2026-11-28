@@ -657,3 +657,74 @@ test('单标签：按住拖动移动整扇窗口，不摘出也不动标签', { 
     await server.close()
   }
 })
+/**
+ * 代际栅栏：**子 frame 的页内导航不推进主文档代际**（2026-11-28 审计 P2）。
+ *
+ * `did-navigate-in-page` 对子 frame 也会发。广告位、播放器、第三方统计在自己 frame 里做
+ * `location.hash` / `pushState` 极其常见；旧实现让这些事件推进主文档代际，于是引擎切换在
+ * 提交阶段（比对 `navigationId`）把自己判成"用户已经导航过"而取消——表现为"切引擎偶尔失败"。
+ *
+ * 主帧仍然必须推进（否则提交会把用户刚导航到的页面换回旧快照）。
+ */
+test('页内导航：子 frame 的 hash 变化不推进主文档代际，主帧仍推进', { timeout: 120_000 }, async () => {
+  const subframe = [
+    '<!doctype html><meta charset="utf-8"><title>subframe</title>',
+    '<iframe id="f" src="/frame" style="width:320px;height:120px"></iframe>',
+    '<script>',
+    '  let n = 0',
+    '  setInterval(() => {',
+    '    try { document.getElementById("f").contentWindow.location.hash = "h" + (++n) } catch {}',
+    '  }, 120)',
+    '</script>'
+  ].join('\n')
+  const server = await startFixtureServer({
+    '/subframe': subframe,
+    '/frame': '<!doctype html><meta charset="utf-8"><title>frame</title><p>frame</p>'
+  })
+  const { app, shell, close } = await launchApp()
+  try {
+    await navigate(shell, `${server.baseUrl}/subframe`, 'subframe')
+    const tabId = (await snapshot(shell)).tabs[0].id
+    const navigationOfTab = () => app.evaluate(async (_electron, id) => {
+      const read = globalThis.__baoEngineDiagnostics
+      if (typeof read !== 'function') return null
+      for (const entry of read()) {
+        const tab = entry.tabs.find((item) => item.id === id)
+        if (tab) return tab.navigation
+      }
+      return null
+    }, tabId)
+
+    const before = await waitFor(async () => {
+      const value = await navigationOfTab()
+      return typeof value === 'number' ? value : null
+    }, { message: '取不到主文档导航代际' })
+
+    // 让子 frame 跳几次 hash（每次都是一次真实页内导航）。
+    await new Promise((done) => setTimeout(done, 900))
+    const afterSubframe = await navigationOfTab()
+    assert.equal(afterSubframe, before, '子 frame 的 hash 导航推进了主文档代际（会把引擎切换误判成用户导航过）')
+
+    // 主帧的 pushState 必须推进：这是"用户真的换页了"的信号，引擎切换要据此取消。
+    const viewId = await app.evaluate(async (_electron, id) => {
+      for (const entry of globalThis.__baoEngineDiagnostics()) {
+        const tab = entry.tabs.find((item) => item.id === id)
+        if (tab) return tab.viewId ?? null
+      }
+      return null
+    }, tabId)
+    assert.ok(viewId, '取不到页面视图 id')
+    await app.evaluate(({ webContents }, id) => {
+      const contents = webContents.fromId(id)
+      if (!contents) throw new Error('页面视图不存在')
+      return contents.executeJavaScript('history.pushState({}, "", location.pathname + "#main")')
+    }, viewId)
+    await waitFor(async () => {
+      const value = await navigationOfTab()
+      return typeof value === 'number' && value > before ? true : null
+    }, { message: '主帧的 pushState 没有推进主文档代际' })
+  } finally {
+    await close()
+    await server.close()
+  }
+})

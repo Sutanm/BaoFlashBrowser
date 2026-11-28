@@ -743,3 +743,168 @@ test('拖出休眠标签失败：按休眠态退回源窗口，不丢标签', { 
     await server.close()
   }
 })
+
+/* ------------------------------------------------------------------ *
+ * 实时拖出（drag-follow）：失败回滚与手势归属（2026-11-28 审计 P1）
+ *
+ * 这三个用例盯的都是"从外面看不见"的状态机：标签已经被摘下来了，接下来任何一步出错都不能
+ * 让它变成一个没有宿主、没有账本、还占着置顶窗口的孤儿。
+ * ------------------------------------------------------------------ */
+
+/** 拖动期会话的诊断面（未打包构建才有）：没有会话时为 `null`。 */
+const dragSessionOf = (app) => app.evaluate(() => {
+  const read = globalThis.__baoTearoffDiagnostics
+  return typeof read === 'function' ? read() : 'unsupported'
+})
+
+/** 起一个两标签窗口：`/one` 在前、`/two` 在后，返回两个标签的 id。 */
+async function twoTabs(server, shell) {
+  const address = shell.getByRole('textbox', { name: '地址栏' })
+  await address.fill(`${server.baseUrl}/one`)
+  await address.press('Enter')
+  await waitForTabLabel(shell, 'ONE')
+  const first = await snapshotOf(shell)
+  const oneId = first.activeId
+  await addTab(shell)
+  await address.fill(`${server.baseUrl}/two`)
+  await address.press('Enter')
+  await waitForTabLabel(shell, 'TWO')
+  const second = await snapshotOf(shell)
+  const twoId = second.activeId
+  assert.notEqual(oneId, twoId)
+  return { oneId, twoId }
+}
+
+test('实时拖出：建窗失败且源窗口已关闭时，标签与 WebContents 一并清理', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/one': page('ONE'), '/two': page('TWO') })
+  const { app, shell, close } = await launchApp()
+  try {
+    const { oneId } = await twoTabs(server, shell)
+    const oneContents = await viewIdByUrl(app, '/one')
+    assert.ok(oneContents, '没找到 /one 的页面 WebContents')
+
+    // 建窗必然失败 + 把延迟拉到 1.5 s：好在"建窗途中"把源窗口标记成正在关闭。
+    await injectTearoffEnv(app, { BAO_TEAROFF_INIT_DELAY_MS: 1500, BAO_TEAROFF_INIT_FAIL: 1 })
+
+    const handle = await app.browserWindow(shell)
+    const bounds = await handle.evaluate((window) => window.getBounds())
+    // **不 await**：这条命令要 1.5 s 才失败，而我们要在它 settle 之前关掉源窗口。
+    const pending = shell.evaluate(({ id, x, y }) =>
+      window.baoBrowser.run({ type: 'drag-detach', id, screenX: x, screenY: y }),
+    { id: oneId, x: bounds.x + bounds.width + 300, y: bounds.y + 80 })
+
+    await new Promise((done) => setTimeout(done, 400))
+    /**
+     * 触发主进程的 `close` → `closeRequested = true`（`isAlive()` 立刻变假），
+     * 但拦下真正的销毁，好在同一个进程里把断言跑完。这精确复现了「拖到一半关掉源窗口」。
+     */
+    await handle.evaluate((window) => {
+      window.once('close', (event) => event.preventDefault())
+      window.close()
+    })
+
+    const result = await pending
+    assert.equal(result.ok, false, '源窗口已关闭时拖出不应当报告成功')
+    assert.equal(result.code, 'tearoff-source-closed', `失败码不对：${result.code}`)
+
+    // 页面必须真的被关掉，账本/租约/窗口都不能留下这个标签。
+    await waitFor(async () => (await contentsAlive(app, oneContents)) ? null : true,
+      { message: '被移交的页面 WebContents 没有被关闭（泄漏）' })
+    const leases = await leasesOf(app, oneId)
+    if (leases) assert.equal(leases.active.length, 0, '标签已清理但租约还在')
+    const after = await shell.evaluate(() => window.baoBrowser.run({ type: 'snapshot' }))
+    assert.equal(after.ok, true, '源窗口应当仍能应答快照')
+    assert.ok(!after.state.tabs.some((tab) => tab.id === oneId), '标签已清理却仍出现在窗口里')
+    assert.equal(after.state.tabs.length, 1, '清理标签不该影响另一个标签')
+    assert.equal(await windowCount(app), 1, '失败路径不应留下跟随窗口')
+    assert.equal(await dragSessionOf(app), null, '失败后不应残留拖动会话')
+  } finally {
+    await injectTearoffEnv(app, { BAO_TEAROFF_INIT_DELAY_MS: null, BAO_TEAROFF_INIT_FAIL: null }).catch(() => {})
+    await close()
+    await server.close()
+  }
+})
+
+test('实时拖出：别的标签的 cancel 不会结束当前拖出会话', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/one': page('ONE'), '/two': page('TWO') })
+  const { app, shell, close } = await launchApp()
+  try {
+    const { oneId, twoId } = await twoTabs(server, shell)
+    const handle = await app.browserWindow(shell)
+    const bounds = await handle.evaluate((window) => window.getBounds())
+    const detached = await shell.evaluate(({ id, x, y }) =>
+      window.baoBrowser.run({ type: 'drag-detach', id, screenX: x, screenY: y }),
+    { id: oneId, x: bounds.x + bounds.width + 300, y: bounds.y + 80 })
+    assert.equal(detached.ok, true, `拖出失败：${detached.code ?? ''}`)
+
+    const follow = await waitFor(async () => {
+      for (const candidate of await shellPages(app)) {
+        if (candidate === shell) continue
+        const result = await candidate.evaluate(() => window.baoBrowser.run({ type: 'snapshot' })).catch(() => null)
+        if (result?.state?.tabs?.some((tab) => tab.id === oneId)) return candidate
+      }
+      return null
+    }, { message: '跟随窗口没有接管被拖出的标签' })
+    assert.deepEqual((await dragSessionOf(app))?.tabId, oneId)
+
+    // 拿**另一个标签**的 id 发 cancel：必须被忽略（旧实现会直接把会话结束掉并把标签回挂）。
+    const wrong = await shell.evaluate(({ id }) => window.baoBrowser.run({ type: 'drag-cancel', id }), { id: twoId })
+    assert.equal(wrong.ok, true, 'cancel 命令本身应当被接住（静默忽略）')
+    assert.equal(follow.isClosed(), false, '别的标签的 cancel 不该关掉跟随窗口')
+    assert.equal((await dragSessionOf(app))?.tabId, oneId, '别的标签的 cancel 不该结束会话')
+    const stillThere = await follow.evaluate(() => window.baoBrowser.run({ type: 'snapshot' }))
+    assert.ok(stillThere.state.tabs.some((tab) => tab.id === oneId), '标签被别的 cancel 提前挪走了')
+
+    // 正确的 id 才收尾：标签回源窗口，跟随窗口消失。
+    const right = await shell.evaluate(({ id }) => window.baoBrowser.run({ type: 'drag-cancel', id }), { id: oneId })
+    assert.equal(right.ok, true)
+    assert.ok(right.state.tabs.some((tab) => tab.id === oneId), 'cancel 之后标签应当回到源窗口')
+    await waitFor(async () => (await windowCount(app)) === 1 ? true : null,
+      { message: '取消之后跟随窗口没有关闭' })
+    assert.equal(await dragSessionOf(app), null)
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+test('实时拖出：拖动中关闭源窗口，跟随窗口留下但不置顶、会话被清掉', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/one': page('ONE'), '/two': page('TWO') })
+  const { app, shell, close } = await launchApp()
+  try {
+    const { oneId } = await twoTabs(server, shell)
+    const handle = await app.browserWindow(shell)
+    const bounds = await handle.evaluate((window) => window.getBounds())
+    const detached = await shell.evaluate(({ id, x, y }) =>
+      window.baoBrowser.run({ type: 'drag-detach', id, screenX: x, screenY: y }),
+    { id: oneId, x: bounds.x + bounds.width + 300, y: bounds.y + 80 })
+    assert.equal(detached.ok, true, `拖出失败：${detached.code ?? ''}`)
+
+    const follow = await waitFor(async () => {
+      for (const candidate of await shellPages(app)) {
+        if (candidate === shell) continue
+        const result = await candidate.evaluate(() => window.baoBrowser.run({ type: 'snapshot' })).catch(() => null)
+        if (result?.state?.tabs?.some((tab) => tab.id === oneId)) return candidate
+      }
+      return null
+    }, { message: '跟随窗口没有接管被拖出的标签' })
+    // 拖动期必须置顶（源窗口的 focusActive 会把它盖住）。
+    const followHandle = await app.browserWindow(follow)
+    assert.equal(await followHandle.evaluate((window) => window.isAlwaysOnTop()), true, '拖动期跟随窗口应当置顶')
+
+    // 真的关掉源窗口：跟随窗口留着，所以应用不会退出。
+    await handle.evaluate((window) => window.close())
+    await waitFor(async () => (await windowCount(app)) === 1 ? true : null,
+      { message: '源窗口关闭后应当只剩跟随窗口' })
+
+    // 会话必须清掉、置顶必须复位——否则就是一个永远置顶、后续拖出全被拒的孤儿窗口。
+    await waitFor(async () => (await dragSessionOf(app)) === null ? true : null,
+      { message: '源窗口关闭后拖动会话没有被清掉' })
+    assert.equal(await followHandle.evaluate((window) => window.isAlwaysOnTop()), false, '源窗口消失后跟随窗口仍在置顶')
+    const kept = await follow.evaluate(() => window.baoBrowser.run({ type: 'snapshot' }))
+    assert.ok(kept.state.tabs.some((tab) => tab.id === oneId), '跟随窗口不该丢掉这个标签（没有原位可回）')
+  } finally {
+    await close()
+    await server.close()
+  }
+})
