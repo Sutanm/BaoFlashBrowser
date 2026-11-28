@@ -131,11 +131,16 @@ function desiredSide(stored: string | undefined): DockSide {
  *
  * 我们的主窗口是 `titleBarStyle: 'hidden'` + `titleBarOverlay`（WCO 开启），所以**右侧停靠
  * 永远会被改成"取消停靠"**——这就是"右侧设好了，重开却变弹窗"的真正根因（不是内核补丁的问题）。
- * `left` / `bottom` 不受影响。所以右侧只能先按 `bottom` 停靠住（保证不弹窗），前端就绪后再
- * 用 Electron 自己注入的那句 `EUI.DockController…setDockSide("right")` 挪过去。
+ * `left` / `bottom` 不受影响。
+ *
+ * 右侧的绕法：先按 `left` 打开，前端就绪后再用 Electron 自己注入的那句
+ * `EUI.DockController…setDockSide("right")` 挪过去。**故意用 left 而不是 bottom 起手**：
+ * 左右两侧占的宽度一样，页面视口只变一次（1100→545），面板只是从左边换到右边；
+ * 若从 bottom 起手，页面要先矮再窄（两次重排），那正是用户看到的"闪一下"，也更容易留下
+ * 半张没重绘的页面。
  */
 function dockModeForOpen(side: DockSide): DockSide {
-  return side === 'right' ? 'bottom' : side
+  return side === 'right' ? 'left' : side
 }
 
 /** 等前端就绪后把停靠侧挪到记忆值（Electron 自己也是往 DevTools 里注入这句）。 */
@@ -156,18 +161,65 @@ function dockSideScript(side: DockSide): string {
 const desiredSides = new WeakMap<WebContents, DockSide>()
 
 /**
+ * 本次运行里**实测到**的停靠侧（按分区记）。
+ *
+ * 为什么不能只信分区 Preferences：Chromium 的偏好是**异步落盘**的，用户在 DevTools 里刚点完
+ * "右侧"、马上按 F12 关掉再开，文件里往往还是上一个值——表现就是"设成右侧重开变下侧、
+ * 设成别的又变右侧"（2026-11-28 用户报告）。DevTools 前端自己一定知道当前停在哪（无障碍播报
+ * 里就写着 "已停靠至right" / "DevTools is docked to right"），关闭前读一次即可。
+ */
+const observedSides = new Map<string, DockSide>()
+
+/** 从 DevTools 的播报文本里认停靠侧（中英文都含 right/left/bottom 这几个词）。 */
+function sideOfAnnouncement(text: string): DockSide | undefined {
+  if (/取消停靠|undocked/i.test(text)) return undefined
+  if (/\bright\b|至right/i.test(text)) return 'right'
+  if (/\bleft\b|至left/i.test(text)) return 'left'
+  if (/\bbottom\b|至bottom/i.test(text)) return 'bottom'
+  return undefined
+}
+
+/** 关闭前的读取与"正在关闭"标记：连按 F12 时避免重复读写。 */
+const closingSides = new WeakSet<WebContents>()
+
+/** 关掉 DevTools 之前先把当前停靠侧记下来（读不到就退回偏好文件，见 `observedSides` 的说明）。 */
+function closeAfterRemembering(contents: WebContents, front: WebContents | null): void {
+  if (closingSides.has(contents)) return
+  closingSides.add(contents)
+  const done = (): void => {
+    closingSides.delete(contents)
+    if (!contents.isDestroyed() && contents.isDevToolsOpened()) contents.closeDevTools()
+  }
+  if (!front || front.isDestroyed()) {
+    done()
+    return
+  }
+  void front.executeJavaScript(
+    'JSON.stringify((document.body ? document.body.innerText : "").trim().slice(0, 80))', true)
+    .then((raw: unknown) => {
+      const text = typeof raw === 'string' ? raw : ''
+      const side = sideOfAnnouncement(text)
+      if (side) observedSides.set(sessionPartition(contents.session) ?? '', side)
+    })
+    .catch(() => { /* 读不到就算了，下一次按偏好文件走 */ })
+    .then(done)
+}
+
+/**
  * 开关页面视图的 DevTools（F12 与 `Ctrl+Shift+I` 共用）。
  *
- * 停靠侧照抄分区记忆（`currentDockState`），首次给下部；浮窗不还原，右侧靠前端 API 挪过去。
- * 偏好**每次现读**，用户刚改过就立刻生效。
+ * 停靠侧的取值顺序：**本次运行实测到的** → 分区偏好文件 → 下部。
+ * 浮窗不还原，右侧靠前端 API 挪过去；偏好每次现读，用户刚改过就立刻生效。
  */
 export function togglePageDevTools(contents: WebContents): void {
   if (contents.isDestroyed()) return
   if (contents.isDevToolsOpened()) {
-    contents.closeDevTools()
+    const front = contents.devToolsWebContents
+    closeAfterRemembering(contents, front && !front.isDestroyed() ? front : null)
     return
   }
-  const side = desiredSide(readPrefs(contents.session).dockState)
+  const partition = sessionPartition(contents.session) ?? ''
+  const side = observedSides.get(partition) ?? desiredSide(readPrefs(contents.session).dockState)
   desiredSides.set(contents, side)
   contents.openDevTools({ mode: dockModeForOpen(side) })
 }

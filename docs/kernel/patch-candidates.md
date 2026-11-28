@@ -156,3 +156,28 @@
 - 每条判定都必须能追到**证据文件或实测数字**，不接受"看起来不需要"。
 - 判定为 ⛔ 的条目**不要删**：下次有人重新调研同一个补丁时，这份记录能省掉整轮工作。
 - 上游归档更新同名覆盖后，在此处补一行"归档已更新（日期）"。
+
+## 9. DevTools 右侧停靠被 WCO 改写（自建补丁候选，非上游回拣）
+
+- 上游：无对应 PR；本仓库自建候选。位置 `electron/shell/browser/ui/inspectable_web_contents.cc`
+  的 `InspectableWebContents::ShowDevTools()`（本机源码 `D:\electron-build-142\cr\src\electron`）。
+- 改什么：跳过这段 WCO 保护里的 `right -> undocked`（保留 RTL 下 `left -> undocked`），最好用命令行
+  开关（如 `--bao-devtools-dock-right`）门控，默认行为不变：
+
+  ```cpp
+  if (win && win->IsWindowControlsOverlayEnabled()) {
+    if (IsAppRTL() && dock_state_ == "left") {
+      dock_state_ = "undocked";
+    } else if (dock_state_ == "right" &&
+               !base::CommandLine::ForCurrentProcess()->HasSwitch("bao-devtools-dock-right")) {
+      dock_state_ = "undocked";
+    }
+  }
+  ```
+
+- 判定：⏸ 待前置条件（需要重建内核；本仓库当前用前端 `setDockSide` 绕开，见
+  [`2026-11-28-devtools-persistence.md`](../reports/2026-11-28-devtools-persistence.md) §3.5）。
+- 依据：源码 + 实测——`mode: 'right'` 恒变成"已取消停靠"，`left` / `bottom` 正常；
+  宽度加到 1600×1000 同样如此，与应用侧尺寸无关。
+- 何时再看：用户要求"右侧停靠零闪烁/零跳动"，或 DevTools 前端那句 `EUI.DockController…setDockSide`
+  在上游改名/移除时（届时应用侧绕法失效，只能改内核）。

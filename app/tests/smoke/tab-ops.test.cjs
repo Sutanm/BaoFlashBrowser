@@ -412,6 +412,37 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
       timeout: 15_000,
       message: `偏好为 undocked 时仍然是浮窗（页面高度仍是 ${await pageHeight()}，期望小于 ${baselineHeight}）`
     })
+
+    /**
+     * 用户第三条报告："设置成右侧停靠关闭再开又变成下侧，设置成别的又变成右侧"。
+     *
+     * 复现路径不写偏好文件（文件此刻仍是 `undocked`，属"滞后"的旧值），而是**在 DevTools 里切到右侧**
+     * ——等价于用户点 DevTools 菜单——再关掉重开。要求按"刚切过去的那一侧"打开，
+     * 证明我们认的是本次运行实测到的侧，而不是落盘滞后的偏好文件。
+     */
+    await app.evaluate(async ({ webContents }, id) => {
+      const front = webContents.fromId(id).devToolsWebContents
+      if (!front || front.isDestroyed()) throw new Error('DevTools 前端不可用')
+      const result = await front.executeJavaScript(
+        `(() => { try { EUI.DockController.DockController.instance().setDockSide('right'); return 'ok' } catch (error) { return 'error: ' + error.message } })()`,
+        true)
+      if (result !== 'ok') throw new Error(`切右侧失败：${result}`)
+    }, pageViewId)
+    await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null,
+      { timeout: 10_000, message: '在 DevTools 里切到右侧没有生效' })
+    for (let attempt = 0; attempt < 12 && (await opened()); attempt += 1) {
+      await press('focused')
+      await waitFor(async () => (await opened()) ? null : true,
+        { timeout: 1_500, message: 'F12 没能关闭 DevTools' }).catch(() => {})
+    }
+    assert.equal(await opened(), false, '切侧后没能关掉 DevTools')
+    await press(pageViewId)
+    await waitFor(async () => (await opened()) ? true : null, { message: '切侧后 F12 没能重新打开 DevTools' })
+    await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null, {
+      timeout: 15_000,
+      message: `关掉重开没沿用刚切过去的右侧（视口 ${await pageWidth()}×${await pageHeight()}，基线 ${baseline}×${baselineHeight}）`
+    })
+    assert.equal(await pageHeight(), baselineHeight, '关掉重开后高度变了，说明落到了下部停靠')
   } finally {
     await close()
     await server.close()
