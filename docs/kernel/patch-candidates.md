@@ -181,3 +181,25 @@
   宽度加到 1600×1000 同样如此，与应用侧尺寸无关。
 - 何时再看：用户要求"右侧停靠零闪烁/零跳动"，或 DevTools 前端那句 `EUI.DockController…setDockSide`
   在上游改名/移除时（届时应用侧绕法失效，只能改内核）。
+
+### 9.1 复核记录（2026-11-28）：上游**没有**可挑的修复
+
+用本机 Electron 仓库（有到 `v47.0.0-nightly.20261112` 的 tag）直接比对同一文件同一段代码：
+
+| 版本 | WCO 里把 `right` 改成 `undocked` 的 6 行 |
+| --- | --- |
+| `v39.8.10`（当前内核） | 在 |
+| `v42.0.0` | 在 |
+| `v47.0.0-nightly.20261112` | 在（一字未改） |
+
+相关上游记录（都不解决这条）：
+
+- [issue #35715](https://github.com/electron/electron/issues/35715)（2022-09）：要求"WCO 开启时也允许停靠 DevTools"，
+  明确写着强制 detach 无法用 `mode` 覆盖；**至今没有对应 PR**。
+- [#35308](https://github.com/electron/electron/releases/tag/v19.0.13)（v19）：把"一律 detach"收敛成"只对 right"。
+- #39766–#39768（v26）：修"恢复保存的停靠侧"，与 WCO 无关。
+- [#43500](https://github.com/electron/electron/pull/43500) / #43501：Linux 上的 WCO 停靠状态修复，Windows 无对应改动。
+- [#50807](https://github.com/electron/electron/pull/50818)（2026-04）：修"上次是 detach、重开会先闪一下再吸回右侧"的哨兵值问题。
+
+结论：**Modern 分支升级内核不会自动修好右侧停靠**；要么继续用应用侧绕法（前端 `setDockSide`，
+见报告 §3.5），要么向上游提 PR（给 `openDevTools` 加一个"允许绕过 WCO 保护"的选项）。

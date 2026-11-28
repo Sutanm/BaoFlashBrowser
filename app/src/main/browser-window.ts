@@ -1436,23 +1436,35 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     // F12 / Ctrl+Shift+I 关 DevTools、语言播种（见 devtools.ts 的文件头：为什么必须在这里做）。
     bindDevToolsSupport(contents)
     /**
-     * DevTools 收起后给页面一次"尺寸确实变过"的脉冲。
+     * DevTools 收起后检查页面视口是否真的恢复了，没恢复就强制整窗重排一次。
      *
-     * 用户 2026-11-28 报告：部分站点上打开 DevTools 是**裁剪**页面而不是挤压，关闭后底部留一条
-     * 白边、内容不重绘，必须刷新才恢复。本地用满屏（100vh）页面没能稳定复现——开关前后
-     * `capturePage()` 的像素尺寸始终与视图一致，所以不假装找到了根因，只做最保守的补救：
-     * 收起后的下一拍把矩形改 1px 再改回，逼渲染进程重算一次尺寸并重绘。
-     * 净变化为 0，对布局无副作用（相同矩形 `setBounds` 是空操作，所以必须先动再回）。
+     * 用户 2026-11-28 报告：`https://www.4399.com/` 窗口化时打开 DevTools 不是挤压而是**裁剪**页面，
+     * 关闭后右侧留一条白边、内容不重绘，要刷新才恢复。本地按同一站点、1600×1000、dpr 1.5、
+     * 左右两种停靠、以及"焦点在 DevTools 里按 F12 关闭"的真实路径各跑了一遍，**都没能复现**：
+     * 关闭后 `innerWidth` 都回到 1601、截图肉眼干净。所以不猜根因，改成**检测 + 自愈**：
+     * 等一拍读 `innerWidth`，明显小于视图宽度（说明布局/渲染表面停在停靠时的窄尺寸）才动手，
+     * 并把实际数字打进 `console.warn`——下次真出现时，日志里直接有证据。
+     *
+     * 用窗口级 1px 抖动而不是只动视图矩形：页面视口没跟着恢复时，只改视图 `setBounds`
+     * 不会触发渲染进程重算（实测 same-bounds 是空操作，±1px 也可能被吞），窗口级改动一定会走完整重排。
      */
     contents.on('devtools-closed', () => {
-      if (!live() || contents.isDestroyed()) return
-      const bounds = view.getBounds()
-      if (bounds.width < 2 || bounds.height < 2) return
-      view.setBounds({ ...bounds, height: bounds.height - 1 })
       setTimeout(() => {
         if (!live() || contents.isDestroyed()) return
-        view.setBounds(bounds)
-      }, 50)
+        void contents.executeJavaScript('innerWidth').then((width: unknown) => {
+          if (!live() || contents.isDestroyed() || typeof width !== 'number') return
+          const bounds = view.getBounds()
+          // 正常情况：innerWidth ≈ 视图宽 - 滚动条（0~20 之间）。差出一个数量级才动手。
+          if (width > bounds.width * 0.7) return
+          console.warn(`[devtools] 关闭后页面视口没恢复：innerWidth=${width}，视图宽=${bounds.width}；强制整窗重排`)
+          const [contentWidth, contentHeight] = window.getContentSize()
+          if (contentWidth < 2 || contentHeight < 2) return
+          window.setContentSize(contentWidth - 1, contentHeight)
+          setTimeout(() => {
+            if (!window.isDestroyed()) window.setContentSize(contentWidth, contentHeight)
+          }, 80)
+        }).catch(() => { /* 页面已不可执行（崩溃/导航中）就算了 */ })
+      }, 150)
     })
     guardContents(contents, {
       engine: () => tab.engine,
