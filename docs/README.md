@@ -101,7 +101,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | [`kernel/README.md`](kernel/README.md) | 已验证内核补丁登记（含构建标识与 SHA-256） |
 | [`kickoff/README.md`](kickoff/README.md) · [`m2-beta.md`](kickoff/m2-beta.md) | 阶段索引与当前 M2 实施/验收记录 |
 | [`specs/`](specs)（5 篇） | Flash 移植、AI 复现手册、版本可行性、模块影响评估 |
-| [`reports/`](reports)（38 篇） | 140 实验、142 构建与运行、M1 增量、M2 设置/叠加层/插件发现/标签休眠/新标签页/活动租约/会话恢复/崩溃恢复气泡/新窗口形态等交付证据；含 [引擎切换手感诊断](reports/2026-11-27-engine-switch-feedback.md)（**已实施**：候选先挂载 + 点即关面板，见其 §7）与 [最小化还原白屏根因](reports/2026-11-27-host-restore-white-screen.md)（**已修复**：`layout()` 的 0×0 守卫 + restore/maximize/show 补布局）与 [拖出跟随窗口的四个缺陷](reports/2026-11-28-tearoff-follow-window.md)（**已修复**：150% 缩放下窗口膨胀、单标签改为整窗拖动且不给拖出、回挂后无法再拖出、指针事件挂错目标） |
+| [`reports/`](reports)（39 篇） | 140 实验、142 构建与运行、M1 增量、M2 设置/叠加层/插件发现/标签休眠/新标签页/活动租约/会话恢复/崩溃恢复气泡/新窗口形态等交付证据；含 [引擎切换手感诊断](reports/2026-11-27-engine-switch-feedback.md)（**已实施**：候选先挂载 + 点即关面板，见其 §7）与 [最小化还原白屏根因](reports/2026-11-27-host-restore-white-screen.md)（**已修复**：`layout()` 的 0×0 守卫 + restore/maximize/show 补布局）与 [拖出跟随窗口的四个缺陷](reports/2026-11-28-tearoff-follow-window.md)（**已修复**：150% 缩放下窗口膨胀、单标签改为整窗拖动且不给拖出、回挂后无法再拖出、指针事件挂错目标）与 [F12 唤不出 DevTools](reports/2026-11-28-devtools-f12.md)（**已修复**：`handleShortcut()` 在修饰键早退之前补单键 F12 分支；附反证） |
 | [`evidence/`](evidence)（9 件） | 4399/摩尔庄园 双引擎对照图、crossdomain 调查、帧自检结果 |
 | [`design/`](design)（HTML + renders） | 设置页与引擎面板设计稿 |
 | [`blog/assets/`](blog/assets) | 对外文章配图 |

@@ -150,8 +150,8 @@ test('标签操作：复制、固定排序、静音迁移与拖出判定', { tim
     await server.close()
   }
 })
-test('DevTools：Ctrl+Shift+I 开关页面视图的开发者工具', {
-  timeout: 120_000,
+test('DevTools：F12 与 Ctrl+Shift+I 都能开关页面视图的开发者工具', {
+  timeout: 180_000,
   skip: (process.env.BAO_SMOKE_HIDDEN === '1' || process.env.BAO_SMOKE_BACKGROUND === '1') &&
     'DevTools 可能打开独立窗口，留给前台测试'
 }, async () => {
@@ -167,29 +167,42 @@ test('DevTools：Ctrl+Shift+I 开关页面视图的开发者工具', {
     // 用**提前捕获的 webContents id** 定位页面视图：DevTools 打开后
     // `window.contentView.children` 会多出 devtools 视图，按"第一个非外壳子视图"找会抓错。
     const { id: pageViewId } = await viewContents(app, shell)
-    const sendShortcut = () => app.evaluate(({ webContents }, id) => {
-      const contents = webContents.fromId(id)
+    const sendShortcut = (keyCode, modifiers = []) => app.evaluate(({ webContents }, input) => {
+      const contents = webContents.fromId(input.id)
       if (!contents) throw new Error('页面视图已销毁')
-      contents.sendInputEvent({ type: 'keyDown', keyCode: 'I', modifiers: ['control', 'shift'] })
-    }, pageViewId)
+      contents.sendInputEvent({ type: 'keyDown', keyCode: input.keyCode, modifiers: input.modifiers })
+    }, { id: pageViewId, keyCode, modifiers })
     const devtoolsOpened = () => app.evaluate(({ webContents }, id) => {
       const contents = webContents.fromId(id)
       return Boolean(contents && contents.isDevToolsOpened())
     }, pageViewId)
 
-    await sendShortcut()
-    await waitFor(async () => (await devtoolsOpened()) ? true : null,
-      { message: 'Ctrl+Shift+I 没有打开 DevTools' })
-    // 关闭 DevTools：全量跑时第二次按键可能落在打开动画里，重试几次（不放宽断言）。
-    let closedOk = false
-    for (let attempt = 0; attempt < 3 && !closedOk; attempt += 1) {
-      await sendShortcut()
-      closedOk = await waitFor(async () => (await devtoolsOpened()) ? null : true, {
-        timeout: 8_000,
-        message: 'Ctrl+Shift+I 没有关闭 DevTools'
-      }).then(() => true).catch(() => false)
+    /**
+     * 按一次键把 DevTools 翻到目标状态。
+     *
+     * **按键前先读状态**：全量跑时一次按键可能落在打开/关闭动画里而没生效，重试是必要的；
+     * 但盲重试会把"其实已经生效"的那次又翻回去，于是断言在两次成功之间失败。
+     * 所以每轮循环先比对状态，只有"还不是目标"才再按一次。
+     */
+    async function toggleUntil(opened, keyCode, modifiers, message) {
+      const deadline = Date.now() + 30_000
+      while (Date.now() < deadline) {
+        if ((await devtoolsOpened()) === opened) return
+        await sendShortcut(keyCode, modifiers)
+        const reached = await waitFor(async () => ((await devtoolsOpened()) === opened) ? true : null,
+          { timeout: 8_000, message }).then(() => true).catch(() => false)
+        if (reached) return
+      }
+      assert.fail(message)
     }
-    assert.equal(closedOk, true, 'Ctrl+Shift+I 没有关闭 DevTools（重试 3 次）')
+
+    // 1) Ctrl+Shift+I：M1 起的既有入口，两个方向都要成立。
+    await toggleUntil(true, 'I', ['control', 'shift'], 'Ctrl+Shift+I 没有打开 DevTools')
+    await toggleUntil(false, 'I', ['control', 'shift'], 'Ctrl+Shift+I 没有关闭 DevTools')
+    // 2) F12：Chrome/Edge 同款的单键入口（2026-11-28 补）。
+    //    分开断言两个方向，避免"F12 其实被 input.control 早退吞掉、只剩 Ctrl+Shift+I 生效"时漏诊。
+    await toggleUntil(true, 'F12', [], 'F12 没有打开 DevTools')
+    await toggleUntil(false, 'F12', [], 'F12 没有关闭 DevTools')
   } finally {
     await close()
     await server.close()

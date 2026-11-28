@@ -2872,6 +2872,17 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       window.setFullScreen(false)
       return true
     }
+    /**
+     * F12：页面视图的原生 DevTools（架构 §4「原生 DevTools 优先」）。
+     *
+     * 必须放在下面 `input.control` 的早退**之前**，也不能要求修饰键：F12 是 Chrome/Edge
+     * 同款的单键入口，而应用菜单已被 `Menu.setApplicationMenu(null)` 移除，
+     * Electron 不会再有任何默认 accelerator 帮我们打开 DevTools（2026-11-28 补）。
+     */
+    if (input.key === 'F12') {
+      if (tabs.includes(tab)) toggleDevTools(tab)
+      return true
+    }
     if (!input.control || input.alt || input.meta) return false
     // Ctrl+, ：设置页（Chrome/Edge 同款入口）。
     if (input.key === ',' || input.code === 'Comma') {
@@ -2894,7 +2905,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       if (tabs.includes(tab)) closeTab(tab)
       return true
     }
-    // Ctrl+Shift+I：页面视图的原生 DevTools（架构 §4「原生 DevTools 优先」）。
+    // Ctrl+Shift+I：与 F12 等价的 DevTools 开关（Chrome 同时保留两个入口）。
     if (key === 'i' && input.shift) {
       if (tabs.includes(tab)) toggleDevTools(tab)
       return true
@@ -2902,7 +2913,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     return false
   }
 
-  /** 切换当前标签页面的 DevTools。默认应用菜单被移除后这是唯一入口。 */
+  /** 切换当前标签页面的 DevTools。应用菜单被移除后，入口只有 F12 与 Ctrl+Shift+I。 */
   function toggleDevTools(tab: Tab): void {
     if (!tab.view) return
     const contents = tab.view.webContents
