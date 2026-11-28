@@ -7,7 +7,7 @@
  */
 
 /**
- * 内核是否允许 DevTools 停靠在**右侧**（[`docs/kernel/0009-devtools-dock-right-wco.patch`](../../../docs/kernel/0009-devtools-dock-right-wco.patch)）。
+ * 内核是否允许 DevTools 停靠在**右侧**（[`docs/kernel/0010-devtools-dock-right-wco.patch`](../../../docs/kernel/0010-devtools-dock-right-wco.patch)）。
  *
  * 背景：Electron 在 WCO（`titleBarStyle:'hidden'` + `titleBarOverlay`）开启时，会把 DevTools 的
  * `right` 停靠强制改成 `undocked`（`inspectable_web_contents.cc` 的 `LoadCompleted()`，上游到
@@ -18,4 +18,4 @@
  * 所以：内核打上 0009（并给应用启动加 `--bao-devtools-dock-right`）后，把这里改成 `true`，
  * 右侧停靠就走"打开时直接右侧"的原生路径——既不弹窗、也不跳、也不白边。
  */
-export const KERNEL_DOCKS_DEVTOOLS_RIGHT = false
+export const KERNEL_DOCKS_DEVTOOLS_RIGHT = true

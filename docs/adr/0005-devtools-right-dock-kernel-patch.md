@@ -4,7 +4,7 @@
 - 决策人：项目负责人
 - 关系：**收口** [DevTools 持久化报告](../reports/2026-11-28-devtools-persistence.md) 的遗留项 1 与 §3.6；
   **被人为推迟**：[阶段索引中的 M3](../agent-automation-architecture.md#18-交付顺序) / 未来 "Modern" 分支
-- 依据：`docs/kernel/0009-devtools-dock-right-wco.patch`、本机 Electron 源码比对（v39.8.10 / v42.0.0 / v47 nightly）、
+- 依据：`docs/kernel/0010-devtools-dock-right-wco.patch`、本机 Electron 源码比对（v39.8.10 / v42.0.0 / v47 nightly）、
   应用侧 `app/src/main/devtools.ts` 与 `app/src/main/kernel-features.ts`
 
 ## 背景
@@ -39,7 +39,7 @@ if (win && win->IsWindowControlsOverlayEnabled()) {
 
 ## 决策
 
-1. **打内核补丁**（Chromium 142 / E39.8.10 这棵树上）：`0009-devtools-dock-right-wco.patch` 给 WCO 保护加一个
+1. **打内核补丁**（Chromium 142 / E39.8.10 这棵树上）：`0010-devtools-dock-right-wco.patch` 给 WCO 保护加一个
    `--bao-devtools-dock-right` 开关，开着就跳过"`right` → `undocked`"。应用启动时无条件加这个开关
    （未打补丁的内核会忽略未知开关，不影响现有行为）。
 2. **为它不开 Modern 分支**：Modern 分支目前不会开工，走内核补丁的路线是当前唯一务实选择；
@@ -53,8 +53,12 @@ if (win && win->IsWindowControlsOverlayEnabled()) {
 ## 后果
 
 - 右侧停靠重新可用时**没有任何运行时跳变**（打开时就按 `mode: 'right'` 停靠）。
-- 内核维护多一条：换内核/重建时必须带上 0009，否则右侧静默退回下部（有 `console.info`，不会静默出错）。
-- 上游若将来实现了 #35715（或删掉 WCO 保护），0009 可以直接丢掉，只保留 `kernel-features.ts` 常量置 `true` 的
+- 内核维护多一条：换内核/重建时必须带上 0010，否则右侧静默退回下部（有 `console.info`，不会静默出错）。
+- 上游若将来实现了 #35715（或删掉 WCO 保护），0010 可以直接丢掉，只保留 `kernel-features.ts` 常量置 `true` 的
   应用侧改动；`probe-devtools-eui.cjs` 与本文可用于复核。
-- 白边的偶发形态（不改侧也出现）**尚未闭环**：应用侧保留"关闭后检测页面视口是否恢复、没恢复就整窗重排"的
-  自愈逻辑（`browser-window.ts` 的 `devtools-closed` 处理），并会在日志里打出实际数字，便于下次定位。
+- **白边没有随补丁消失**（2026-11-28 晚间复测）：原生右侧停靠在 1100×760 窗口下同样会让页面顶部一块
+  不再重绘（上区内容右边界 686 vs 正常 1060），下部停靠正常，1600×1000 + 右侧正常。
+  应用侧的五种强制重绘手段全无效，DOM 尺寸始终正常 → 判定为**绘制层**问题，需要 Chromium 侧查或开上游 issue。
+  在它闭环之前，**下部停靠是唯一没有白边的选择**。
+- 应用侧保留"关闭后检测页面视口是否恢复、没恢复就整窗重排"的自愈逻辑（`browser-window.ts` 的
+  `devtools-closed` 处理）；它只覆盖布局没恢复的情形，覆盖不了本节的绘制问题。

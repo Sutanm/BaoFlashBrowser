@@ -106,6 +106,49 @@ Windows 实测中，`app.getAppMetrics()` 报告 Pepper Plugin 的 `integrityLev
 
 从基线重建时，在内核树执行 `git apply D:\java_workspace\BaoFlashBrowserNext\docs\kernel\0002-win-ppapi-process-sandbox.patch`，再按上述方法构建 `out/Rel`。
 
+## DevTools 右侧停靠（0010）
+
+补丁 [`0010-devtools-dock-right-wco.patch`](0010-devtools-dock-right-wco.patch) 应用于
+`353fb66eb0`（`…e39-batch4` 那棵树），构建标识 `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right`。
+`out/Rel/electron.exe` 大小 232,042,496 B、SHA-256 `4644E874A2E03E0A354A422A1A3E515E1ED2E2D0AC1BBAFD83F1373A0D387257`
+（构建于 2026-11-28，只增量编译了 `inspectable_web_contents.obj` + 链接）。
+
+**改什么**：`LoadCompleted()` 里那段 WCO 保护的 `right → undocked` / RTL `left → undocked`，
+在命令行带 `--bao-devtools-dock-right` 时跳过（`left → undocked` 只在 RTL 下生效，行为不变）。
+应用启动时无条件加这个开关（见 `app/src/main/index.ts`），未打补丁的内核会忽略未知开关。
+
+**为什么**：主窗口是 `titleBarStyle: 'hidden'` + `titleBarOverlay`（WCO 开启），Electron 会把 DevTools 的
+`right` 强制改成 `undocked`——"右侧停靠"在应用层永远拿不到，只能靠运行期 `setDockSide` 绕，
+而运行期改侧会让页面顶部一块不再重绘（4399 窗口化实测：内容右边界 1060→686 CSS，
+`capturePage()` 也是白的）。决策记录见 [ADR-0005](../adr/0005-devtools-right-dock-kernel-patch.md)。
+
+**验证（2026-11-28）**：
+
+| 检查 | 结果 |
+| --- | --- |
+| `openDevTools({mode:'right'})` | 停靠右侧，页面视口 1100×673 → 545×673，公告"已停靠至right"（补丁前是"已取消停靠"） |
+| 应用侧 `probe-devtools-modes.cjs` | left / bottom / right 三种侧都按 `mode` 生效 |
+| `node scripts/test.cjs smoke --only=tab-ops --foreground --serial` | 4/4，连跑 3 轮 12/12（含"偏好为 right 时必须真的右侧停靠"） |
+| `node scripts/test.cjs smoke`（隐藏全量） | 36 文件 / 0 失败 |
+
+**已知未闭环**：侧停靠（左/右）在**窄窗口**下关闭 DevTools 后仍可能留下未重绘的页面（4399 @1100×760
+实测：右/左都出现，下部停靠正常，1600×1000 + 右侧正常）。根因看起来在 Chromium 的停靠/重绘，不在本补丁；
+应用侧试过窗口抖动、视图隐藏/显示、缩放微抖、页面 CSS 重排、`transform` 重建合成层，**都不能修复**。
+详见[报告 §3.6](../reports/2026-11-28-devtools-persistence.md)。
+
+**回退**：
+
+```powershell
+cd D:\electron-build-142\cr\src\electron
+git checkout -- shell/browser/ui/inspectable_web_contents.cc
+cd ..\..   # 回到 cr/src
+$env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'; $env:PATH = "D:\depot_tools;D:\tools\sccache;$env:PATH"
+.\third_party\ninja\ninja.exe -C out\Rel electron
+```
+
+应用侧同时把 `app/src/main/kernel-features.ts` 的 `KERNEL_DOCKS_DEVTOOLS_RIGHT` 改回 `false`
+（否则右侧会重新变成浮窗）。
+
 ## 候选登记册（未采用的补丁）
 
 看过但因故没落的补丁统一登记在 [`patch-candidates.md`](patch-candidates.md)：每条都写清"改什么 / 为什么没落 / 依据哪份实测 / 什么条件下再看"。

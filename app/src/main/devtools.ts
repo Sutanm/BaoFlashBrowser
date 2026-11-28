@@ -35,7 +35,7 @@ import { KERNEL_DOCKS_DEVTOOLS_RIGHT } from './kernel-features'
  *   **运行期不再改停靠侧**：`right` 在 WCO 下会被 Electron 改成 `undocked`，唯一绕法是运行期
  *   调 `EUI.DockController…setDockSide`，但它会让页面顶部一块不再重绘（4399 窗口化实测：
  *   `capturePage()` 里右半边也是白的）。所以 `right` 在打上内核补丁
- *   （[`0009-devtools-dock-right-wco.patch`](../../../docs/kernel/0009-devtools-dock-right-wco.patch)，
+ *   （[`0010-devtools-dock-right-wco.patch`](../../../docs/kernel/0010-devtools-dock-right-wco.patch)，
  *   并把 `kernel-features.ts` 的开关打开）之前一律落回下部停靠。
  * - 语言：分区里从没处理过语言时，写入 `language = browserLanguage`
  *   （= 跟随 Chromium 的界面语言，而不是写死某个语言），并让前端重载一次生效。
@@ -280,9 +280,13 @@ function bindDevToolsKeys(page: WebContents, front: WebContents): void {
      * 必须**延后一拍**再关：这个回调是 DevTools 前端自己 `console.log` 的同步尾巴，
      * 在这里直接 `closeDevTools()` 会销毁正在执行脚本的那个 WebContents——2026-11-28 实测
      * 主进程直接退出（退出码 `0xFFFF0003`，日志里表现为整个应用消失）。
+     *
+     * 走 `togglePageDevTools()` 而不是直接 `closeDevTools()`：关闭前要先把**当前停靠侧**
+     * 记下来（`closeAfterRemembering`）。这正是用户"设成右侧→关掉→重开又变下侧"的入口——
+     * 焦点在 DevTools 里按 F12 关的那条路径。
      */
     setImmediate(() => {
-      if (!page.isDestroyed() && page.isDevToolsOpened()) page.closeDevTools()
+      if (!page.isDestroyed()) togglePageDevTools(page)
     })
   })
   /**

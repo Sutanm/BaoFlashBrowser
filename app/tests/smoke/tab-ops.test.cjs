@@ -363,12 +363,9 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
     /**
      * 用户 2026-11-28 第二条报告：在真实页面把停靠侧设成右侧后，**再次按 F12 打开的却是独立窗口**。
      *
-     * 断言的是**不变量**：偏好里写着 `right` 时，DevTools 必须**停靠**（页面视口至少一个方向变小），
-     * 绝不能是独立窗口（视口完全不变）。
-     *
-     * 为什么不断言"必须是右侧"：内核未打 [0009](../../../docs/kernel/0009-devtools-dock-right-wco.patch)
-     * 时 `right` 会落回下部；打上并把 `kernel-features.ts` 开关打开后才会真的右侧。两种都不该弹窗。
-     * 至于最终落在哪一侧，还受"本次运行实测到的侧"影响（见 `devtools.ts` 的 `observedSides`）。
+     * 内核已打 [`0009`](../../../docs/kernel/0010-devtools-dock-right-wco.patch)（`kernel-features.ts`
+     * 的开关同时打开），所以这里要求**真的右侧停靠**：宽度变窄、高度不变。
+     * 既不能是独立窗口（视口完全不变），也不能被悄悄降级成下部（高度变窄）。
      */
     const baselineHeight = await pageHeight()
     await writeFile(prefsFile, JSON.stringify({
@@ -386,12 +383,12 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
     assert.equal(await opened(), false, '准备阶段没能关掉 DevTools')
     await press(pageViewId)
     await waitFor(async () => (await opened()) ? true : null, { message: '偏好为 right 时 F12 没能打开 DevTools' })
-    await waitFor(async () => ((await pageWidth()) < baseline - 100 || (await pageHeight()) < baselineHeight - 100)
-      ? true : null, {
+    await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null, {
       timeout: 15_000,
-      message: `偏好为 right 时弹成了独立窗口（视口 ${await pageWidth()}×${await pageHeight()}，`
-        + `基线 ${baseline}×${baselineHeight}）`
+      message: `偏好为 right 时没有右侧停靠（视口 ${await pageWidth()}×${await pageHeight()}，`
+        + `基线 ${baseline}×${baselineHeight}；视口不变=弹窗、高度变窄=降级成下部）`
     })
+    assert.equal(await pageHeight(), baselineHeight, '偏好为 right 时高度变了，说明落到了下部停靠')
 
     /**
      * 被写坏的 `undocked` 必须自愈：更早的实现把分区偏好留成了 `undocked`，忠实恢复它就会永远弹窗。

@@ -24,7 +24,7 @@
 | 反需求与放权边界 | [11-23 边界文档](discussions/2026-11-23-bfb-next-agent-boundary.md) | **已吸收的讨论记录** | 有效原则已并入新 SSOT §15/§20 |
 | 飞窗（叠加层）渲染进程与预热策略 | [overlay demo](discussions/2026-11-25-overlay-shared-process-demo.md) §5–§7 | **现行** | 共享外壳渲染进程（默认）+ `overlay.prewarm` 三档；同主题的 review/question 两篇是过程稿 |
 | 标签休眠/回收的触发条件与优先级 | [ADR-0004](adr/0004-liveness-over-memory-reclaim.md) | **现行** | 游戏连续性 > 自动化可重复性 > 内存回收；**约束** [tab-discard 报告](reports/2026-11-24-tab-discard.md) 的守卫链（该报告的回收手段与实测数字仍然有效） |
-| DevTools 右侧停靠的实现路线 | [ADR-0005](adr/0005-devtools-right-dock-kernel-patch.md) | **现行** | 走内核补丁 [`0009-devtools-dock-right-wco.patch`](kernel/0009-devtools-dock-right-wco.patch)（WCO 会把 `right` 改成 `undocked`）；**不为它开 Modern 分支**；补丁落地前右侧落回下部 |
+| DevTools 右侧停靠的实现路线 | [ADR-0005](adr/0005-devtools-right-dock-kernel-patch.md) | **现行** | 走内核补丁 [`0010-devtools-dock-right-wco.patch`](kernel/0010-devtools-dock-right-wco.patch)（WCO 会把 `right` 改成 `undocked`）；**不为它开 Modern 分支**；补丁落地前右侧落回下部 |
 | 内核版本与补丁 | [`kernel/README.md`](kernel/README.md) + §F7 | **现行** | 只登记已验证补丁 |
 | 版本可行性 138 → 150 | [`specs/2026-11-15-forward-version-feasibility.md`](specs/2026-11-15-forward-version-feasibility.md) §1.7 | 依据 | 结论未变（144+ 阻断） |
 | 技术栈 | [ADR-0002](adr/0002-next-stack-baseline.md) + [ADR-0003](adr/0003-kernel-baseline-e39-142.md) + 技术栈讨论稿 | **现行** | ADR-0002 §2 已由 ADR-0003 推翻 |

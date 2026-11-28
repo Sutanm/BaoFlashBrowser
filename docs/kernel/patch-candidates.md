@@ -157,7 +157,7 @@
 - 判定为 ⛔ 的条目**不要删**：下次有人重新调研同一个补丁时，这份记录能省掉整轮工作。
 - 上游归档更新同名覆盖后，在此处补一行"归档已更新（日期）"。
 
-## 9. DevTools 右侧停靠被 WCO 改写（自建补丁候选，非上游回拣）
+## 10. DevTools 右侧停靠被 WCO 改写（自建补丁候选，非上游回拣）
 
 - 上游：无对应 PR；本仓库自建候选。位置 `electron/shell/browser/ui/inspectable_web_contents.cc`
   的 `InspectableWebContents::ShowDevTools()`（本机源码 `D:\electron-build-142\cr\src\electron`）。
@@ -182,7 +182,7 @@
 - 何时再看：用户要求"右侧停靠零闪烁/零跳动"，或 DevTools 前端那句 `EUI.DockController…setDockSide`
   在上游改名/移除时（届时应用侧绕法失效，只能改内核）。
 
-### 9.1 复核记录（2026-11-28）：上游**没有**可挑的修复
+### 10.1 复核记录（2026-11-28）：上游**没有**可挑的修复
 
 用本机 Electron 仓库（有到 `v47.0.0-nightly.20261112` 的 tag）直接比对同一文件同一段代码：
 
@@ -204,9 +204,9 @@
 结论：**Modern 分支升级内核不会自动修好右侧停靠**；要么继续用应用侧绕法（前端 `setDockSide`，
 见报告 §3.5），要么向上游提 PR（给 `openDevTools` 加一个"允许绕过 WCO 保护"的选项）。
 
-### 9.2 裁决（2026-11-28）：就打这个补丁，且不为它开 Modern 分支
+### 10.2 裁决（2026-11-28）：就打这个补丁，且不为它开 Modern 分支
 
-- 补丁已写好：[`0009-devtools-dock-right-wco.patch`](0009-devtools-dock-right-wco.patch)
+- 补丁已写好：[`0010-devtools-dock-right-wco.patch`](0010-devtools-dock-right-wco.patch)
   （在 `LoadCompleted()` 的 WCO 保护上加 `--bao-devtools-dock-right` 开关；带开关时跳过
   `right → undocked`，RTL 的 `left → undocked` 保留）。
 - **Modern 分支目前不会开工**，所以"等升级"不是选项；142 这棵树上打补丁是当前唯一务实路线。
