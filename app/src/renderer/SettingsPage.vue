@@ -188,6 +188,7 @@ async function clearSession(): Promise<void> {
  * 时用户会以为"收藏夹只能看"（2026-11-27 反馈）。
  */
 const favoritesOpening = ref(false)
+const historyOpening = ref(false)
 
 async function openFavorites(): Promise<void> {
   if (favoritesOpening.value) return
@@ -198,6 +199,16 @@ async function openFavorites(): Promise<void> {
     // 失败时主进程那边也没别的可说：按钮保持可用，用户再点一次即可。
   } finally {
     favoritesOpening.value = false
+  }
+}
+
+async function openHistory(): Promise<void> {
+  if (historyOpening.value) return
+  historyOpening.value = true
+  try {
+    await window.baoSettings.openHistory()
+  } finally {
+    historyOpening.value = false
   }
 }
 
@@ -870,7 +881,10 @@ function goFlashSection(): void {
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
             <span>历史记录</span>
-            <button type="button" class="action" aria-label="清除全部历史记录" :disabled="historyClearing" @click="clearHistory">清除</button>
+            <span class="row-actions">
+              <button type="button" class="action" aria-label="管理历史记录" :disabled="historyOpening" @click="openHistory">管理历史记录</button>
+              <button type="button" class="action" aria-label="清除全部历史记录" :disabled="historyClearing" @click="clearHistory">清除</button>
+            </span>
           </div>
           <p class="lead">删除本机保存的网页访问记录；不会删除收藏夹或已打开的标签。</p>
           <div class="preference-divider" aria-hidden="true"></div>
@@ -1334,6 +1348,7 @@ button:disabled { cursor: default; opacity: 0.6; }
   font-size: 13px;
 }
 .select-row:hover { background: var(--surface-hover); }
+.row-actions { display: flex; align-items: center; gap: 8px; }
 
 /* 站点引擎规则列表：host 占满剩余宽度（超长省略），引擎是次要信息，忘记按钮固定右侧。
    列表**自身封顶滚动**：规则按站点一条，几百条时不该把整页拉长到几千像素。 */

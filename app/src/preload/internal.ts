@@ -33,6 +33,7 @@ const settings: SettingsBridge = {
   clearBookmarks: () => ipcRenderer.invoke(settingsChannels.bookmarksClear),
   clearHistory: () => ipcRenderer.invoke(settingsChannels.historyClear),
   openFavorites: () => ipcRenderer.invoke(settingsChannels.openFavorites),
+  openHistory: () => ipcRenderer.invoke(settingsChannels.openHistory),
   forgetEngineRule: (host) => ipcRenderer.invoke(settingsChannels.engineRuleForget, host),
   flashStatus: () => ipcRenderer.invoke(settingsChannels.flashStatus),
   flashImport: () => ipcRenderer.invoke(settingsChannels.flashImport),

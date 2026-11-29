@@ -1468,7 +1468,7 @@ onBeforeUnmount(() => {
         v-if="historyButtonVisible"
         ref="historyRoot"
         type="button"
-        class="icon-button history-button active"
+        class="icon-button history-button selected"
         :aria-expanded="quickOpen && quickView === 'history'"
         aria-haspopup="dialog"
         aria-label="历史记录"
@@ -1984,6 +1984,11 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 /* 收藏夹按钮：与引擎/齿轮同一套 32×32 图标按钮，排在地址栏右侧第一个。 */
 .bookmarks-button { margin-inline-start: 2px; }
 .bookmarks-button[aria-expanded='true'] { color: var(--text-primary); background: var(--surface-pressed); }
+.history-button.selected {
+  color: var(--accent-strong);
+  background: var(--surface-selected);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
+}
 /* 引擎按钮：与齿轮同一个 `.icon-button` 尺寸（32×32），图标表示当前引擎。
    之前是"胶囊（内联开关）+ 下箭头"两块拼起来的，跟其它图标按钮不同尺寸/不同形状。 */
 .engine-button { margin-inline-start: 2px; }

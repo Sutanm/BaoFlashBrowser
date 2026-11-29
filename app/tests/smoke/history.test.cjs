@@ -41,6 +41,23 @@ test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打�
     assert.equal(flyout.title, '历史记录')
     assert.equal(flyout.search, '搜索历史记录')
     assert.ok(flyout.rows.includes('历史样本页面'))
+    const visual = await waitFor(() => overlayEval(app, `(() => {
+      const panel = document.querySelector('.history--flyout')
+      const style = getComputedStyle(panel)
+      const rect = panel.getBoundingClientRect()
+      const facts = { width: Math.round(rect.width), radius: style.borderTopLeftRadius,
+        border: style.borderTopWidth, shadow: style.boxShadow }
+      return facts.width === 430 ? facts : null
+    })()`), { message: '历史飞窗没有收敛到自己的宽度' })
+    assert.equal(visual.width, 430, '历史飞窗卡片宽度应与外壳声明的 430px 一致')
+    assert.equal(visual.radius, '12px', '历史飞窗必须复用其它飞窗的 12px 圆角')
+    assert.equal(visual.border, '0px', '历史飞窗不能另画一圈边框')
+    assert.notEqual(visual.shadow, 'none', '历史飞窗必须复用共用卡片投影')
+    const selected = await shell.evaluate(() => {
+      const button = document.querySelector('.history-button')
+      return button ? getComputedStyle(button).backgroundColor : ''
+    })
+    assert.notEqual(selected, 'rgba(0, 0, 0, 0)', '临时历史按钮打开时必须有选中底色')
 
     await overlayEval(app, `window.baoOverlay.closeQuick(true)`)
     await waitFor(async () => !(await shell.getByRole('button', { name: '历史记录', exact: true }).count()),
@@ -52,12 +69,28 @@ test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打�
       title: document.title,
       bridge: typeof window.baoHistory,
       shellBridge: typeof window.baoBrowser,
-      rows: [...document.querySelectorAll('.history-copy strong')].map((item) => item.textContent.trim())
+      rows: [...document.querySelectorAll('.history-copy strong')].map((item) => item.textContent.trim()),
+      pageBackground: getComputedStyle(document.querySelector('.history-page-frame')).backgroundColor,
+      listBackground: getComputedStyle(document.querySelector('.history-list')).backgroundColor,
+      listRadius: getComputedStyle(document.querySelector('.history-list')).borderTopLeftRadius
     }))()`)
     assert.equal(full.title, '历史记录')
     assert.equal(full.bridge, 'object')
     assert.equal(full.shellBridge, 'undefined')
     assert.ok(full.rows.includes('历史样本页面'))
+    assert.notEqual(full.pageBackground, full.listBackground, '完整页应使用页面底 + 工具栏色内容卡片的整体视觉层级')
+    assert.equal(full.listRadius, '12px')
+
+    await pressShortcut(app, ',', ['control'])
+    await waitFor(() => internalUrlOf(app, 'bao://settings/'), { message: '没有打开设置页' })
+    const openedFromSettings = await internalEval(app, 'bao://settings/', `(() => {
+      const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === '管理历史记录')
+      if (!button) return false
+      button.click()
+      return true
+    })()`)
+    assert.equal(openedFromSettings, true, '设置页应提供进入历史记录管理页的入口')
+    await waitFor(() => internalUrlOf(app, 'bao://history/'), { message: '设置页入口没有打开历史记录页' })
   } finally {
     await close()
     await server.close()

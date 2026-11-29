@@ -5152,6 +5152,13 @@ export function registerBrowserIpc(): void {
     return true
   })
 
+  ipcMain.handle(settingsChannels.openHistory, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage() })
+    return true
+  })
+
   /**
    * 清除全部站点引擎规则（「数据」分区的第二档）。
    *

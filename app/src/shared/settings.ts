@@ -275,6 +275,8 @@ export const settingsChannels = {
    * 真正的整理在管理页（2026-11-27 反馈：设置面板里没有进收藏页的入口）。
    */
   openFavorites: 'settings:open-favorites',
+  /** 打开历史记录管理页（`bao://history`）。 */
+  openHistory: 'settings:open-history',
   /** 忘记**某个站点**的引擎规则（设置页列表里的单行删除）。 */
   engineRuleForget: 'settings:engine-rule-forget',
   /** 读 Flash 插件状态（是否就绪 / 版本 / 是否需要重启）。 */
@@ -381,6 +383,8 @@ export interface SettingsBridge {
    * 只做"打开"：页面里不导航、不拿任意地址能力，目标由主进程写死。
    */
   openFavorites(): Promise<boolean>
+  /** 打开历史记录管理页（`bao://history`）。 */
+  openHistory(): Promise<boolean>
   /**
    * 忘记某个站点的引擎规则（设置页列表里的单行删除）。
    *
