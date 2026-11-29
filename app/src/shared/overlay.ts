@@ -98,7 +98,7 @@ export type OverlayCommand =
   | { type: 'close-panel'; restoreFocus: boolean }
   /** 齿轮快捷设置（M2）：飞窗永远在窗口内，主进程按内容区夹取。 */
   | { type: 'set-quick'; bounds: OverlayBounds | null; view?: QuickView; target?: string }
-  | { type: 'resize-quick'; height: number }
+  | { type: 'resize-quick'; height: number; view: QuickView }
   | { type: 'close-quick'; restoreFocus: boolean }
   /**
    * Shell only. 显示/更新崩溃恢复气泡（`tabs` 是可恢复的标签数）；`bounds` 为 null 时收起。
@@ -161,7 +161,7 @@ export interface OverlayBridge {
   /** Quick only. 气泡里点了「更多」：请外壳换到完整编辑器那一页。 */
   openBookmarkEditor(): Promise<boolean>
   /** Quick only. 内容变高（例如插件缺失提示行）后更新高度，仍按窗口夹取。 */
-  resizeQuick(height: number): Promise<boolean>
+  resizeQuick(height: number, view: QuickView): Promise<boolean>
   /** Quick only. 关闭并把焦点还给齿轮。 */
   closeQuick(restoreFocus?: boolean): Promise<boolean>
   /** Shell only. 显示/更新崩溃恢复气泡；null 收起（用户还没回答时不代表回答）。 */

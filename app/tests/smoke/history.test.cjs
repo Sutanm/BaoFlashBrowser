@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const { join } = require('node:path')
+const { DatabaseSync } = require('node:sqlite')
 const { internalEval, internalUrlOf, launchApp, overlayEval, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
 
 test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打开完整页', { timeout: 120_000 }, async () => {
@@ -76,8 +78,9 @@ test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打�
     const settingsFit = await waitFor(() => overlayEval(app, `(() => {
       const panel = document.querySelector('#quick-settings')
       if (!panel || !panel.offsetParent) return null
-      return { scrollHeight: panel.scrollHeight, clientHeight: panel.clientHeight,
+      const facts = { scrollHeight: panel.scrollHeight, clientHeight: panel.clientHeight,
         overflowY: getComputedStyle(panel).overflowY }
+      return facts.scrollHeight <= facts.clientHeight ? facts : null
     })()`), { message: '从历史切回设置后快捷设置没有显示' })
     assert.ok(settingsFit.scrollHeight <= settingsFit.clientHeight,
       `从历史切回设置后不应出现滚动条：${JSON.stringify(settingsFit)}`)
@@ -129,5 +132,51 @@ test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打�
   } finally {
     await close()
     await server.close()
+  }
+})
+
+test('历史记录：完整页可继续读取超过首页的记录', { timeout: 120_000 }, async () => {
+  const { app, shell, profilePath, close } = await launchApp()
+  try {
+    // 直接向真库播种 205 个聚合行：用网页导航造数据会把用例变成数分钟。
+    // 应用与外部连接同时使用 WAL，这里的提交对下一次历史查询立即可见。
+    const db = new DatabaseSync(join(profilePath, 'db', 'browser.sqlite3'), { timeout: 2_000 })
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      const insertUrl = db.prepare(
+        'INSERT INTO history_urls(url, title, visit_count, typed_count, last_visit_at) VALUES(?, ?, 1, 0, ?)')
+      const insertVisit = db.prepare('INSERT INTO history_visits(url_id, visited_at) VALUES(?, ?)')
+      const base = Date.now() - 10_000
+      for (let index = 0; index < 205; index += 1) {
+        const visitedAt = base - index * 1_000
+        const inserted = insertUrl.run(`https://history-${index}.example/`, `分页历史 ${index}`, visitedAt)
+        insertVisit.run(inserted.lastInsertRowid, visitedAt)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      try { db.exec('ROLLBACK') } catch {}
+      throw error
+    } finally {
+      db.close()
+    }
+
+    await pressShortcut(app, 'h', ['control'])
+    await waitFor(() => internalUrlOf(app, 'bao://history/'), { message: 'Ctrl+H 没有打开 bao://history/' })
+    const first = await waitFor(() => internalEval(app, 'bao://history/', `(() => {
+      const rows = document.querySelectorAll('.history-row').length
+      const more = document.querySelector('.history-more button')
+      return rows === 200 && more ? { rows, label: more.textContent.trim() } : null
+    })()`), { message: '完整历史页没有按 200 条给出首页与继续加载入口' })
+    assert.deepEqual(first, { rows: 200, label: '加载更多' })
+
+    await internalEval(app, 'bao://history/', `document.querySelector('.history-more button').click()`)
+    const completed = await waitFor(() => internalEval(app, 'bao://history/', `(() => ({
+      rows: document.querySelectorAll('.history-row').length,
+      more: Boolean(document.querySelector('.history-more button'))
+    }))()`).then((facts) => facts.rows === 205 && !facts.more ? facts : null),
+    { message: '第二页历史没有加载' })
+    assert.deepEqual(completed, { rows: 205, more: false })
+  } finally {
+    await close()
   }
 })

@@ -93,7 +93,7 @@ function measure(): void {
   const next = contentHeight + 2
   if (Math.abs(next - lastSentHeight) < 1) return
   lastSentHeight = next
-  void window.baoOverlay.resizeQuick(next)
+  void window.baoOverlay.resizeQuick(next, 'bookmark-edit')
 }
 
 /** 打开时清掉草稿 → 名称框显示库里的名字；并像 Chromium 那样聚焦 + 全选。 */

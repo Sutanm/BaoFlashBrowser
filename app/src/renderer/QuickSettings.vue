@@ -54,9 +54,8 @@ let lastSentHeight = 0
 function measure(): void {
   // 共享浮层的各页常驻挂载；切到历史页后本组件只是 v-show 隐藏，ResizeObserver 仍可能回调。
   // 隐藏页不能拿自己的尺寸覆盖当前页，否则再切回来会被错误高度夹出滚动条。
-  if (props.paused) return
   const element = panel.value
-  if (!element) return
+  if (!element || element.getClientRects().length === 0) return
   const contentHeight = element.scrollHeight
   if (contentHeight < 40) return
   // +2：`scrollHeight` 不含边框，留 1–2 px 余量避免"刚好相等"时冒出滚动条。
@@ -65,7 +64,7 @@ function measure(): void {
   // 每帧都发会变成「测量 ↔ 设 bounds」的正反馈（实测每秒上万次 IPC）。
   if (Math.abs(next - lastSentHeight) < 1) return
   lastSentHeight = next
-  void window.baoOverlay.resizeQuick(next)
+  void window.baoOverlay.resizeQuick(next, 'settings')
 }
 
 async function write(key: 'theme.mode' | 'engine.default', value: string): Promise<void> {

@@ -92,7 +92,7 @@ const overlay: OverlayBridge = {
   resizePanel: (height) => runOverlay({ type: 'resize-panel', height }),
   closePanel: (restoreFocus = true) => runOverlay({ type: 'close-panel', restoreFocus }),
   setQuick: (bounds, view, target) => runOverlay({ type: 'set-quick', bounds, view, target }),
-  resizeQuick: (height) => runOverlay({ type: 'resize-quick', height }),
+  resizeQuick: (height, view) => runOverlay({ type: 'resize-quick', height, view }),
   openBookmarks: () => runOverlay({ type: 'open-bookmarks' }),
   openHistory: () => runOverlay({ type: 'open-history' }),
   openBookmarkEditor: () => runOverlay({ type: 'open-bookmark-editor' }),

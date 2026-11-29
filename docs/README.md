@@ -145,7 +145,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | M1 外壳 | [外壳、双标签与 PPAPI 样本](reports/2026-11-22-m1-shell-increment.md) |
 | 设置与叠加层 | [设置存储](reports/2026-11-23-m2-settings-storage.md) · [设置页](reports/2026-11-23-m2-settings-page.md) · [齿轮快捷设置](reports/2026-11-23-m2-quick-settings.md) · [飞窗合并单视图](reports/2026-11-24-overlay-single-view.md) |
 | 收藏夹 | [存储层 v3](reports/2026-11-26-bookmarks-store.md) · [横条](reports/2026-11-26-bookmark-bar.md) · [`bao://favorites` 管理页](reports/2026-11-27-favorites-page.md) · [尺寸对齐与 favicon](reports/2026-11-26-chrome-metrics-favicon.md) |
-| 历史记录 | [schema v4、Edge 风格飞窗与 `bao://history`](reports/2026-11-29-history.md) |
+| 历史记录 | [schema v4/v5、Edge 风格飞窗与 `bao://history`](reports/2026-11-29-history.md) |
 | 生命周期 | [后台标签休眠](reports/2026-11-24-tab-discard.md) · [活动租约](reports/2026-11-24-activity-lease.md) · [会话恢复](reports/2026-11-24-session-restore.md) · [崩溃恢复气泡](reports/2026-11-26-session-bubble.md) |
 | 能力底座（A1） | [合同与纯校验层](reports/2026-11-26-capability-contract.md) · [标签身份账本](reports/2026-11-26-tab-registry-wiring.md) · [统一入口接线](reports/2026-11-26-capability-service.md) · [退出条件核对](reports/2026-11-26-a1-exit-review.md) · [窗口控制器判据纯化](reports/2026-11-26-window-extraction.md) |
 | 内核回拣与影响面 | [batch1](reports/2026-11-25-e39-backport-batch1.md) · [batch2](reports/2026-11-25-e39-backport-batch2.md) · [batch3](reports/2026-11-25-e39-backport-batch3.md) · [batch4](reports/2026-11-25-e39-backport-batch4.md) · [影响面](reports/2026-11-25-backport-impact.md) |

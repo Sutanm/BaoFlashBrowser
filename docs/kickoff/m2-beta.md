@@ -35,12 +35,12 @@ M2 的历史退出口径来自旧架构 §6：书签/历史、会话与下载基
 | **最小化→还原白屏修复** | 已交付并**真机手动验收通过（2026-11-27）**；`layout()` 在最小化/内容区为 0 时不再套用（`getContentSize()` 返回 `0×0` 会把页面视图压扁，而还原不补发 `resize`），`restore`/`maximize`/`show` 三个事件补一次布局；页面视图**不设** `backgroundThrottling:false`（那是 Electron #52844 的入场券，39 线无此修复） | `host-restore` 用例（前台，先红后绿）；[根因报告](../reports/2026-11-27-host-restore-white-screen.md) |
 | 测试与发布门禁增量 | 已交付部分；并行 smoke、按改动/按名字选跑、构建指纹、PPAPI 沙箱进程断言、来源校验、前台闸门 85/85 | [前台冒烟基线](../reports/2026-11-25-foreground-smoke.md)、`cda66c0` |
 | **收藏夹四轮** | 已交付；存储层（schema v3 文件夹树）→ 星标与编辑气泡 → 收藏夹横条 → `bao://favorites` 管理页（增删改、拖动排序、导入 Chrome/Edge 书签 HTML）；尺寸与 favicon 管道同期对齐 Chromium 142 | [存储层](../reports/2026-11-26-bookmarks-store.md)、[横条](../reports/2026-11-26-bookmark-bar.md)、[管理页](../reports/2026-11-27-favorites-page.md)、[尺寸与图标](../reports/2026-11-26-chrome-metrics-favicon.md)；`bookmarks`/`bookmark-bar`/`favorites`/`favicon` 用例 |
-| **历史记录** | 已交付（2026-11-29）；schema v4 URL/visit 分表、成功网页主导航入库、同日同 URL 聚合、搜索/单组删除/全部清除、设置飞窗入口与临时工具栏按钮、`Ctrl+H` / `bao://history` 完整页 | [历史记录报告](../reports/2026-11-29-history.md)；unit `history-store` 4 条 + smoke `history` |
+| **历史记录** | 已交付并封板（2026-11-29）；schema v4 URL/visit 分表、v5 favicon、成功网页主导航入库、同日同 URL 聚合、搜索/继续分页/单组删除/全部清除、设置飞窗入口与临时工具栏按钮、`Ctrl+H` / `bao://history` 完整页 | [历史记录报告](../reports/2026-11-29-history.md)；unit `history-store` 6 条 + smoke `history` 2 条 |
 | **标签手势对齐 Chromium** | 已交付；拖拽排序动画（Transform + FLIP，模型只在松手时变一次）、落点三分区（tabs / chrome / content / outside）、拖动期跟随窗口、按住指回标签栏即时取消、单标签整窗拖动 | [拖出跟随窗口](../reports/2026-11-28-tearoff-follow-window.md)；`tabs`、`tearoff`、`tab-ops` 用例；`d629e4a`、`07ae383`、`c3be5e3` |
 | **DevTools 全部收口** | 已交付；F12 单键入口、停靠侧/语言按分区记忆、焦点在 DevTools 里也能按 F12 关、右侧停靠走内核 0010+0011、白边由内核 0012 根治并换成 `scrollX` 判据的门禁 | [F12](../reports/2026-11-28-devtools-f12.md)、[持久化](../reports/2026-11-28-devtools-persistence.md)、[交接单](../reports/2026-11-28-devtools-handoff.md)、[ADR-0005](../adr/0005-devtools-right-dock-kernel-patch.md)；上游 [electron#56086](https://github.com/electron/electron/issues/56086) |
 | **审计复核与修复批次** | 已交付；主进程 P1/P2 修复（DevTools 归属、拖出回滚、手势归属…）、9 条审计回归用例、白边门禁 | [审计复核](../reports/2026-11-28-audit-verification.md)；`7bf58d6`、`e66b44c` |
 | **单实例与二次启动** | 已交付；`requestSingleInstanceLock`，二次启动在已运行实例里开新窗口（argv 带地址时当首个标签） | `startup` 用例；`c750309` |
-| 测试与发布门禁增量（续） | 已交付部分；历史基线新增后 smoke **38 文件**、unit **29 文件 / 403 条**；此前隐藏全量 37 文件 / 0 失败（4 并发 ≈140 s），data 11 条 | 本文 §6 |
+| 测试与发布门禁增量（续） | 已交付部分；历史封板后 smoke **38 文件**、unit **29 文件 / 405 条**，data 11 条 | 本文 §6 |
 
 “已交付”只描述对应增量，不表示 M2 整体通过。
 
@@ -71,7 +71,7 @@ M2 不包含 CDP Hub、Page Map、Automation Runtime、Agent Host、模型 Adapt
 
 | 项目 | 当前状态 | M2 退出要求 |
 | --- | --- | --- |
-| 书签与历史 | **已完成**：收藏夹四轮；历史于 2026-11-29 交付 schema v4、导航入库、查询/搜索/清理、Edge 风格飞窗、临时工具栏按钮与 `bao://history` 完整页 | 已满足；见[历史记录报告](../reports/2026-11-29-history.md)与对应回归测试 |
+| 书签与历史 | **已完成**：收藏夹四轮；历史于 2026-11-29 完成 schema v4/v5、导航入库、查询/搜索/继续分页/清理、Edge 风格飞窗、临时工具栏按钮与 `bao://history` 完整页 | 已满足；见[历史记录报告](../reports/2026-11-29-history.md)与对应回归测试 |
 | 会话恢复 | 已交付崩溃恢复（正常退出不恢复、异常退出提示 + 用户确认）；会话数据清理入口已交付；遗留：滚动/表单/窗口布局不恢复 | 正常退出、异常退出、休眠标签和引擎信息恢复 |
 | 下载 | 当前默认拒绝 | 身份、分区、策略、UI、暂停/恢复和失败语义 |
 | 标签分组与搜索 | 未实现 | 与稳定 tabId、窗口迁移和会话恢复一致 |
@@ -109,9 +109,9 @@ M2 只有同时满足以下条件才能写“已通过”：
 cd app
 $env:ELECTRON_EXEC_PATH = "$PWD\.runtime\win-x64\electron.exe"   # 不设就每条用例都红
 npm run typecheck                     # 通过
-node scripts/test.cjs unit            # 28 个文件 / 399 条通过，约 2 s
+node scripts/test.cjs unit            # 29 个文件 / 405 条通过，约 2 s
 node scripts/test.cjs data            # 11 条通过，约 20 s
-node scripts/test.cjs smoke           # 37 个文件 / 0 失败，4 并发约 140 s
+node scripts/test.cjs smoke           # 38 个文件 / 0 失败，136.0 s
 ```
 
 `smoke` 的用例数随迭代增长，**以 `scripts/test.cjs` 的 `suites.smoke` 数组为准**；

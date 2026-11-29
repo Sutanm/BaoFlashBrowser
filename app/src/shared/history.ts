@@ -27,11 +27,16 @@ export interface HistoryQuery {
   limit?: number
   /** 只取这个时间之前的访问，给后续分页预留。 */
   before?: number
+  /** `before` 同毫秒时用 visit id 继续排序，避免同时间戳跳项。 */
+  beforeId?: number
 }
 
 export interface HistoryQueryResult {
   entries: HistoryEntry[]
   reachedBeginning: boolean
+  /** 下一页游标；已到最早记录时不返回。 */
+  nextBefore?: number
+  nextBeforeId?: number
   storage: 'ready' | 'unavailable'
 }
 

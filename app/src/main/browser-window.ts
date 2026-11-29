@@ -5242,7 +5242,8 @@ export function registerBrowserIpc(): void {
     return queryHistoryData({
       search: typeof record.search === 'string' ? record.search : undefined,
       limit: typeof record.limit === 'number' ? record.limit : undefined,
-      before: typeof record.before === 'number' ? record.before : undefined
+      before: typeof record.before === 'number' ? record.before : undefined,
+      beforeId: typeof record.beforeId === 'number' ? record.beforeId : undefined
     })
   })
   ipcMain.handle(historyChannels.remove, (event, input: unknown) => {

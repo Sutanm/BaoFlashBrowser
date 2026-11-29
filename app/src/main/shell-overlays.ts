@@ -705,7 +705,9 @@ export function createShellOverlays(
         return true
       }
       case 'resize-quick': {
-        if (role !== 'quick' || flyout?.kind !== 'quick' || !flyout.bounds || !isFiniteNumber(value.height) || value.height <= 0) return false
+        if (role !== 'quick' || flyout?.kind !== 'quick' || !flyout.bounds ||
+            !isQuickView(value.view) || value.view !== flyout.quick ||
+            !isFiniteNumber(value.height) || value.height <= 0) return false
         // 高度没变就别再走一遍 sync()：渲染层按 scrollHeight 上报，1–2 px 的抖动会形成
         // 「设置 bounds → 布局变化 → 再上报」的循环（实测能到每秒上万次）。
         const nextHeight = value.height + OVERLAY_GUTTER_BOTTOM

@@ -118,7 +118,7 @@ function measure(): void {
   const next = contentHeight + 2
   if (Math.abs(next - lastSentHeight) < 1) return
   lastSentHeight = next
-  void window.baoOverlay.resizeQuick(next)
+  void window.baoOverlay.resizeQuick(next, 'bookmarks')
 }
 
 async function remove(id: string): Promise<void> {

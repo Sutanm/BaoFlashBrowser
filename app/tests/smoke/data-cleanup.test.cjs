@@ -390,12 +390,14 @@ test('设置页「浏览数据 → 清除收藏」：只清内容、保留两个
       const placed = await inSettings(first.app, `(() => {
         const button = document.querySelector('button[aria-label="清除全部收藏"]')
         const section = document.getElementById('privacy-title')?.closest('.setting-section')
-        const rows = [...(section?.querySelectorAll('.select-row span') ?? [])].map((el) => el.textContent.trim())
+        const rows = [...(section?.querySelectorAll('.select-row') ?? [])]
+          .map((row) => row.firstElementChild?.textContent?.trim() ?? '')
         return { found: Boolean(button), hidden: Boolean(section?.hidden), rows }
       })()`)
       assert.equal(placed.found, true, '「浏览数据」里没有「清除全部收藏」按钮')
       assert.equal(placed.hidden, false)
-      assert.deepEqual(placed.rows, ['已保存的会话', '收藏夹'], '收藏档应与会话档并列在同一张卡里')
+      assert.deepEqual(placed.rows, ['已保存的会话', '历史记录', '收藏夹'],
+        '会话、历史与收藏应并列在同一张浏览数据卡里')
 
       const clicked = await waitFor(async () => {
         const value = await inSettings(first.app, `(() => {

@@ -11,7 +11,11 @@ const entries = ref<HistoryEntry[]>([])
 const storage = ref<'ready' | 'unavailable'>('ready')
 const loading = ref(false)
 const status = ref('')
+const reachedBeginning = ref(true)
+const nextBefore = ref<number>()
+const nextBeforeId = ref<number>()
 let timer = 0
+let loadVersion = 0
 let resize: ResizeObserver | undefined
 let detach: (() => void) | undefined
 
@@ -47,21 +51,62 @@ function hostOf(url: string): string {
   catch { return url }
 }
 
-async function load(): Promise<void> {
+function mergeEntries(current: HistoryEntry[], incoming: HistoryEntry[]): HistoryEntry[] {
+  const merged = [...current]
+  const byKey = new Map<string, HistoryEntry>(merged.map((entry) => {
+    const day = new Date(entry.lastVisitedAt)
+    return [`${day.getFullYear()}-${day.getMonth()}-${day.getDate()}\n${entry.url}`, entry] as const
+  }))
+  for (const incomingEntry of incoming) {
+    const day = new Date(incomingEntry.lastVisitedAt)
+    const key = `${day.getFullYear()}-${day.getMonth()}-${day.getDate()}\n${incomingEntry.url}`
+    const existing = byKey.get(key)
+    if (!existing) {
+      merged.push(incomingEntry)
+      byKey.set(key, incomingEntry)
+      continue
+    }
+    const visits = new Map(existing.visitIds.map((id, index) => [id, existing.timestamps[index]]))
+    incomingEntry.visitIds.forEach((id, index) => visits.set(id, incomingEntry.timestamps[index]))
+    const ordered = [...visits.entries()].sort((left, right) => (right[1] ?? 0) - (left[1] ?? 0))
+    existing.visitIds = ordered.map(([id]) => id)
+    existing.timestamps = ordered.map(([, timestamp]) => timestamp)
+  }
+  return merged
+}
+
+async function load(reset = true): Promise<void> {
+  if (loading.value) return
+  const version = ++loadVersion
+  const search = query.value
   loading.value = true
-  const result = await window.baoHistory.query({ search: query.value, limit: props.mode === 'flyout' ? 200 : 500 })
-  entries.value = result.entries
+  const result = await window.baoHistory.query({
+    search,
+    limit: 200,
+    ...(!reset && nextBefore.value !== undefined
+      ? { before: nextBefore.value, beforeId: nextBeforeId.value }
+      : {})
+  })
+  if (version !== loadVersion || search !== query.value) return
+  entries.value = reset ? result.entries : mergeEntries(entries.value, result.entries)
   storage.value = result.storage
+  reachedBeginning.value = result.reachedBeginning
+  nextBefore.value = result.nextBefore
+  nextBeforeId.value = result.nextBeforeId
   loading.value = false
   void nextTick(measure)
+}
+
+function loadMore(): void {
+  if (props.mode === 'page' && !loading.value && !reachedBeginning.value) void load(false)
 }
 
 function measure(): void {
   // 与快捷设置共用一个常驻文档；v-show 隐藏时 ResizeObserver 仍可能回调，不能用 0 高度
   // 把当前设置飞窗压到 220px。
-  if (props.mode !== 'flyout' || props.paused || !root.value) return
+  if (props.mode !== 'flyout' || !root.value || root.value.getClientRects().length === 0) return
   const height = Math.min(660, Math.max(220, root.value.scrollHeight + 2))
-  void window.baoOverlay.resizeQuick(height)
+  void window.baoOverlay.resizeQuick(height, 'history')
 }
 
 async function open(entry: HistoryEntry): Promise<void> {
@@ -75,7 +120,7 @@ async function remove(entry: HistoryEntry): Promise<void> {
     status.value = '没有删除成功'
     return
   }
-  await load()
+  entries.value = entries.value.filter((item) => item !== entry)
 }
 
 async function clearAll(): Promise<void> {
@@ -85,7 +130,7 @@ async function clearAll(): Promise<void> {
     return
   }
   status.value = ''
-  await load()
+  await load(true)
 }
 
 async function openPage(): Promise<void> {
@@ -95,14 +140,16 @@ async function openPage(): Promise<void> {
 
 watch(query, () => {
   window.clearTimeout(timer)
-  timer = window.setTimeout(() => { void load() }, 160)
+  loadVersion += 1
+  loading.value = false
+  timer = window.setTimeout(() => { void load(true) }, 160)
 })
 
 onMounted(() => {
-  void load()
+  void load(true)
   if (props.mode === 'flyout') {
     detach = window.baoOverlay.subscribe((event) => {
-      if (event.type === 'quick-opened' && event.view === 'history') void load()
+      if (event.type === 'quick-opened' && event.view === 'history') void load(true)
     })
     resize = new ResizeObserver(measure)
     if (root.value) resize.observe(root.value)
@@ -147,6 +194,9 @@ onBeforeUnmount(() => {
           <button class="history-remove" type="button" title="从历史记录中删除" aria-label="从历史记录中删除" @click="remove(entry)">×</button>
         </article>
       </section>
+      <footer v-if="mode === 'page' && !reachedBeginning" class="history-more">
+        <button type="button" :disabled="loading" @click="loadMore">{{ loading ? '正在加载…' : '加载更多' }}</button>
+      </footer>
     </div>
     <p v-if="status" class="history-status" role="status">{{ status }}</p>
   </section>
@@ -198,6 +248,10 @@ h1 { font-size: 16px; margin: 0; font-weight: 650; }
 .history--page .history-copy small { font-size: 12px; }
 time { color: var(--text-secondary); font-size: 11px; margin-left: 8px; }
 .history-remove { flex: none; align-self: center; font-size: 21px; }
+.history-more { display: flex; justify-content: center; padding: 16px 8px 4px; }
+.history-more button { min-width: 112px; min-height: 34px; padding: 6px 16px; border: 1px solid var(--stroke-control); border-radius: 8px; background: var(--surface-page); color: inherit; cursor: pointer; }
+.history-more button:hover:not(:disabled) { background: var(--surface-hover); }
+.history-more button:disabled { opacity: .6; cursor: default; }
 .history-empty { margin: 48px 20px; text-align: center; color: var(--text-secondary); }
 .history-status { margin: 0 20px 12px; color: var(--text-error); font-size: 13px; }
 @media (max-width: 680px) { .history-page-frame { padding: 20px 16px 48px; } }

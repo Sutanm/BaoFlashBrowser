@@ -62,6 +62,32 @@ describe('历史记录存储（历史表始于 schema v4，当前 v5）', () => 
     expect(queryHistory(store.db).entries[0]).toMatchObject({ url, favicon })
   })
 
+  it('按聚合行继续分页，同毫秒多条记录不重复也不跳过', async () => {
+    const store = await fresh()
+    const visitedAt = Date.now() - 1_000
+    for (let index = 0; index < 7; index += 1) {
+      recordHistoryVisit(store.db, `https://page-${index}.example/`, `分页 ${index}`, visitedAt)
+    }
+    const first = queryHistory(store.db, { limit: 3 })
+    expect(first).toMatchObject({ reachedBeginning: false, nextBefore: visitedAt })
+    expect(first.nextBeforeId).toBeTypeOf('number')
+    const second = queryHistory(store.db, {
+      limit: 3,
+      before: first.nextBefore,
+      beforeId: first.nextBeforeId
+    })
+    const third = queryHistory(store.db, {
+      limit: 3,
+      before: second.nextBefore,
+      beforeId: second.nextBeforeId
+    })
+    expect(second.reachedBeginning).toBe(false)
+    expect(third.reachedBeginning).toBe(true)
+    const urls = [...first.entries, ...second.entries, ...third.entries].map((entry) => entry.url)
+    expect(urls).toHaveLength(7)
+    expect(new Set(urls).size).toBe(7)
+  })
+
   it('删除聚合行会删掉它代表的全部 visits，地址只能由 visit id 回查', async () => {
     const store = await fresh()
     const first = recordHistoryVisit(store.db, 'https://example.com/', 'Example')

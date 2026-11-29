@@ -527,15 +527,14 @@ export function updateHistoryFavicon(db: Database, url: string, favicon: string)
 export function queryHistory(db: Database, input: HistoryQuery = {}): HistoryQueryResult {
   const limit = Math.max(1, Math.min(500, Math.trunc(Number(input.limit) || 200)))
   const before = Number.isFinite(input.before) ? Math.trunc(input.before as number) : Number.MAX_SAFE_INTEGER
+  const beforeId = Number.isFinite(input.beforeId) ? Math.trunc(input.beforeId as number) : Number.MAX_SAFE_INTEGER
   const search = typeof input.search === 'string' ? input.search.trim().slice(0, 256) : ''
   const pattern = `%${search.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
   const rows = db.all(
     `SELECT v.id, v.visited_at, u.url, u.title, u.favicon
      FROM history_visits v JOIN history_urls u ON u.id = v.url_id
-     WHERE v.visited_at < ?
-       AND (? = '' OR u.title LIKE ? ESCAPE '\\' OR u.url LIKE ? ESCAPE '\\')
+     WHERE (? = '' OR u.title LIKE ? ESCAPE '\\' OR u.url LIKE ? ESCAPE '\\')
      ORDER BY v.visited_at DESC, v.id DESC`,
-    before,
     search,
     pattern,
     pattern
@@ -543,17 +542,12 @@ export function queryHistory(db: Database, input: HistoryQuery = {}): HistoryQue
 
   const entries: HistoryEntry[] = []
   const grouped = new Map<string, HistoryEntry>()
-  let hasMore = false
   for (const row of rows) {
     const visitedAt = Number(row.visited_at)
     const url = String(row.url ?? '')
     const key = `${historyDayKey(visitedAt)}\n${url}`
     let entry = grouped.get(key)
     if (!entry) {
-      if (entries.length >= limit) {
-        hasMore = true
-        continue
-      }
       entry = {
         id: Number(row.id),
         url,
@@ -569,7 +563,19 @@ export function queryHistory(db: Database, input: HistoryQuery = {}): HistoryQue
     entry.visitIds.push(Number(row.id))
     entry.timestamps.push(visitedAt)
   }
-  return { entries, reachedBeginning: !hasMore, storage: 'ready' }
+  // 先完整聚合再分页：若在 visit 层先 LIMIT，同日同 URL 会被拆到两页，
+  // 删除其中一页就不再是“删除这一行代表的全部访问”。库内最多 5000 visits，扫描有界。
+  const remaining = entries.filter((entry) =>
+    entry.lastVisitedAt < before || (entry.lastVisitedAt === before && entry.id < beforeId))
+  const page = remaining.slice(0, limit)
+  const reachedBeginning = remaining.length <= limit
+  const last = reachedBeginning ? undefined : page.at(-1)
+  return {
+    entries: page,
+    reachedBeginning,
+    ...(last ? { nextBefore: last.lastVisitedAt, nextBeforeId: last.id } : {}),
+    storage: 'ready'
+  }
 }
 
 /** 删除一行历史所代表的全部 visits；只接受已归一化的正整数 id。 */
