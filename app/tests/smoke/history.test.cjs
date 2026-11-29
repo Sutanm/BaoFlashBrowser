@@ -1,9 +1,12 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { internalEval, internalUrlOf, launchApp, overlayEval, page, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
+const { internalEval, internalUrlOf, launchApp, overlayEval, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
 
 test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打开完整页', { timeout: 120_000 }, async () => {
-  const server = await startFixtureServer({ '/visited': page('历史样本页面') })
+  const server = await startFixtureServer({
+    '/visited': '<!doctype html><html><head><meta charset="utf-8"><title>历史样本页面</title>'
+      + '<link rel="icon" type="image/svg+xml" href="/history-icon.svg"></head><body><h1>历史样本页面</h1></body></html>'
+  })
   const { app, shell, close } = await launchApp()
   try {
     const address = shell.getByRole('textbox', { name: '地址栏' })
@@ -18,6 +21,11 @@ test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打�
     assert.equal(entry.title, '历史样本页面')
     assert.match(entry.url, /\/visited$/)
     assert.ok(entry.visitIds.length >= 1)
+    const entryWithIcon = await waitFor(() => shell.evaluate(async () => {
+      const result = await window.baoHistory.query({ search: '历史样本', limit: 10 })
+      return result.entries[0]?.favicon ? result.entries[0] : null
+    }), { message: '历史记录没有保存页面 favicon' })
+    assert.match(entryWithIcon.favicon, /^data:image\/svg\+xml;base64,/)
 
     await shell.getByRole('button', { name: '快捷设置', exact: true }).click()
     await waitFor(async () => {
@@ -34,22 +42,26 @@ test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打�
       const facts = {
         title: document.querySelector('.history-head h1')?.textContent.trim(),
         rows: [...document.querySelectorAll('.history-copy strong')].map((item) => item.textContent.trim()),
-        search: document.querySelector('.history-search input')?.placeholder
+        search: document.querySelector('.history-search input')?.placeholder,
+        favicon: document.querySelector('.site-mark img')?.getAttribute('src'),
+        tabs: document.querySelector('.history-tabs')?.textContent ?? ''
       }
       return facts.rows.includes('历史样本页面') ? facts : null
     })()`), { message: '历史记录飞窗没有渲染访问条目' })
     assert.equal(flyout.title, '历史记录')
     assert.equal(flyout.search, '搜索历史记录')
     assert.ok(flyout.rows.includes('历史样本页面'))
+    assert.match(flyout.favicon, /^data:image\/svg\+xml;base64,/, '历史行应显示站点 favicon')
+    assert.equal(flyout.tabs, '', '未实现的“最近关闭/其他设备”不应作为占位显示')
     const visual = await waitFor(() => overlayEval(app, `(() => {
       const panel = document.querySelector('.history--flyout')
       const style = getComputedStyle(panel)
       const rect = panel.getBoundingClientRect()
       const facts = { width: Math.round(rect.width), radius: style.borderTopLeftRadius,
         border: style.borderTopWidth, shadow: style.boxShadow }
-      return facts.width === 430 ? facts : null
+      return facts.width === 320 ? facts : null
     })()`), { message: '历史飞窗没有收敛到自己的宽度' })
-    assert.equal(visual.width, 430, '历史飞窗卡片宽度应与外壳声明的 430px 一致')
+    assert.equal(visual.width, 320, '历史飞窗应与快捷设置/收藏夹统一为 320px')
     assert.equal(visual.radius, '12px', '历史飞窗必须复用其它飞窗的 12px 圆角')
     assert.equal(visual.border, '0px', '历史飞窗不能另画一圈边框')
     assert.notEqual(visual.shadow, 'none', '历史飞窗必须复用共用卡片投影')
@@ -58,6 +70,29 @@ test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打�
       return button ? getComputedStyle(button).backgroundColor : ''
     })
     assert.notEqual(selected, 'rgba(0, 0, 0, 0)', '临时历史按钮打开时必须有选中底色')
+
+    // 历史页的常驻 ResizeObserver 曾在切回设置后用隐藏高度覆盖视图，导致设置面板出现滚动条。
+    await shell.getByRole('button', { name: '快捷设置', exact: true }).click()
+    const settingsFit = await waitFor(() => overlayEval(app, `(() => {
+      const panel = document.querySelector('#quick-settings')
+      if (!panel || !panel.offsetParent) return null
+      return { scrollHeight: panel.scrollHeight, clientHeight: panel.clientHeight,
+        overflowY: getComputedStyle(panel).overflowY }
+    })()`), { message: '从历史切回设置后快捷设置没有显示' })
+    assert.ok(settingsFit.scrollHeight <= settingsFit.clientHeight,
+      `从历史切回设置后不应出现滚动条：${JSON.stringify(settingsFit)}`)
+
+    // 再打开历史，保留下面对“关闭后临时按钮收起”的验证。
+    await waitFor(async () => {
+      return overlayEval(app, `(() => {
+        const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === '历史记录')
+        if (!button) return false
+        button.click()
+        return true
+      })()`).catch(() => false)
+    }, { message: '快捷设置里没有历史记录入口' })
+    await waitFor(() => overlayEval(app, `document.querySelector('.history--flyout')?.offsetParent ? true : null`),
+      { message: '历史飞窗没有重新打开' })
 
     await overlayEval(app, `window.baoOverlay.closeQuick(true)`)
     await waitFor(async () => !(await shell.getByRole('button', { name: '历史记录', exact: true }).count()),

@@ -25,7 +25,7 @@ import type { OpenedStore } from '../../src/main/db/store'
 import { parseBookmarksHtml } from '../../src/shared/bookmark-import'
 
 /**
- * 收藏夹存储层（收藏夹表始于 schema v3；当前总 schema v4）——真 SQLite、真迁移，但不启动 Electron。
+ * 收藏夹存储层（收藏夹表始于 schema v3；当前总 schema v5）——真 SQLite、真迁移，但不启动 Electron。
  *
  * 这一层要钉住的是**用户数据安全**：迁移不能吃掉旧数据、排序位不能留空洞、
  * 永久根不能被删、环不能被写进库里。这些错误一旦发生，界面上看不出来，只能靠这里。
@@ -56,10 +56,10 @@ function otherIds(store: OpenedStore): string[] {
   return childrenOf(readBookmarks(store.db), BOOKMARK_OTHER_ROOT).map((node) => node.id)
 }
 
-describe('schema v4：播种与版本', () => {
+describe('schema v5：播种与版本', () => {
   it('新库升到 v4，并种下两个永久根', async () => {
     const store = await openTemp()
-    expect(SCHEMA_VERSION).toBe(4)
+    expect(SCHEMA_VERSION).toBe(5)
     const roots = readBookmarks(store.db).filter((node) => node.parentId === null)
     expect(roots.map((node) => node.id)).toEqual([BOOKMARK_BAR_ROOT, BOOKMARK_OTHER_ROOT])
     expect(roots.map((node) => node.title)).toEqual(['收藏夹栏', '其他收藏夹'])
@@ -98,7 +98,7 @@ describe('v2 → v4 迁移', () => {
     const store = await openStore({ userData: dir })
     opened.push({ dir, store })
     const version = Number(store.db.pragma<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0)
-    expect(version).toBe(4)
+    expect(version).toBe(5)
     expect(store.previousVersion).toBe(2)
     expect(readSettings(store.db).themeMode).toBe('dark')
     expect(readBookmarks(store.db).filter((node) => node.parentId === null)).toHaveLength(2)

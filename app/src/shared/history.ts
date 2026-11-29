@@ -13,6 +13,8 @@ export interface HistoryEntry {
   id: number
   url: string
   title: string
+  /** 页面会话抓取并转成 data URL 的站点图标；没有时界面画通用页形。 */
+  favicon?: string
   lastVisitedAt: number
   /** 这一行代表的全部本地访问 id / 时间，删除时整组移除。 */
   visitIds: number[]

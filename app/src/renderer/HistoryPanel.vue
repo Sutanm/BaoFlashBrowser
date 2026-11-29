@@ -57,7 +57,9 @@ async function load(): Promise<void> {
 }
 
 function measure(): void {
-  if (props.mode !== 'flyout' || !root.value) return
+  // 与快捷设置共用一个常驻文档；v-show 隐藏时 ResizeObserver 仍可能回调，不能用 0 高度
+  // 把当前设置飞窗压到 220px。
+  if (props.mode !== 'flyout' || props.paused || !root.value) return
   const height = Math.min(660, Math.max(220, root.value.scrollHeight + 2))
   void window.baoOverlay.resizeQuick(height)
 }
@@ -128,9 +130,6 @@ onBeforeUnmount(() => {
       <ShellIcon name="search" />
       <input v-model="query" type="search" placeholder="搜索历史记录" aria-label="搜索历史记录">
     </label>
-    <nav v-if="mode === 'flyout'" class="history-tabs" aria-label="历史记录类别">
-      <span class="active">全部</span><span>最近关闭</span><span>来自其他设备的标签页</span>
-    </nav>
     <p v-if="storage === 'unavailable'" class="history-empty">历史记录存储不可用</p>
     <p v-else-if="!loading && entries.length === 0" class="history-empty">{{ query ? '没有匹配的历史记录' : '还没有历史记录' }}</p>
     <div v-else class="history-list">
@@ -138,7 +137,10 @@ onBeforeUnmount(() => {
         <h2>{{ group.label }}</h2>
         <article v-for="entry in group.entries" :key="`${group.key}:${entry.id}`" class="history-row">
           <button class="history-open" type="button" :title="entry.url" @click="open(entry)">
-            <span class="site-mark">{{ hostOf(entry.url).slice(0, 1).toUpperCase() || '•' }}</span>
+            <span class="site-mark" :class="{ fallback: !entry.favicon }">
+              <img v-if="entry.favicon" :src="entry.favicon" alt="" aria-hidden="true">
+              <ShellIcon v-else name="page" />
+            </span>
             <span class="history-copy"><strong>{{ entry.title || entry.url }}</strong><small>{{ hostOf(entry.url) }}</small></span>
             <time>{{ timeOf(entry.lastVisitedAt) }}</time>
           </button>
@@ -177,10 +179,6 @@ h1 { font-size: 16px; margin: 0; font-weight: 650; }
 .history--page .history-search { width: min(620px, 100%); height: 40px; margin: 0 0 18px; border-radius: var(--radius-pill); background: var(--surface-toolbar); }
 .history-search :deep(.shell-icon) { width: 16px; height: 16px; color: var(--text-secondary); }
 .history-search input { flex: 1; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
-.history-tabs { display: flex; gap: 20px; padding: 0 12px 5px; border-bottom: 1px solid var(--stroke-divider); color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
-.history-tabs span { padding: 5px 0 7px; }
-.history-tabs span:not(.active) { opacity: .65; }
-.history-tabs .active { color: var(--text-primary); border-bottom: 2px solid var(--accent); font-weight: 600; }
 .history-list { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 120px; max-height: 450px; padding: 0 4px 6px; }
 .history--page .history-list { max-height: none; overflow: visible; padding: 8px 12px 18px; border: 1px solid var(--stroke-divider); border-radius: 12px; background: var(--surface-toolbar); box-shadow: 0 1px 2px rgb(0 0 0 / 5%); }
 .history-group h2 { margin: 12px 8px 6px; font-size: 12px; color: var(--text-secondary); font-weight: 600; }
@@ -189,7 +187,9 @@ h1 { font-size: 16px; margin: 0; font-weight: 650; }
 .history--page .history-row { min-height: 56px; }
 .history-row:hover { background: var(--surface-hover); }
 .history-open { min-width: 0; flex: 1; border: 0; background: transparent; color: inherit; display: flex; align-items: center; gap: 9px; padding: 5px 4px 5px 8px; cursor: pointer; text-align: left; }
-.site-mark { width: 24px; height: 24px; border-radius: 50%; background: var(--surface-muted); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+.site-mark { width: 24px; height: 24px; flex: none; display: grid; place-items: center; }
+.site-mark.fallback { border-radius: 6px; background: var(--surface-muted); color: var(--text-secondary); }
+.site-mark img, .site-mark :deep(.shell-icon) { width: 16px; height: 16px; object-fit: contain; }
 .history-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .history-copy strong, .history-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-copy strong { font-size: 12px; font-weight: 500; }

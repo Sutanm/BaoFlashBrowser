@@ -236,12 +236,13 @@ let detachOverlay: (() => void) | undefined
  * `QuickView`）：宽度各给一个值，高度只给初始值（打开后第一帧就会被 `resize-quick` 纠正）。
  */
 const QUICK_WIDTH = 320
-const QUICK_INITIAL_HEIGHT = 320
+// 三个底部入口加入后实际自然高度约 400px；初值给足，避免首帧先被 320px 裁出滚动条再扩高。
+const QUICK_INITIAL_HEIGHT = 440
 /** 收藏夹（树）与快捷设置同宽：三只飞窗挂在一起，宽度不同会显得像三套东西。 */
 const BOOKMARKS_WIDTH = 320
 const BOOKMARKS_INITIAL_HEIGHT = 300
-/** Edge 风格历史飞窗：需要容纳标题、搜索、三枚筛选标签与时间列表。 */
-const HISTORY_WIDTH = 430
+/** 历史飞窗与其它飞窗统一宽度，内部列表超高时自行滚动。 */
+const HISTORY_WIDTH = QUICK_WIDTH
 const HISTORY_INITIAL_HEIGHT = 620
 /** 编辑收藏夹气泡：与快捷设置同宽（Chromium 的气泡也就 320–380 的量级）。 */
 const BUBBLE_WIDTH = 320

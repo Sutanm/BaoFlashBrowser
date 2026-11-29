@@ -52,6 +52,9 @@ let observer: ResizeObserver | undefined
 let lastSentHeight = 0
 
 function measure(): void {
+  // 共享浮层的各页常驻挂载；切到历史页后本组件只是 v-show 隐藏，ResizeObserver 仍可能回调。
+  // 隐藏页不能拿自己的尺寸覆盖当前页，否则再切回来会被错误高度夹出滚动条。
+  if (props.paused) return
   const element = panel.value
   if (!element) return
   const contentHeight = element.scrollHeight
@@ -130,7 +133,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 onMounted(() => {
   detach = window.baoOverlay.subscribe((event) => {
-    if (event.type === 'quick-opened') {
+    if (event.type === 'quick-opened' && event.view === 'settings') {
       // 打开事件带着当前主题：叠加层是常驻文档，光靠推送会漏（文档还没订阅时的事件）。
       applyShellTheme(event.theme)
       // 外壳给的初始高度只是猜测：每次打开都要重新上报一次，去重值必须一起清掉

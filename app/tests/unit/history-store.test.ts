@@ -9,6 +9,7 @@ import {
   queryHistory,
   recordHistoryVisit,
   removeHistoryVisits,
+  updateHistoryFavicon,
   updateHistoryTitle
 } from '../../src/main/db/store'
 import type { OpenedStore } from '../../src/main/db/store'
@@ -29,7 +30,7 @@ afterEach(() => {
   }
 })
 
-describe('历史记录存储（schema v4）', () => {
+describe('历史记录存储（历史表始于 schema v4，当前 v5）', () => {
   it('同一本地自然日、同一 URL 合成一行，并保留全部 visit', async () => {
     const store = await fresh()
     const base = new Date(2026, 10, 29, 10, 0).getTime()
@@ -50,6 +51,15 @@ describe('历史记录存储（schema v4）', () => {
     expect(queryHistory(store.db, { search: '摩尔' }).entries[0]).toMatchObject({ id, title: '摩尔庄园' })
     expect(queryHistory(store.db, { search: 'games.example' }).entries).toHaveLength(1)
     expect(queryHistory(store.db, { search: '不存在' }).entries).toEqual([])
+  })
+
+  it('页面会话抓到的 favicon 可补写到历史 URL', async () => {
+    const store = await fresh()
+    const url = 'https://games.example/flash'
+    const favicon = 'data:image/png;base64,iVBORw0KGgo='
+    recordHistoryVisit(store.db, url, '游戏')
+    updateHistoryFavicon(store.db, url, favicon)
+    expect(queryHistory(store.db).entries[0]).toMatchObject({ url, favicon })
   })
 
   it('删除聚合行会删掉它代表的全部 visits，地址只能由 visit id 回查', async () => {

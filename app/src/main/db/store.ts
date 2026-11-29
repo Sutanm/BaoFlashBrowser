@@ -29,7 +29,7 @@ import { Database, DatabaseError, toDatabaseError } from './sqlite'
  * ```
  */
 
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 /** 一次性导入的幂等锚点：以库里的标记为准，而不是 JSON 文件是否还在。 */
 const IMPORT_MARKER = 'migration.engine-rules@1'
 /**
@@ -223,12 +223,18 @@ function migrateToV4(db: Database): void {
     CREATE INDEX history_visits_url_time ON history_visits(url_id, visited_at DESC);
   `)
 }
+
+/** v5：给历史 URL 保存已经通过页面会话抓取的 favicon（data URL）。 */
+function migrateToV5(db: Database): void {
+  db.exec('ALTER TABLE history_urls ADD COLUMN favicon TEXT')
+}
 /** 迁移步骤：按版本号递增执行，只跑比库里 `user_version` 新的那些。 */
 const MIGRATIONS: ReadonlyArray<{ version: number; apply: (db: Database) => void }> = [
   { version: 1, apply: migrateToV1 },
   { version: 2, apply: migrateToV2 },
   { version: 3, apply: migrateToV3 },
-  { version: 4, apply: migrateToV4 }
+  { version: 4, apply: migrateToV4 },
+  { version: 5, apply: migrateToV5 }
 ]
 
 /**
@@ -512,13 +518,19 @@ export function updateHistoryTitle(db: Database, url: string, title: string): vo
   db.run('UPDATE history_urls SET title = ? WHERE url = ?', cleanTitle, url.trim().slice(0, 8_192))
 }
 
+export function updateHistoryFavicon(db: Database, url: string, favicon: string): void {
+  const clean = favicon.trim()
+  if (!clean.startsWith('data:image/') || clean.length > 1_000_000) return
+  db.run('UPDATE history_urls SET favicon = ? WHERE url = ?', clean, url.trim().slice(0, 8_192))
+}
+
 export function queryHistory(db: Database, input: HistoryQuery = {}): HistoryQueryResult {
   const limit = Math.max(1, Math.min(500, Math.trunc(Number(input.limit) || 200)))
   const before = Number.isFinite(input.before) ? Math.trunc(input.before as number) : Number.MAX_SAFE_INTEGER
   const search = typeof input.search === 'string' ? input.search.trim().slice(0, 256) : ''
   const pattern = `%${search.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
   const rows = db.all(
-    `SELECT v.id, v.visited_at, u.url, u.title
+    `SELECT v.id, v.visited_at, u.url, u.title, u.favicon
      FROM history_visits v JOIN history_urls u ON u.id = v.url_id
      WHERE v.visited_at < ?
        AND (? = '' OR u.title LIKE ? ESCAPE '\\' OR u.url LIKE ? ESCAPE '\\')
@@ -546,6 +558,7 @@ export function queryHistory(db: Database, input: HistoryQuery = {}): HistoryQue
         id: Number(row.id),
         url,
         title: String(row.title ?? '') || url,
+        ...(typeof row.favicon === 'string' && row.favicon ? { favicon: row.favicon } : {}),
         lastVisitedAt: visitedAt,
         visitIds: [],
         timestamps: []

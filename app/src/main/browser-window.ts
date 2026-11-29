@@ -17,7 +17,7 @@ import { getInternalSession, getPageSession, getShellSession } from './sessions'
 import { bindRuffleProtocol } from './ruffle'
 import { registerPageView } from './page-views'
 import * as engineRules from './engine-rules'
-import { addBookmarkData, bookmarkNodes, bookmarksExpanded, clearBookmarksData, clearEngineRulesData, clearHistoryData, clearSessionData, createBookmarkFolderData, historyUrlData, importBookmarksData, moveBookmarkData, queryHistoryData, recordHistoryVisitData, removeBookmarkData, removeHistoryVisitsData, setBookmarksExpanded, setSetting, settings as currentSettings, saveSession, storageStatus, updateBookmarkData, updateHistoryTitleData } from './storage'
+import { addBookmarkData, bookmarkNodes, bookmarksExpanded, clearBookmarksData, clearEngineRulesData, clearHistoryData, clearSessionData, createBookmarkFolderData, historyUrlData, importBookmarksData, moveBookmarkData, queryHistoryData, recordHistoryVisitData, removeBookmarkData, removeHistoryVisitsData, setBookmarksExpanded, setSetting, settings as currentSettings, saveSession, storageStatus, updateBookmarkData, updateHistoryFaviconData, updateHistoryTitleData } from './storage'
 import { BOOKMARK_BAR_MODES, BOOKMARK_BAR_ROOT, childrenOf, expandedIds, isBookmarkableAddress, showsBookmarkBar } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
 import { decodeBookmarkFile } from '../shared/bookmark-import'
@@ -1415,6 +1415,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     if (!dataUrl) return
     // 站点 → 图标：这一层与"这一页还在不在"无关，抓到了就该给收藏夹用。
     if (pageOrigin && pageOrigin !== 'null') originFavicons.set(pageOrigin, dataUrl)
+    if (/^https?:\/\//i.test(pageUrl)) updateHistoryFaviconData(pageUrl, dataUrl)
     // 文档换过、视图重建过、或已经换了宿主窗口：这个图标不属于当前页面。
     if (bindingOf(tab) !== fence.binding || navigationOf(tab) !== fence.navigation) return
     if (!tab.view || tab.view.webContents.isDestroyed()) return

@@ -144,22 +144,22 @@ onBeforeUnmount(() => {
     <ShellOverlay kind="panel" />
   </div>
   <div v-show="quickShown && view === 'settings'" class="overlay-slot">
-    <QuickSettings kind="quick" :paused="!active" />
+    <QuickSettings kind="quick" :paused="!active || view !== 'settings'" />
   </div>
   <div v-show="quickShown && view === 'bookmarks'" class="overlay-slot">
-    <BookmarksPanel :paused="!active" />
+    <BookmarksPanel :paused="!active || view !== 'bookmarks'" />
   </div>
   <div v-show="quickShown && view === 'history'" class="overlay-slot">
-    <HistoryPanel mode="flyout" :paused="!active" />
+    <HistoryPanel mode="flyout" :paused="!active || view !== 'history'" />
   </div>
   <div v-show="quickShown && view === 'bookmark-edit'" class="overlay-slot">
-    <BookmarkEditPanel :paused="!active" />
+    <BookmarkEditPanel :paused="!active || view !== 'bookmark-edit'" />
   </div>
   <div v-show="quickShown && view === 'bookmark-editor'" class="overlay-slot">
-    <BookmarkEditorPanel :paused="!active" />
+    <BookmarkEditorPanel :paused="!active || view !== 'bookmark-editor'" />
   </div>
   <div v-show="quickShown && view === 'bookmark-folder'" class="overlay-slot">
-    <BookmarkFolderMenu :paused="!active" />
+    <BookmarkFolderMenu :paused="!active || view !== 'bookmark-folder'" />
   </div>
   <div v-show="kind === 'toast'" class="overlay-slot">
     <ShellOverlay kind="toast" :text="toastText" />

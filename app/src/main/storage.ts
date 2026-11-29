@@ -10,7 +10,7 @@ import type { HistoryQuery, HistoryQueryResult } from '../shared/history'
 import {
   addBookmark, clearBookmarks, clearEngineRules, clearSession, deleteBookmark, deleteRule, importBookmarks, moveBookmark, openStore,
   readBookmarks, renameBookmark, updateBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting,
-  clearHistory, historyUrlForVisit, queryHistory, recordHistoryVisit, removeHistoryVisits, updateHistoryTitle
+  clearHistory, historyUrlForVisit, queryHistory, recordHistoryVisit, removeHistoryVisits, updateHistoryFavicon, updateHistoryTitle
 } from './db/store'
 import type { AddBookmarkInput, OpenedStore, SessionExitState } from './db/store'
 import { parseBookmarksHtml } from '../shared/bookmark-import'
@@ -342,6 +342,17 @@ export function updateHistoryTitleData(url: string, title: string): boolean {
     return true
   } catch (error) {
     console.error('[storage] 历史标题更新失败。', error)
+    return false
+  }
+}
+
+export function updateHistoryFaviconData(url: string, favicon: string): boolean {
+  if (!store) return false
+  try {
+    updateHistoryFavicon(store.db, url, favicon)
+    return true
+  } catch (error) {
+    console.error('[storage] 历史图标更新失败。', error)
     return false
   }
 }
