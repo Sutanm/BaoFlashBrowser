@@ -1067,7 +1067,12 @@ button:disabled { cursor: default; opacity: 0.6; }
   color: var(--text-secondary);
   font-size: 12px;
 }
-.settings-content .lead { font-size: 12px; color: var(--text-secondary); margin-bottom: 10px; }
+.settings-content .lead {
+  /* 说明文字跟随上方 `.select-row` 的文字基线；该行左右各有 10px 内容内距。 */
+  margin: 0 10px 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
 .settings-content code {
   padding: 0 3px;
   border-radius: 3px;

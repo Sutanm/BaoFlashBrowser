@@ -41,6 +41,21 @@ test('设置页：搜索引擎是下拉框，当前项排第一行', { timeout: 
     assert.equal(leftovers.radios, 0, '搜索引擎不该还是竖排单选')
     assert.equal(leftovers.caption, false, '那句话说明文字应当去掉')
 
+    // 卡片里的行标题有 10px 内距，紧随其后的说明必须与标题共用同一条左基线。
+    const alignment = await inPage(`(() => [...document.querySelectorAll('.setting-section:not([hidden]) .setting-card .lead')]
+      .map((lead) => {
+        const row = lead.previousElementSibling
+        const title = row?.matches('.select-row') ? row.firstElementChild : null
+        if (!title) return null
+        return {
+          title: title.textContent.trim(),
+          delta: Math.round(lead.getBoundingClientRect().left - title.getBoundingClientRect().left)
+        }
+      }).filter(Boolean))()`)
+    assert.ok(alignment.length >= 3, `没有量到浏览数据说明行：${JSON.stringify(alignment)}`)
+    assert.deepEqual(alignment.map((item) => item.delta), alignment.map(() => 0),
+      `设置行标题与说明应左对齐：${JSON.stringify(alignment)}`)
+
     // 展开：当前项排第一行且是选中态。
     await inPage(`document.querySelector('.engine-trigger').click()`)
     const menu = await waitFor(async () => {
