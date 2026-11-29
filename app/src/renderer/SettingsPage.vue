@@ -662,13 +662,12 @@ function goFlashSection(): void {
       <section class="setting-section" :hidden="section !== 'privacy'" aria-labelledby="search-title">
         <header class="section-heading">
           <h2 id="search-title">搜索引擎</h2>
-          <p class="section-caption">地址栏和新标签页里不像是网址的输入，用它来搜索</p>
+          <p class="section-caption">选择地址栏与新标签页默认使用的搜索服务</p>
         </header>
         <div class="setting-card">
           <div class="select-row">
             <div class="preference-copy">
-              <h3>地址栏中使用的搜索引擎</h3>
-              <p>不像是网址的输入，用它来搜索</p>
+              <h3>默认搜索引擎</h3>
             </div>
             <!-- 下拉框：当前选中的排第一行（打开就见"现在选的是谁"），点外面 / Esc 收起。 -->
             <div ref="engineSelect" class="engine-select">

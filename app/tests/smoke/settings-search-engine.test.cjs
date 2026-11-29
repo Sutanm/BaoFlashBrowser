@@ -40,6 +40,16 @@ test('设置页：搜索引擎是下拉框，当前项排第一行', { timeout: 
     })`)
     assert.equal(leftovers.radios, 0, '搜索引擎不该还是竖排单选')
     assert.equal(leftovers.caption, false, '那句话说明文字应当去掉')
+    const copy = await inPage(`(() => ({
+      section: document.querySelector('#search-title + .section-caption')?.textContent.trim(),
+      item: document.querySelector('#search-title')?.closest('.setting-section')?.querySelector('.preference-copy h3')?.textContent.trim(),
+      repeated: Boolean(document.querySelector('#search-title')?.closest('.setting-section')?.querySelector('.preference-copy p'))
+    }))()`)
+    assert.deepEqual(copy, {
+      section: '选择地址栏与新标签页默认使用的搜索服务',
+      item: '默认搜索引擎',
+      repeated: false
+    }, '外层说明用途，卡片内只保留设置项名称，不应重复描述')
 
     // 卡片里的行标题有 10px 内距，紧随其后的说明必须与标题共用同一条左基线。
     const alignment = await inPage(`(() => [...document.querySelectorAll('.setting-section:not([hidden]) .setting-card .lead')]
