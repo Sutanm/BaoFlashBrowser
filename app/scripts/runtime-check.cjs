@@ -140,4 +140,4 @@ B. 自己重建内核（数小时，需要 VS BuildTools + depot_tools + 约 100
   process.exit(1)
 }
 
-console.log('\n本地运行时可用。下一步：npm run smoke（应用冒烟 21 项）')
+console.log('\n本地运行时可用。下一步：npm run smoke（用例数量以 scripts/test.cjs 为准）')

@@ -51,10 +51,10 @@ A1 属于当前 M2 的基础工作，采用增量重构。为避免“多线并�
 | 步骤 | 内容 | 状态 |
 | --- | --- | --- |
 | A1-a | Capability 合同与纯层：`ActorKind`/`ActionContext`、`BrowserTarget`、`TargetRef`（含 `producedBy`）、`ShellRef`、动作与稳定错误码、结构化调用记录、纯校验器 + 合同 harness | **已交付（2026-11-26）**，见[能力合同报告](../reports/2026-11-26-capability-contract.md) |
-| A1-b | 提取 Tab / Window / BrowsingContext 注册表（只提取 Capability 需要的部分，不做目录式重写） | **TabRegistry 已交付（2026-11-26）**：代际收口（字段已删）+ 生命周期事件；Window/BrowsingContext 注册表移入 A1-c，与第一个消费者一起做（无消费者不建空壳），见[接线报告](../reports/2026-11-26-tab-registry-wiring.md) |
-| A1-c | Capability 服务接线：动作走统一入口、代际可观察、休眠持有租约的标签不被销毁 | **已交付标签动作（2026-11-26）**：统一入口 + 世界快照 + 调用记录落地，外壳 10 类标签动作全部走入口（	ab-menu/snapshot 除外）；ShellRef 解析与两个注册表未接，见[能力入口报告](../reports/2026-11-26-capability-service.md) |
-| A1-d | 外壳 UI 的关键标签动作改走 Capability API | **已完成（2026-11-26）**：外壳 10 类标签动作全部经 `runCapability`（`select`/`close`/`duplicate`/`pin`/`mute`/`move`/`navigate`/`reload`/`set-engine`/`tearoff`）；`tab-menu`（原生菜单回调）与 `snapshot` 不走能力层，理由见[能力入口报告](../reports/2026-11-26-capability-service.md)。⚠ 本条曾写成「未开始」，2026-11-29 按代码与 [A1 退出核对](../reports/2026-11-26-a1-exit-review.md) 第 1 条更正 |
-| A1-e | A1 退出条件回填与全量验证 | **已核对（2026-11-26，2026-11-29 复跑一致）**：六条中五条有直接证据、harness 达成于合同层；遗留项与理由见[退出条件核对](../reports/2026-11-26-a1-exit-review.md)。**待 SSOT owner 在 §18-A1 回填最终状态** |
+| A1-b | 提取 Tab / Window / BrowsingContext 注册表（只提取 Capability 需要的部分，不做目录式重写） | **TabRegistry 已交付（2026-11-26）**：代际收口（字段已删）+ 生命周期事件；Window/BrowsingContext 注册表按“无消费者不建空壳”原则随第一个消费者落地，见[接线报告](../reports/2026-11-26-tab-registry-wiring.md) |
+| A1-c | Capability 服务接线：动作走统一入口、代际可观察、休眠持有租约的标签不被销毁 | **已交付（2026-11-26）**：统一入口 + 世界快照 + 调用记录落地，外壳 10 类标签动作及原生标签菜单回调全部走入口；只读 `snapshot` 不需要进入能力层，见[能力入口报告](../reports/2026-11-26-capability-service.md) |
+| A1-d | 外壳 UI 的关键标签动作改走 Capability API | **已完成（2026-11-26）**：外壳 10 类标签动作全部经 `runCapability`（`select`/`close`/`duplicate`/`pin`/`mute`/`move`/`navigate`/`reload`/`set-engine`/`tearoff`）；原生标签菜单的状态变更也经 `dispatchTabAction()` → `runCapability`；`snapshot` 是只读投影。2026-11-29 按代码与 [A1 退出核对](../reports/2026-11-26-a1-exit-review.md) 第 1 条复核 |
+| A1-e | A1 退出条件回填与全量验证 | **已完成（2026-11-26，2026-11-29 复跑一致）**：六条中五条有直接证据、harness 达成于合同层；SSOT §18 已回填最终状态，遗留项与延期理由见[退出条件核对](../reports/2026-11-26-a1-exit-review.md) |
 
 **进度（2026-11-29）**：活动租约已落地（`user` 为唯一生产者，`keepAwake` 映射为无期限
 `preventsDiscard` 租约，休眠判定统一走 `blocksDiscard()`，标签关闭/窗口关闭/过期均确定性清理），
@@ -78,7 +78,7 @@ M2 不包含 CDP Hub、Page Map、Automation Runtime、Agent Host、模型 Adapt
 | 两阶段引擎切换 | **已交付**（见 §1） | 候选准备、提交校验、取消与回滚均有用例；切换过程可见（候选先挂载、面板点即关、失败提示可达） |
 | 存储清理与异常退出 | 部分完成：会话数据与站点引擎规则两档清理已交付（设置页「数据」分区）；缓存/设置清理与异常退出证据未做 | 分类清理、失败保护和异常退出证据 |
 | 兼容矩阵与发布门禁 | 部分完成 | 独立复建、产物完整性、授权、更新、签名与停止分发条件 |
-| A1 浏览器能力底座 | 部分完成：活动租约 + 合同与纯层（A1-a）已交付；注册表、接线与 UI 适配未开始 | 达到权威架构 §18 的 A1 退出条件 |
+| A1 浏览器能力底座 | **M2 内达成（2026-11-26；2026-11-29 复核）**：`TabRegistry`、Capability 合同与统一入口、UI 接线、代际、租约、结构化调用记录均已交付；`ShellRef` 生产者与 Window/BrowsingContext 注册表按首个消费者延期，无 UI 集成 harness 由合同单测 + smoke 暂代 | 已达到权威架构 §18 的 A1 退出条件；延期项不得在后续消费者落地时绕过 |
 
 ## 4. 阶段退出条件
 

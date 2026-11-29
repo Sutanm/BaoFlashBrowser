@@ -149,7 +149,7 @@ function install() {
     console.log(`  包类型：${profile}${manifest.internalOnly ? '（仅限内部）' : ''}`)
     console.log(`  文件：${actualFiles.length} 个；导出时间 ${manifest.exportedAt ?? '未知'}（来自 ${manifest.exportedFrom ?? '未知机器'}）`)
     if (actualSet.has('pepflashplayer64.dll')) {
-      console.log('  含 PPAPI 插件：原生引擎可用，npm run smoke 应 21/21')
+      console.log('  含 PPAPI 插件：原生引擎可用；请运行 npm run smoke（用例数量以 scripts/test.cjs 为准）')
     } else {
       console.log('  不含 PPAPI 插件：flash / plugin-input 两条用例会跳过；需要时把 pepflashplayer64.dll 放到该目录')
     }
