@@ -266,6 +266,8 @@ export const settingsChannels = {
    * 连根一起删掉的话界面会变成"收藏夹栏不见了"，而不是"清空了"。
    */
   bookmarksClear: 'settings:bookmarks-clear',
+  /** 清除全部浏览历史访问。 */
+  historyClear: 'settings:history-clear',
   /**
    * 打开收藏夹管理页（`bao://favorites`）。
    *
@@ -371,6 +373,8 @@ export interface SettingsBridge {
    * 不需要页面自己重建。
    */
   clearBookmarks(): Promise<boolean>
+  /** 清除全部浏览历史。 */
+  clearHistory(): Promise<boolean>
   /**
    * 打开收藏夹管理页（`bao://favorites`），返回是否成功。
    *

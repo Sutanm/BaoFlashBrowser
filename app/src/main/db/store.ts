@@ -11,6 +11,7 @@ import type { BookmarkChanges, BookmarkKind, BookmarkNode } from '../../shared/b
 import { IMPORTED_FOLDER_TITLE, uniqueFolderTitle } from '../../shared/bookmark-import'
 import type { ImportedNode as ParsedNode, ParsedBookmarks } from '../../shared/bookmark-import'
 import type { SessionSnapshot } from '../../shared/session'
+import type { HistoryEntry, HistoryQuery, HistoryQueryResult } from '../../shared/history'
 import { Database, DatabaseError, toDatabaseError } from './sqlite'
 
 /**
@@ -28,7 +29,7 @@ import { Database, DatabaseError, toDatabaseError } from './sqlite'
  * ```
  */
 
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 /** 一次性导入的幂等锚点：以库里的标记为准，而不是 JSON 文件是否还在。 */
 const IMPORT_MARKER = 'migration.engine-rules@1'
 /**
@@ -58,6 +59,9 @@ const SESSION_EXIT_KEY = 'session.last-exit'
 const BOOKMARKS_EXPANDED_KEY = 'bookmarks.expanded'
 /** 展开状态的条目上限：几百个收藏夹也用不到这么多，超过就是脏数据。 */
 const MAX_EXPANDED_IDS = 512
+/** 历史是可清理的本机舒适度数据：限制体积，避免数据库随长期使用无限增长。 */
+const MAX_HISTORY_VISITS = 5_000
+const HISTORY_RETENTION_MS = 90 * 24 * 60 * 60 * 1_000
 
 export type SessionExitState = 'clean' | 'crash' | 'pending'
 
@@ -194,11 +198,37 @@ function migrateToV3(db: Database): void {
     now
   )
 }
+
+/**
+ * v4：浏览历史。URL 实体与访问实体分开，避免标题/访问次数在每次访问上重复。
+ * 查询层把“同一 URL、同一本地自然日”合成一行，与 Chromium BrowsingHistoryService 的
+ * HistoryEntry 语义一致；原始 visits 仍保留，才能精确删除这一行代表的全部访问。
+ */
+function migrateToV4(db: Database): void {
+  db.exec(`
+    CREATE TABLE history_urls(
+      id INTEGER PRIMARY KEY,
+      url TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL DEFAULT '',
+      visit_count INTEGER NOT NULL DEFAULT 0,
+      typed_count INTEGER NOT NULL DEFAULT 0,
+      last_visit_at INTEGER NOT NULL
+    );
+    CREATE TABLE history_visits(
+      id INTEGER PRIMARY KEY,
+      url_id INTEGER NOT NULL REFERENCES history_urls(id) ON DELETE CASCADE,
+      visited_at INTEGER NOT NULL
+    );
+    CREATE INDEX history_visits_time ON history_visits(visited_at DESC);
+    CREATE INDEX history_visits_url_time ON history_visits(url_id, visited_at DESC);
+  `)
+}
 /** 迁移步骤：按版本号递增执行，只跑比库里 `user_version` 新的那些。 */
 const MIGRATIONS: ReadonlyArray<{ version: number; apply: (db: Database) => void }> = [
   { version: 1, apply: migrateToV1 },
   { version: 2, apply: migrateToV2 },
-  { version: 3, apply: migrateToV3 }
+  { version: 3, apply: migrateToV3 },
+  { version: 4, apply: migrateToV4 }
 ]
 
 /**
@@ -389,6 +419,177 @@ export function deleteRule(db: Database, host: string): EngineRules {
 export function clearEngineRules(db: Database): EngineRules {
   db.run('DELETE FROM engine_rules')
   return readRules(db)
+}
+
+function historyDayKey(timestamp: number): string {
+  const date = new Date(timestamp)
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+}
+
+function refreshHistoryUrl(db: Database, urlId: number): void {
+  const row = db.get(
+    'SELECT COUNT(*) AS count, MAX(visited_at) AS last_visit_at FROM history_visits WHERE url_id = ?',
+    urlId
+  )
+  const count = Number(row?.count ?? 0)
+  if (count <= 0) {
+    db.run('DELETE FROM history_urls WHERE id = ?', urlId)
+    return
+  }
+  db.run(
+    'UPDATE history_urls SET visit_count = ?, last_visit_at = ? WHERE id = ?',
+    count,
+    Number(row?.last_visit_at ?? 0),
+    urlId
+  )
+}
+
+/** 记录一次已经提交成功的 http(s) 主框架导航。调用方负责排除内部页和失败导航。 */
+export function recordHistoryVisit(
+  db: Database,
+  url: string,
+  title = '',
+  visitedAt = Date.now(),
+  typed = false
+): number {
+  const cleanUrl = url.trim().slice(0, 8_192)
+  if (!cleanUrl || !Number.isFinite(visitedAt)) {
+    throw new DatabaseError('非法的历史记录参数', 'INVALID_HISTORY')
+  }
+  const cleanTitle = title.trim().slice(0, 1_024)
+  return db.transaction(() => {
+    db.run(
+      `INSERT INTO history_urls(url, title, visit_count, typed_count, last_visit_at)
+       VALUES(?, ?, 0, 0, ?)
+       ON CONFLICT(url) DO UPDATE SET
+         title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE history_urls.title END,
+         last_visit_at = MAX(history_urls.last_visit_at, excluded.last_visit_at)`,
+      cleanUrl,
+      cleanTitle,
+      Math.trunc(visitedAt)
+    )
+    const urlId = Number(db.get('SELECT id FROM history_urls WHERE url = ?', cleanUrl)?.id)
+    if (!Number.isInteger(urlId) || urlId <= 0) throw new DatabaseError('历史 URL 写入失败', 'HISTORY_URL')
+    const inserted = db.run(
+      'INSERT INTO history_visits(url_id, visited_at) VALUES(?, ?)',
+      urlId,
+      Math.trunc(visitedAt)
+    )
+    db.run(
+      `UPDATE history_urls
+       SET visit_count = visit_count + 1,
+           typed_count = typed_count + ?,
+           last_visit_at = MAX(last_visit_at, ?)
+       WHERE id = ?`,
+      typed ? 1 : 0,
+      Math.trunc(visitedAt),
+      urlId
+    )
+
+    const cutoff = Date.now() - HISTORY_RETENTION_MS
+    db.run('DELETE FROM history_visits WHERE visited_at < ?', cutoff)
+    db.run(
+      `DELETE FROM history_visits WHERE id IN (
+         SELECT id FROM history_visits ORDER BY visited_at DESC, id DESC LIMIT -1 OFFSET ?
+       )`,
+      MAX_HISTORY_VISITS
+    )
+    db.run('DELETE FROM history_urls WHERE id NOT IN (SELECT DISTINCT url_id FROM history_visits)')
+    // 修正受保留策略影响后的聚合值；最多 5000 行，插入时这次扫描仍是有界的。
+    db.exec(`
+      UPDATE history_urls SET
+        visit_count = (SELECT COUNT(*) FROM history_visits WHERE url_id = history_urls.id),
+        last_visit_at = (SELECT MAX(visited_at) FROM history_visits WHERE url_id = history_urls.id)
+    `)
+    return inserted.lastInsertRowid
+  })
+}
+
+/** 标题通常晚于 did-navigate 到达，只更新仍然存在的 URL，不凭标题事件创建历史。 */
+export function updateHistoryTitle(db: Database, url: string, title: string): void {
+  const cleanTitle = title.trim().slice(0, 1_024)
+  if (!cleanTitle) return
+  db.run('UPDATE history_urls SET title = ? WHERE url = ?', cleanTitle, url.trim().slice(0, 8_192))
+}
+
+export function queryHistory(db: Database, input: HistoryQuery = {}): HistoryQueryResult {
+  const limit = Math.max(1, Math.min(500, Math.trunc(Number(input.limit) || 200)))
+  const before = Number.isFinite(input.before) ? Math.trunc(input.before as number) : Number.MAX_SAFE_INTEGER
+  const search = typeof input.search === 'string' ? input.search.trim().slice(0, 256) : ''
+  const pattern = `%${search.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
+  const rows = db.all(
+    `SELECT v.id, v.visited_at, u.url, u.title
+     FROM history_visits v JOIN history_urls u ON u.id = v.url_id
+     WHERE v.visited_at < ?
+       AND (? = '' OR u.title LIKE ? ESCAPE '\\' OR u.url LIKE ? ESCAPE '\\')
+     ORDER BY v.visited_at DESC, v.id DESC`,
+    before,
+    search,
+    pattern,
+    pattern
+  )
+
+  const entries: HistoryEntry[] = []
+  const grouped = new Map<string, HistoryEntry>()
+  let hasMore = false
+  for (const row of rows) {
+    const visitedAt = Number(row.visited_at)
+    const url = String(row.url ?? '')
+    const key = `${historyDayKey(visitedAt)}\n${url}`
+    let entry = grouped.get(key)
+    if (!entry) {
+      if (entries.length >= limit) {
+        hasMore = true
+        continue
+      }
+      entry = {
+        id: Number(row.id),
+        url,
+        title: String(row.title ?? '') || url,
+        lastVisitedAt: visitedAt,
+        visitIds: [],
+        timestamps: []
+      }
+      grouped.set(key, entry)
+      entries.push(entry)
+    }
+    entry.visitIds.push(Number(row.id))
+    entry.timestamps.push(visitedAt)
+  }
+  return { entries, reachedBeginning: !hasMore, storage: 'ready' }
+}
+
+/** 删除一行历史所代表的全部 visits；只接受已归一化的正整数 id。 */
+export function removeHistoryVisits(db: Database, input: readonly number[]): boolean {
+  const ids = [...new Set(input.filter((id) => Number.isInteger(id) && id > 0))].slice(0, 1_000)
+  if (ids.length === 0) return false
+  return db.transaction(() => {
+    const placeholders = ids.map(() => '?').join(',')
+    const affected = db.all(
+      `SELECT DISTINCT url_id FROM history_visits WHERE id IN (${placeholders})`,
+      ...ids
+    ).map((row) => Number(row.url_id)).filter(Number.isInteger)
+    db.run(`DELETE FROM history_visits WHERE id IN (${placeholders})`, ...ids)
+    for (const urlId of affected) refreshHistoryUrl(db, urlId)
+    return true
+  })
+}
+
+export function clearHistory(db: Database): void {
+  db.transaction(() => {
+    db.run('DELETE FROM history_visits')
+    db.run('DELETE FROM history_urls')
+  })
+}
+
+/** 由 visit id 反查地址，IPC 不接受渲染层提交任意 URL。 */
+export function historyUrlForVisit(db: Database, visitId: number): string | undefined {
+  if (!Number.isInteger(visitId) || visitId <= 0) return undefined
+  const row = db.get(
+    'SELECT u.url FROM history_visits v JOIN history_urls u ON u.id = v.url_id WHERE v.id = ?',
+    visitId
+  )
+  return typeof row?.url === 'string' ? row.url : undefined
 }
 
 /** 设置项的类型化取值（供投影与判定使用）。 */

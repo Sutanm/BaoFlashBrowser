@@ -6,6 +6,14 @@ import { overlayChannels } from '../shared/overlay'
 import type { OverlayBridge, OverlayCommand, OverlayEvent } from '../shared/overlay'
 import { heartbeatChannels } from '../shared/heartbeat'
 import type { RuntimeVersions } from '../shared/runtime'
+import type { HistoryBridge } from '../shared/history'
+
+// Sandboxed preload 必须保持单文件；只为这 5 个稳定通道引入共享值会让 Rollup 拆公共 chunk，
+// Chromium 的受限 preload `require` 不能加载相对 chunk，结果是整个外壳桥都不执行。
+const historyChannels = {
+  query: 'history:query', remove: 'history:remove', clear: 'history:clear',
+  open: 'history:open', openPage: 'history:open-page'
+} as const
 
 /**
  * 心跳回执：**必须在渲染线程上同步发回**。
@@ -86,6 +94,7 @@ const overlay: OverlayBridge = {
   setQuick: (bounds, view, target) => runOverlay({ type: 'set-quick', bounds, view, target }),
   resizeQuick: (height) => runOverlay({ type: 'resize-quick', height }),
   openBookmarks: () => runOverlay({ type: 'open-bookmarks' }),
+  openHistory: () => runOverlay({ type: 'open-history' }),
   openBookmarkEditor: () => runOverlay({ type: 'open-bookmark-editor' }),
   closeQuick: (restoreFocus = true) => runOverlay({ type: 'close-quick', restoreFocus }),
   setBubble: (bounds, tabs) => runOverlay({ type: 'set-bubble', bounds, tabs }),
@@ -108,7 +117,16 @@ const overlay: OverlayBridge = {
   }
 }
 
+const history: HistoryBridge = {
+  query: (input) => ipcRenderer.invoke(historyChannels.query, input),
+  remove: (visitIds) => ipcRenderer.invoke(historyChannels.remove, visitIds),
+  clear: () => ipcRenderer.invoke(historyChannels.clear),
+  open: (id) => ipcRenderer.invoke(historyChannels.open, id),
+  openPage: () => ipcRenderer.invoke(historyChannels.openPage)
+}
+
 contextBridge.exposeInMainWorld('baoRuntime', versions)
 contextBridge.exposeInMainWorld('baoWindowControl', windowControl)
 contextBridge.exposeInMainWorld('baoBrowser', browser)
 contextBridge.exposeInMainWorld('baoOverlay', overlay)
+contextBridge.exposeInMainWorld('baoHistory', history)

@@ -17,10 +17,10 @@ import OverlayHost from './OverlayHost.vue'
 function adoptOpenerBridge(): void {
   const opener = window.opener as (Window & Record<string, unknown>) | null
   if (!opener) return
-  // 浮层文档需要的关键桥：`baoOverlay`（收飞窗事件）、`baoBrowser`（读外壳状态：主题/引擎/标签）。
+  // 浮层文档需要的关键桥：overlay 事件、外壳状态，以及历史飞窗的窄数据桥。
   // 两者都是同源同进程的直接引用，调用会落在外壳渲染进程里，主进程看到的发送者也仍是外壳窗口。
   const self = window as unknown as Record<string, unknown>
-  for (const name of ['baoOverlay', 'baoBrowser'] as const) {
+  for (const name of ['baoOverlay', 'baoBrowser', 'baoHistory'] as const) {
     if (!self[name] && opener[name]) self[name] = opener[name]
   }
 }

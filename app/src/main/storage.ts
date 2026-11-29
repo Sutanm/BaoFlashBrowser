@@ -6,9 +6,11 @@ import type { BrowserEngine, EngineRules } from '../shared/engine'
 import type { BookmarkNode } from '../shared/bookmarks'
 import type { BookmarkChanges } from '../shared/bookmarks'
 import type { SessionSnapshot } from '../shared/session'
+import type { HistoryQuery, HistoryQueryResult } from '../shared/history'
 import {
   addBookmark, clearBookmarks, clearEngineRules, clearSession, deleteBookmark, deleteRule, importBookmarks, moveBookmark, openStore,
-  readBookmarks, renameBookmark, updateBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting
+  readBookmarks, renameBookmark, updateBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting,
+  clearHistory, historyUrlForVisit, queryHistory, recordHistoryVisit, removeHistoryVisits, updateHistoryTitle
 } from './db/store'
 import type { AddBookmarkInput, OpenedStore, SessionExitState } from './db/store'
 import { parseBookmarksHtml } from '../shared/bookmark-import'
@@ -320,6 +322,68 @@ export function clearSessionData(): boolean {
   } catch (error) {
     console.error('[storage] 会话数据清除失败。', error)
     return false
+  }
+}
+
+export function recordHistoryVisitData(url: string, title = '', visitedAt = Date.now()): number | undefined {
+  if (!store) return undefined
+  try {
+    return recordHistoryVisit(store.db, url, title, visitedAt)
+  } catch (error) {
+    console.error('[storage] 历史访问写入失败。', error)
+    return undefined
+  }
+}
+
+export function updateHistoryTitleData(url: string, title: string): boolean {
+  if (!store) return false
+  try {
+    updateHistoryTitle(store.db, url, title)
+    return true
+  } catch (error) {
+    console.error('[storage] 历史标题更新失败。', error)
+    return false
+  }
+}
+
+export function queryHistoryData(input: HistoryQuery = {}): HistoryQueryResult {
+  if (!store) return { entries: [], reachedBeginning: true, storage: 'unavailable' }
+  try {
+    return queryHistory(store.db, input)
+  } catch (error) {
+    console.error('[storage] 历史记录读取失败。', error)
+    return { entries: [], reachedBeginning: true, storage: 'unavailable' }
+  }
+}
+
+export function removeHistoryVisitsData(ids: readonly number[]): boolean {
+  if (!store) return false
+  try {
+    return removeHistoryVisits(store.db, ids)
+  } catch (error) {
+    console.error('[storage] 历史记录删除失败。', error)
+    return false
+  }
+}
+
+export function clearHistoryData(): boolean {
+  if (!store) return false
+  try {
+    clearHistory(store.db)
+    return true
+  } catch (error) {
+    console.error('[storage] 历史记录清除失败。', error)
+    return false
+  }
+}
+
+export function historyUrlData(visitId: number): string | undefined {
+  if (!store) return undefined
+  try {
+    return historyUrlForVisit(store.db, visitId)
+  } catch (error) {
+    console.error('[storage] 历史地址读取失败。', error)
+    return undefined
   }
 }
 

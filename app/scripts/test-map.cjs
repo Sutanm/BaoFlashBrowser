@@ -55,13 +55,14 @@ const RULES = [
       /^src\/renderer\/overlay-layout\.ts$/,
       /^src\/renderer\/OverlayHost\.vue$/,
       /^src\/renderer\/QuickSettings\.vue$/,
+      /^src\/renderer\/HistoryPanel\.vue$/,
       /^src\/renderer\/BookmarksPanel\.vue$/,
       /^src\/renderer\/BookmarkEditPanel\.vue$/,
       /^src\/renderer\/BookmarkEditorPanel\.vue$/,
       /^src\/renderer\/ShellOverlay\.vue$/
     ],
     tests: ['overlay-prewarm-hidden', 'overlay-prewarm-policy', 'quick-settings', 'bookmarks', 'bookmark-bar',
-      'favorites', 'theme', 'engine', 'shell-crash-heal']
+      'favorites', 'history', 'theme', 'engine', 'shell-crash-heal']
   },
   {
     // 外壳 UI 主体（标签栏/工具栏/地址栏/飞窗入口）。
@@ -80,7 +81,17 @@ const RULES = [
     match: [/^src\/main\/storage\.ts$/, /^src\/main\/sessions\.ts$/, /^src\/shared\/session\.ts$/,
       // 业务库（收藏夹表也在这里）与收藏夹的纯逻辑。
       /^src\/main\/db\/store\.ts$/, /^src\/shared\/bookmarks\.ts$/],
-    tests: ['session-restore', 'data-cleanup', 'isolation', 'internal-page', 'bookmarks']
+    tests: ['session-restore', 'data-cleanup', 'isolation', 'internal-page', 'bookmarks', 'history']
+  },
+  {
+    // 浏览历史：schema v4、飞窗、完整内部页与窄桥是一条端到端能力。
+    match: [
+      /^src\/shared\/history\.ts$/,
+      /^src\/renderer\/HistoryPage\.vue$/,
+      /^src\/renderer\/history\.[^/]+$/,
+      /^src\/renderer\/history-env\.d\.ts$/
+    ],
+    tests: ['history', 'internal-page', 'data-cleanup']
   },
   {
     // 设置模型与内部设置页。

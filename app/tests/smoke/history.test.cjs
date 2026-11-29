@@ -1,0 +1,65 @@
+const assert = require('node:assert/strict')
+const { test } = require('node:test')
+const { internalEval, internalUrlOf, launchApp, overlayEval, page, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
+
+test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打开完整页', { timeout: 120_000 }, async () => {
+  const server = await startFixtureServer({ '/visited': page('历史样本页面') })
+  const { app, shell, close } = await launchApp()
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/visited`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: '历史样本页面', exact: true }).waitFor({ timeout: 30_000 })
+
+    const entry = await waitFor(() => shell.evaluate(async () => {
+      const result = await window.baoHistory.query({ search: '历史样本', limit: 10 })
+      return result.entries[0] ?? null
+    }), { message: '成功提交的网页导航没有进入历史数据库' })
+    assert.equal(entry.title, '历史样本页面')
+    assert.match(entry.url, /\/visited$/)
+    assert.ok(entry.visitIds.length >= 1)
+
+    await shell.getByRole('button', { name: '快捷设置', exact: true }).click()
+    await waitFor(async () => {
+      return overlayEval(app, `(() => {
+        const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === '历史记录')
+        if (!button) return false
+        button.click()
+        return true
+      })()`).catch(() => false)
+    }, { message: '快捷设置里没有历史记录入口' })
+
+    await shell.getByRole('button', { name: '历史记录', exact: true }).waitFor()
+    const flyout = await waitFor(() => overlayEval(app, `(() => {
+      const facts = {
+        title: document.querySelector('.history-head h1')?.textContent.trim(),
+        rows: [...document.querySelectorAll('.history-copy strong')].map((item) => item.textContent.trim()),
+        search: document.querySelector('.history-search input')?.placeholder
+      }
+      return facts.rows.includes('历史样本页面') ? facts : null
+    })()`), { message: '历史记录飞窗没有渲染访问条目' })
+    assert.equal(flyout.title, '历史记录')
+    assert.equal(flyout.search, '搜索历史记录')
+    assert.ok(flyout.rows.includes('历史样本页面'))
+
+    await overlayEval(app, `window.baoOverlay.closeQuick(true)`)
+    await waitFor(async () => !(await shell.getByRole('button', { name: '历史记录', exact: true }).count()),
+      { message: '关闭历史飞窗后临时工具栏按钮没有收起' })
+
+    await pressShortcut(app, 'h', ['control'])
+    await waitFor(() => internalUrlOf(app, 'bao://history/'), { message: 'Ctrl+H 没有打开 bao://history/' })
+    const full = await internalEval(app, 'bao://history/', `(() => ({
+      title: document.title,
+      bridge: typeof window.baoHistory,
+      shellBridge: typeof window.baoBrowser,
+      rows: [...document.querySelectorAll('.history-copy strong')].map((item) => item.textContent.trim())
+    }))()`)
+    assert.equal(full.title, '历史记录')
+    assert.equal(full.bridge, 'object')
+    assert.equal(full.shellBridge, 'undefined')
+    assert.ok(full.rows.includes('历史样本页面'))
+  } finally {
+    await close()
+    await server.close()
+  }
+})

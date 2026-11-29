@@ -17,11 +17,11 @@ import { getInternalSession, getPageSession, getShellSession } from './sessions'
 import { bindRuffleProtocol } from './ruffle'
 import { registerPageView } from './page-views'
 import * as engineRules from './engine-rules'
-import { addBookmarkData, bookmarkNodes, bookmarksExpanded, clearBookmarksData, clearEngineRulesData, clearSessionData, createBookmarkFolderData, importBookmarksData, moveBookmarkData, removeBookmarkData, setBookmarksExpanded, setSetting, settings as currentSettings, saveSession, storageStatus, updateBookmarkData } from './storage'
+import { addBookmarkData, bookmarkNodes, bookmarksExpanded, clearBookmarksData, clearEngineRulesData, clearHistoryData, clearSessionData, createBookmarkFolderData, historyUrlData, importBookmarksData, moveBookmarkData, queryHistoryData, recordHistoryVisitData, removeBookmarkData, removeHistoryVisitsData, setBookmarksExpanded, setSetting, settings as currentSettings, saveSession, storageStatus, updateBookmarkData, updateHistoryTitleData } from './storage'
 import { BOOKMARK_BAR_MODES, BOOKMARK_BAR_ROOT, childrenOf, expandedIds, isBookmarkableAddress, showsBookmarkBar } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
 import { decodeBookmarkFile } from '../shared/bookmark-import'
-import { bindInternalProtocol, FAVORITES_URL, internalKindOf, internalTitles, internalUrls, isFavoritesUrl, isInternalUrl, isNewTabUrl, isSettingsUrl, parseInternalAddress, SETTINGS_URL } from './internal-pages'
+import { bindInternalProtocol, FAVORITES_URL, HISTORY_URL, internalKindOf, internalTitles, internalUrls, isFavoritesUrl, isHistoryUrl, isInternalUrl, isNewTabUrl, isSettingsUrl, parseInternalAddress, SETTINGS_URL } from './internal-pages'
 import type { InternalKind } from './internal-pages'
 import { bookmarkBarModeLabels, settingsChannels } from '../shared/settings'
 import type { PrewarmMode, SettingsSnapshot } from '../shared/settings'
@@ -29,6 +29,8 @@ import { ntpChannels } from '../shared/ntp'
 import type { NtpCommand, NtpCommandResult, NtpSnapshot } from '../shared/ntp'
 import { favoritesChannels } from '../shared/favorites'
 import type { FavoritesCommand, FavoritesCommandResult, FavoritesSnapshot } from '../shared/favorites'
+import { historyChannels } from '../shared/history'
+import type { HistoryQuery } from '../shared/history'
 import { importFlashPlugin } from './flash-plugin'
 import { flashLoadedPath, flashStatus } from './plugins'
 import { shellThemes, windowPalette } from '../shared/shell-theme'
@@ -214,6 +216,8 @@ interface WindowController extends TabHost {
   internalSender(event: IpcMainInvokeEvent): boolean
   /** 设置页里的「管理收藏夹」入口：打开/切到 `bao://favorites` 单例页。 */
   openFavoritesPage(): void
+  /** 打开/切到 `bao://history` 单例页。 */
+  openHistoryPage(): void
   /** 内部页读到的设置快照（含解析后的亮/暗）。 */
   internalSnapshot(): SettingsSnapshot
   /** 新标签页的可信判定：本窗口标签 ∧ 主帧 ∧ 文档 URL ∈ bao://newtab/*。 */
@@ -224,6 +228,10 @@ interface WindowController extends TabHost {
   runNtp(event: IpcMainInvokeEvent, command: NtpCommand): NtpCommandResult
   /** 收藏夹管理页的可信判定：本窗口标签 ∧ 主帧 ∧ 文档 URL ∈ bao://favorites/*。 */
   favoritesSender(event: IpcMainInvokeEvent): boolean
+  /** 历史桥只接受外壳/quick 飞窗/本窗口 `bao://history` 主帧。 */
+  historySender(event: IpcMainInvokeEvent): boolean
+  /** visit id 由主进程回查 URL，再在前台新标签打开。 */
+  openHistoryVisit(id: number): boolean
   /** 管理页读到的状态（全量收藏树 + 站点图标 + 主题 + 存储状态）。 */
   favoritesSnapshot(): FavoritesSnapshot
   /** 管理页的窄命令：打开、新建文件夹、改名、删除、移动、导入、展开状态。 */
@@ -610,7 +618,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     theme: currentTheme(),
     snapshot: kind === 'settings'
       ? internalSnapshot()
-      : kind === 'favorites' ? favoritesSnapshot() : ntpState()
+      : kind === 'favorites' ? favoritesSnapshot() : kind === 'history' ? {} : ntpState()
   }))
   const plugins = options.flash === true
   const shellUrl = options.shellUrl
@@ -763,6 +771,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     if (tab.failedUrl) return tab.failedUrl
     if (tab.internal === 'settings') return liveUrl || SETTINGS_URL
     if (tab.internal === 'favorites') return liveUrl || FAVORITES_URL
+    if (tab.internal === 'history') return liveUrl || HISTORY_URL
     if (tab.internal === 'newtab') return ''
     const requested = tab.requestedUrl && tab.requestedUrl !== liveUrl ? tab.requestedUrl : ''
     return requested || liveUrl || tab.lastUrl || ''
@@ -775,7 +784,9 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         ? ''
         : tab.internal === 'settings'
           ? (tab.lastUrl || SETTINGS_URL)
-          : tab.internal === 'favorites' ? (tab.lastUrl || FAVORITES_URL) : (tab.lastUrl ?? '')
+          : tab.internal === 'favorites'
+            ? (tab.lastUrl || FAVORITES_URL)
+            : tab.internal === 'history' ? (tab.lastUrl || HISTORY_URL) : (tab.lastUrl ?? '')
       return {
         id: tab.id,
         title: tab.lastTitle || tab.initialTitle,
@@ -1662,9 +1673,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         const kind = internalKindOf(url)
         if (kind && kind !== tab.internal) {
           tab.internal = kind
-          tab.initialTitle = kind === 'newtab' ? '新标签页' : '设置'
+          tab.initialTitle = internalTitles[kind]
         }
       }
+      // 历史只收已经提交成功的网页主文档；内部页、失败导航和子框架不会到这条写入路径。
+      if (!tab.internal && /^https?:\/\//i.test(url)) recordHistoryVisitData(url)
       tab.failedUrl = undefined
       /**
        * 新文档提交：图标先清掉，等这个页面自己上报。
@@ -1694,8 +1707,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       advanceNavigation(tab)
       tab.host?.notify(tab)
     })
-    contents.on('page-title-updated', () => {
-      if (live()) tab.host?.notify(tab)
+    contents.on('page-title-updated', (_event, title) => {
+      if (!live()) return
+      const url = safe(() => contents.getURL(), '')
+      if (!tab.internal && /^https?:\/\//i.test(url)) updateHistoryTitleData(url, title)
+      tab.host?.notify(tab)
     })
   }
 
@@ -1877,7 +1893,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     for (const tab of tabs) {
       // 设置页与收藏夹管理页都不落盘：它们是随时可重开的内部页，恢复它们只会让用户
       // 多一个「设置」/「收藏夹」标签（且它们的页面状态——选中哪个文件夹——本来就不记）。
-      if (tab.internal === 'settings' || tab.internal === 'favorites') continue
+      if (tab.internal === 'settings' || tab.internal === 'favorites' || tab.internal === 'history') continue
       const liveUrl = safe(() => tab.view?.webContents.getURL() ?? '', '')
       const liveTitle = safe(() => tab.view?.webContents.getTitle() ?? '', '')
       // 文档还没提交（首帧前 / DNS 未返回 / 已提交旧文档但新导航在途）时以 requestedUrl 为准，
@@ -1960,6 +1976,10 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     return openSingletonInternal('favorites')
   }
 
+  function openHistoryTab(): Tab {
+    return openSingletonInternal('history')
+  }
+
   /**
    * 导航（外壳地址栏、设置页地址栏，以及后续 NTP realbox 共用）。
    *
@@ -1987,7 +2007,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       if (!opened) return fail('invalid-address')
       // 设置页/收藏夹管理页里输入 http(s) → 新开普通标签，原地不动（既有 P2 决策：
       // 内部页不变成网页容器，否则管理页一被顶掉，用户就回不来了）。
-      if (tab.internal === 'settings' || tab.internal === 'favorites') {
+      if (tab.internal === 'settings' || tab.internal === 'favorites' || tab.internal === 'history') {
         const resolved = engineFor(opened)
         select(addTab('新标签页', opened, resolved.engine, resolved.source), true)
       } else {
@@ -3171,6 +3191,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       if (tabs.includes(tab)) closeTab(tab)
       return true
     }
+    // Ctrl+H：Chromium 的 IDC_SHOW_HISTORY，打开完整的历史记录单例页。
+    if (key === 'h' && !input.shift) {
+      openHistoryTab()
+      return true
+    }
     // Ctrl+Shift+I：与 F12 等价的 DevTools 开关（Chrome 同时保留两个入口）。
     if (key === 'i' && input.shift) {
       if (tabs.includes(tab)) toggleDevTools(tab)
@@ -3428,10 +3453,13 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     internalSender,
     internalSnapshot,
     openFavoritesPage: () => { openFavoritesTab() },
+    openHistoryPage: () => { openHistoryTab() },
     ntpSender,
     ntpSnapshot: ntpState,
     runNtp,
     favoritesSender,
+    historySender,
+    openHistoryVisit,
     favoritesSnapshot,
     runFavorites,
     forgetSessionPrompt,
@@ -4061,6 +4089,23 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const frame = event.senderFrame
     if (!frame || frame !== event.sender.mainFrame) return false
     return isFavoritesUrl(frame.url)
+  }
+
+  function historySender(event: IpcMainInvokeEvent): boolean {
+    if (closing) return false
+    const frame = event.senderFrame
+    if (!frame || frame !== event.sender.mainFrame) return false
+    if (event.sender.id === window.webContents.id) return sameDocument(frame.url, shellUrl)
+    if (overlays.sender(event) === 'quick') return true
+    const tab = tabs.find((item) => item.internal === 'history' && item.view?.webContents.id === event.sender.id)
+    return Boolean(tab && isHistoryUrl(frame.url))
+  }
+
+  function openHistoryVisit(id: number): boolean {
+    const url = historyUrlData(id)
+    if (!url || !/^https?:\/\//i.test(url)) return false
+    openUrlInNewTab(url)
+    return true
   }
 
   /**
@@ -5088,6 +5133,12 @@ export function registerBrowserIpc(): void {
     return true
   })
 
+  ipcMain.handle(settingsChannels.historyClear, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    return clearHistoryData()
+  })
+
   /**
    * 设置页里的「管理收藏夹」入口（外观 → 收藏夹栏那张卡）。
    *
@@ -5164,6 +5215,40 @@ export function registerBrowserIpc(): void {
     const controller = controllerFor(event)
     if (!controller || !controller.favoritesSender(event)) return { ok: false, code: 'forbidden-sender' }
     return controller.runFavorites(command as FavoritesCommand)
+  })
+
+  // 历史记录：外壳飞窗与 `bao://history` 共用同一套受控数据合同。
+  ipcMain.handle(historyChannels.query, (event, input: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.historySender(event)) {
+      return { entries: [], reachedBeginning: true, storage: 'unavailable' }
+    }
+    const record = input && typeof input === 'object' ? input as HistoryQuery : {}
+    return queryHistoryData({
+      search: typeof record.search === 'string' ? record.search : undefined,
+      limit: typeof record.limit === 'number' ? record.limit : undefined,
+      before: typeof record.before === 'number' ? record.before : undefined
+    })
+  })
+  ipcMain.handle(historyChannels.remove, (event, input: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.historySender(event) || !Array.isArray(input)) return false
+    return removeHistoryVisitsData(input.filter((id): id is number => typeof id === 'number'))
+  })
+  ipcMain.handle(historyChannels.clear, (event) => {
+    const controller = controllerFor(event)
+    return Boolean(controller?.historySender(event) && clearHistoryData())
+  })
+  ipcMain.handle(historyChannels.open, (event, id: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.historySender(event) || typeof id !== 'number') return false
+    return controller.openHistoryVisit(id)
+  })
+  ipcMain.handle(historyChannels.openPage, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.historySender(event)) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage() })
+    return true
   })
 
   /**

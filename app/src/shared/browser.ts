@@ -241,10 +241,10 @@ export interface BrowserTab {
   /** 页面音频是否被静音。 */
   muted: boolean
   /**
-   * 内部页（`bao://newtab` / `bao://settings` / `bao://favorites`）：没有引擎、站点规则与页面权限。
+   * 内部页（`bao://newtab` / `bao://settings` / `bao://favorites` / `bao://history`）：没有引擎、站点规则与页面权限。
    * 三种内部页同会话、不同 origin，所以「打开设置/收藏夹」可以覆盖当前的新标签页。
    */
-  internal?: 'newtab' | 'settings' | 'favorites'
+  internal?: 'newtab' | 'settings' | 'favorites' | 'history'
   /** 已休眠（视图被丢弃）：切回时重建并重新加载。 */
   discarded?: boolean
   /** 用户标记「保持活跃」：挂机/游戏标签，永不自动休眠。 */

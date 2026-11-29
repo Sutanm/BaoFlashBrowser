@@ -1,6 +1,7 @@
 import type { BrowserBridge, WindowControlBridge } from '../shared/browser'
 import type { OverlayBridge } from '../shared/overlay'
 import type { RuntimeVersions } from '../shared/runtime'
+import type { HistoryBridge } from '../shared/history'
 
 declare global {
   interface Window {
@@ -8,5 +9,6 @@ declare global {
     readonly baoBrowser: BrowserBridge
     readonly baoOverlay: OverlayBridge
     readonly baoWindowControl: WindowControlBridge
+    readonly baoHistory: HistoryBridge
   }
 }

@@ -6,6 +6,13 @@ import { ntpChannels } from '../shared/ntp'
 import type { NtpBridge, NtpCommandResult, NtpSnapshot } from '../shared/ntp'
 import { favoritesChannels } from '../shared/favorites'
 import type { FavoritesBridge, FavoritesCommandResult, FavoritesSnapshot } from '../shared/favorites'
+import type { HistoryBridge } from '../shared/history'
+
+// 与外壳 preload 一样保持单文件（sandboxed preload 不能 require Rollup 相对 chunk）。
+const historyChannels = {
+  query: 'history:query', remove: 'history:remove', clear: 'history:clear',
+  open: 'history:open', openPage: 'history:open-page'
+} as const
 
 /**
  * 内部页（`bao://settings` / `bao://newtab` / `bao://favorites`）的 preload
@@ -24,6 +31,7 @@ const settings: SettingsBridge = {
   clearSession: () => ipcRenderer.invoke(settingsChannels.sessionClear),
   clearEngineRules: () => ipcRenderer.invoke(settingsChannels.engineRulesClear),
   clearBookmarks: () => ipcRenderer.invoke(settingsChannels.bookmarksClear),
+  clearHistory: () => ipcRenderer.invoke(settingsChannels.historyClear),
   openFavorites: () => ipcRenderer.invoke(settingsChannels.openFavorites),
   forgetEngineRule: (host) => ipcRenderer.invoke(settingsChannels.engineRuleForget, host),
   flashStatus: () => ipcRenderer.invoke(settingsChannels.flashStatus),
@@ -56,9 +64,18 @@ const favorites: FavoritesBridge = {
   }
 }
 
+const history: HistoryBridge = {
+  query: (input) => ipcRenderer.invoke(historyChannels.query, input),
+  remove: (visitIds) => ipcRenderer.invoke(historyChannels.remove, visitIds),
+  clear: () => ipcRenderer.invoke(historyChannels.clear),
+  open: (id) => ipcRenderer.invoke(historyChannels.open, id),
+  openPage: () => ipcRenderer.invoke(historyChannels.openPage)
+}
+
 contextBridge.exposeInMainWorld('baoSettings', settings)
 contextBridge.exposeInMainWorld('baoNtp', ntp)
 contextBridge.exposeInMainWorld('baoFavorites', favorites)
+contextBridge.exposeInMainWorld('baoHistory', history)
 
 // 便于测试断言"内部页拿不到外壳桥"：这里不导出任何其它东西。
 export type { FavoritesCommandResult, NtpCommandResult, SettingsWriteResult }

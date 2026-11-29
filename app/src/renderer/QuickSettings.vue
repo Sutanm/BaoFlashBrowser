@@ -118,6 +118,10 @@ async function openBookmarks(): Promise<void> {
   await window.baoOverlay.openBookmarks()
 }
 
+async function openHistory(): Promise<void> {
+  await window.baoOverlay.openHistory()
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return
   event.preventDefault()
@@ -207,8 +211,12 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
       <p v-if="error" class="overlay-error" role="status">{{ error }}</p>
 
       <div class="overlay-divider" role="presentation"></div>
-      <!-- 两行都是"直接动作"（打开收藏夹页 / 打开设置标签），不是展开子菜单，
+      <!-- 三行都是直接动作（历史飞窗 / 收藏夹飞窗 / 设置页），不是展开子菜单，
            所以不画 `>` —— 那个箭头会让人以为还要再展开一层。 -->
+      <button type="button" class="overlay-row footer" @click="openHistory">
+        <span class="lead-icon"><ShellIcon name="history" /></span>
+        <span>历史记录</span>
+      </button>
       <button type="button" class="overlay-row footer" @click="openBookmarks">
         <span class="lead-icon"><ShellIcon name="star" /></span>
         <span>收藏夹</span>

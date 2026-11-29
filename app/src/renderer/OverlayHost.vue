@@ -18,6 +18,7 @@ import { applyShellTheme } from './theme'
  */
 const ShellOverlay = defineAsyncComponent(() => import('./ShellOverlay.vue'))
 const QuickSettings = defineAsyncComponent(() => import('./QuickSettings.vue'))
+const HistoryPanel = defineAsyncComponent(() => import('./HistoryPanel.vue'))
 const BookmarksPanel = defineAsyncComponent(() => import('./BookmarksPanel.vue'))
 const BookmarkEditPanel = defineAsyncComponent(() => import('./BookmarkEditPanel.vue'))
 const BookmarkEditorPanel = defineAsyncComponent(() => import('./BookmarkEditorPanel.vue'))
@@ -147,6 +148,9 @@ onBeforeUnmount(() => {
   </div>
   <div v-show="quickShown && view === 'bookmarks'" class="overlay-slot">
     <BookmarksPanel :paused="!active" />
+  </div>
+  <div v-show="quickShown && view === 'history'" class="overlay-slot">
+    <HistoryPanel mode="flyout" :paused="!active" />
   </div>
   <div v-show="quickShown && view === 'bookmark-edit'" class="overlay-slot">
     <BookmarkEditPanel :paused="!active" />

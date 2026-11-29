@@ -240,6 +240,9 @@ const QUICK_INITIAL_HEIGHT = 320
 /** 收藏夹（树）与快捷设置同宽：三只飞窗挂在一起，宽度不同会显得像三套东西。 */
 const BOOKMARKS_WIDTH = 320
 const BOOKMARKS_INITIAL_HEIGHT = 300
+/** Edge 风格历史飞窗：需要容纳标题、搜索、三枚筛选标签与时间列表。 */
+const HISTORY_WIDTH = 430
+const HISTORY_INITIAL_HEIGHT = 620
 /** 编辑收藏夹气泡：与快捷设置同宽（Chromium 的气泡也就 320–380 的量级）。 */
 const BUBBLE_WIDTH = 320
 const BUBBLE_INITIAL_HEIGHT = 260
@@ -252,6 +255,8 @@ const FOLDER_MENU_INITIAL_HEIGHT = 240
 const gearRoot = ref<HTMLButtonElement>()
 /** 工具栏「收藏夹」按钮（Edge 那颗）：打开收藏夹树，与星标不是一回事。 */
 const bookmarksRoot = ref<HTMLButtonElement>()
+const historyRoot = ref<HTMLButtonElement>()
+const historyButtonVisible = ref(false)
 /** 地址栏里的星标：收藏当前页 + 展开编辑气泡。 */
 const bookmarkRoot = ref<HTMLButtonElement>()
 const quickOpen = ref(false)
@@ -266,6 +271,7 @@ function quickAnchorFor(view: QuickView): HTMLButtonElement | undefined {
   // 横条上的文件夹：菜单从**那颗**按钮下面展开（与设置齿轮同一个机制，不是系统菜单）。
   if (view === 'bookmark-folder') return barFolderAnchor.value ?? bookmarksRoot.value
   if (view === 'bookmarks') return bookmarksRoot.value
+  if (view === 'history') return historyRoot.value
   if (view === 'bookmark-edit' || view === 'bookmark-editor') return bookmarkRoot.value
   return gearRoot.value
 }
@@ -273,6 +279,7 @@ function quickAnchorFor(view: QuickView): HTMLButtonElement | undefined {
 function quickGeometry(view: QuickView): { width: number; height: number } {
   if (view === 'bookmark-folder') return { width: FOLDER_MENU_WIDTH, height: FOLDER_MENU_INITIAL_HEIGHT }
   if (view === 'bookmarks') return { width: BOOKMARKS_WIDTH, height: BOOKMARKS_INITIAL_HEIGHT }
+  if (view === 'history') return { width: HISTORY_WIDTH, height: HISTORY_INITIAL_HEIGHT }
   if (view === 'bookmark-edit') return { width: BUBBLE_WIDTH, height: BUBBLE_INITIAL_HEIGHT }
   if (view === 'bookmark-editor') return { width: EDITOR_WIDTH, height: EDITOR_INITIAL_HEIGHT }
   return { width: QUICK_WIDTH, height: QUICK_INITIAL_HEIGHT }
@@ -305,11 +312,27 @@ function anchorOf(rect: { right: number; bottom: number; left?: number }): Flyou
 async function openQuick(view: QuickView, target?: string): Promise<void> {
   const bounds = quickBounds(view)
   if (!bounds) return
+  if (view !== 'history') historyButtonVisible.value = false
   if (!quickOpen.value) closeEnginePanel()
   await ensureSharedOverlay()
   quickView.value = view
   quickOpen.value = true
   if (!await window.baoOverlay.setQuick(bounds, view, target)) quickOpen.value = false
+}
+
+async function openHistoryFlyout(): Promise<void> {
+  historyButtonVisible.value = true
+  await nextTick()
+  await openQuick('history')
+  if (!quickOpen.value || quickView.value !== 'history') historyButtonVisible.value = false
+}
+
+async function toggleHistoryFlyout(): Promise<void> {
+  if (quickOpen.value && quickView.value === 'history') {
+    closeQuick(true)
+    return
+  }
+  await openHistoryFlyout()
 }
 
 /** 按钮式开关：同页再点一次 = 关。 */
@@ -501,6 +524,7 @@ function closeQuick(restoreFocus = false): void {
   void window.baoOverlay.setQuick(null)
   // 焦点要先还给**打开它的那颗**按钮，再清掉横条文件夹的临时锚点。
   if (restoreFocus) quickAnchor()?.focus()
+  if (quickView.value === 'history') historyButtonVisible.value = false
   barFolderAnchor.value = undefined
 }
 
@@ -618,7 +642,7 @@ function onShellPointerDown(event: PointerEvent): void {
   // 四颗入口（星标/收藏夹/引擎/齿轮）自己的点击由它们的 handler 负责开关：
   // 在这里先关一次会让「点星标」变成"先关再开"，多一次往返还会闪一下。
   // 横条上的文件夹按钮同理——它是**当时**那条飞窗的锚点。
-  const anchor = [bookmarkRoot.value, bookmarksRoot.value, engineRoot.value, gearRoot.value,
+  const anchor = [bookmarkRoot.value, bookmarksRoot.value, historyRoot.value, engineRoot.value, gearRoot.value,
     barFolderAnchor.value]
     .some((element) => element?.contains(event.target as Node))
   if (anchor) return
@@ -680,6 +704,7 @@ onMounted(() => {
     } else if (event.type === 'quick-closed') {
       quickOpen.value = false
       if (event.restoreFocus) quickAnchor()?.focus()
+      if (quickView.value === 'history') historyButtonVisible.value = false
     } else if (event.type === 'bubble-closed') {
       // 气泡已经收起（用户回答、被别的浮层顶掉、或提示被清除）。不还焦点：
       // 回答完该落到恢复出来的页面/标签上，由主进程的 `select()` 决定焦点。
@@ -687,6 +712,8 @@ onMounted(() => {
     } else if (event.type === 'bookmarks-requested') {
       // 飞窗里的「收藏夹」入口：锚点与开关都在外壳这边。
       void toggleQuick('bookmarks')
+    } else if (event.type === 'history-requested') {
+      void openHistoryFlyout()
     } else if (event.type === 'bookmark-editor-requested') {
       // 气泡里的「更多」：换到完整编辑器（锚点仍是星标）。
       void openQuick('bookmark-editor')
@@ -1436,6 +1463,18 @@ onBeforeUnmount(() => {
         title="收藏夹"
         @click="toggleQuick('bookmarks')"
       ><ShellIcon name="bookmarks" /></button>
+      <!-- 与 Edge 一致：从快捷设置打开历史后才临时出现，飞窗关闭时一起收起。 -->
+      <button
+        v-if="historyButtonVisible"
+        ref="historyRoot"
+        type="button"
+        class="icon-button history-button active"
+        :aria-expanded="quickOpen && quickView === 'history'"
+        aria-haspopup="dialog"
+        aria-label="历史记录"
+        title="历史记录 (Ctrl+H)"
+        @click="toggleHistoryFlyout"
+      ><ShellIcon name="history" /></button>
       <!-- 引擎按钮：与齿轮同一尺寸/同一套 hover，图标表示当前引擎，点击展开飞窗。
            内部页禁用（灰）而不是隐藏——隐藏会让工具栏宽度随标签来回变。 -->
       <button

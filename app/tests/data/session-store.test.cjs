@@ -10,7 +10,7 @@ const { DatabaseSync } = require('node:sqlite')
 const { _electron: electron } = require('playwright')
 
 /**
- * 会话存储合同（M2 会话恢复，schema v2）。
+ * 会话存储合同（会话表始于 schema v2；当前总 schema v4）。
  *
  * 和 `settings-store.test.cjs` 同一套原则：用真库、真进程边界。
  * 这里只验证**存储层**：v1→v2 迁移、会话载荷往返、坏载荷不阻断启动。
@@ -136,7 +136,7 @@ async function writeV1Database(profilePath) {
   }
 }
 
-test('v1 库升级到 v2：建立 session 表、保留旧数据、生成迁移前备份', { timeout: 120_000 }, async () => {
+test('v1 库升级到当前 schema：建立 session/收藏夹/历史表、保留旧数据、生成迁移前备份', { timeout: 120_000 }, async () => {
   await withProfile(async (profilePath) => {
     await writeV1Database(profilePath)
 
@@ -147,7 +147,7 @@ test('v1 库升级到 v2：建立 session 表、保留旧数据、生成迁移�
       await app.close()
     }
 
-    assert.equal(inspect(profilePath, 'PRAGMA user_version')[0].user_version, 3, '库版本应升到当前 schema（v3 = 收藏夹树）')
+    assert.equal(inspect(profilePath, 'PRAGMA user_version')[0].user_version, 4, '库版本应升到当前 schema（v4 = 浏览历史）')
     const tables = inspect(profilePath, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .map((row) => row.name)
     assert.ok(tables.includes('session'), '升级后必须有 session 表')

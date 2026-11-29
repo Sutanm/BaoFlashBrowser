@@ -34,21 +34,25 @@ export const NEWTAB_HOST = 'newtab'
  * `overlay-geometry.ts` 里飞窗卡片只有 264 宽是同一个结论。
  */
 export const FAVORITES_HOST = 'favorites'
+/** 历史记录完整管理页（飞窗之外的稳定单例页）。 */
+export const HISTORY_HOST = 'history'
 /** 规范的设置页地址（尾斜杠保留：`webContents.getURL()` 也返回这个形式）。 */
 export const SETTINGS_URL = 'bao://settings/'
 /** 规范的新标签页地址（与 Chrome 的 `chrome://newtab/` 同构）。 */
 export const NEWTAB_URL = 'bao://newtab/'
 /** 规范的收藏夹管理页地址。 */
 export const FAVORITES_URL = 'bao://favorites/'
+export const HISTORY_URL = 'bao://history/'
 
 /** 内部页种类：三种内部页共用同一个会话（不同 origin 由 host 区分）。 */
-export type InternalKind = 'newtab' | 'settings' | 'favorites'
+export type InternalKind = 'newtab' | 'settings' | 'favorites' | 'history'
 
 /** 每种内部页的规范地址（导航/恢复时用）。 */
 export const internalUrls: Record<InternalKind, string> = {
   newtab: NEWTAB_URL,
   settings: SETTINGS_URL,
-  favorites: FAVORITES_URL
+  favorites: FAVORITES_URL,
+  history: HISTORY_URL
 }
 
 /**
@@ -61,14 +65,16 @@ export const internalUrls: Record<InternalKind, string> = {
 export const internalTitles: Record<InternalKind, string> = {
   newtab: '新标签页',
   settings: '设置',
-  favorites: '收藏夹'
+  favorites: '收藏夹',
+  history: '历史记录'
 }
 
 /** 每种内部页的文档入口（`out/renderer` 下的文件名）。 */
 const ENTRY_FILES: Record<InternalKind, string> = {
   newtab: 'newtab.html',
   settings: 'settings.html',
-  favorites: 'favorites.html'
+  favorites: 'favorites.html',
+  history: 'history.html'
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -178,6 +184,7 @@ function hostKind(hostname: string): InternalKind | undefined {
   if (host === NEWTAB_HOST) return 'newtab'
   if (host === SETTINGS_HOST) return 'settings'
   if (host === FAVORITES_HOST) return 'favorites'
+  if (host === HISTORY_HOST) return 'history'
   return undefined
 }
 
@@ -206,6 +213,10 @@ export function isNewTabUrl(url: string): boolean {
 
 export function isFavoritesUrl(url: string): boolean {
   return internalKindOf(url) === 'favorites'
+}
+
+export function isHistoryUrl(url: string): boolean {
+  return internalKindOf(url) === 'history'
 }
 
 /**

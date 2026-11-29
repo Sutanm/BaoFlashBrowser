@@ -108,6 +108,7 @@ const runtime = computed(() => snapshot.value?.runtime ?? { app: '—', electron
  */
 const sessionClearing = ref(false)
 const bookmarksClearing = ref(false)
+const historyClearing = ref(false)
 const dataNotice = ref('')
 
 /** 「引擎」分区第三档：站点引擎规则（列表 + 单条忘记 + 全部清除，都不重载已打开的标签）。 */
@@ -219,6 +220,20 @@ async function clearBookmarks(): Promise<void> {
     dataNotice.value = '清除失败，收藏夹未改动'
   } finally {
     bookmarksClearing.value = false
+  }
+}
+
+async function clearHistory(): Promise<void> {
+  if (historyClearing.value) return
+  historyClearing.value = true
+  dataNotice.value = ''
+  try {
+    const cleared = await window.baoSettings.clearHistory()
+    dataNotice.value = cleared ? '已清除全部浏览历史记录。' : '清除失败，历史记录未改动'
+  } catch {
+    dataNotice.value = '清除失败，历史记录未改动'
+  } finally {
+    historyClearing.value = false
   }
 }
 
@@ -844,7 +859,7 @@ function goFlashSection(): void {
       <section class="setting-section" :hidden="section !== 'privacy'" aria-labelledby="privacy-title">
         <header class="section-heading">
           <h2 id="privacy-title">浏览数据</h2>
-          <p class="section-caption">清除保存在本机上的浏览会话与收藏</p>
+          <p class="section-caption">清除保存在本机上的浏览会话、历史记录与收藏</p>
         </header>
         <div class="setting-card">
           <div class="select-row">
@@ -852,6 +867,12 @@ function goFlashSection(): void {
             <button type="button" class="action" aria-label="清除已保存的会话" :disabled="sessionClearing" @click="clearSession">清除</button>
           </div>
           <p class="lead">删除上次退出时保存的标签记录与崩溃恢复提示。清除后本次运行不再记录会话，下次启动恢复记录。</p>
+          <div class="preference-divider" aria-hidden="true"></div>
+          <div class="select-row">
+            <span>历史记录</span>
+            <button type="button" class="action" aria-label="清除全部历史记录" :disabled="historyClearing" @click="clearHistory">清除</button>
+          </div>
+          <p class="lead">删除本机保存的网页访问记录；不会删除收藏夹或已打开的标签。</p>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
             <span>收藏夹</span>

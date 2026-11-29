@@ -55,7 +55,8 @@ export default defineConfig({
           index: resolve(__dirname, 'src/renderer/index.html'),
           settings: resolve(__dirname, 'src/renderer/settings.html'),
           newtab: resolve(__dirname, 'src/renderer/newtab.html'),
-          favorites: resolve(__dirname, 'src/renderer/favorites.html')
+          favorites: resolve(__dirname, 'src/renderer/favorites.html'),
+          history: resolve(__dirname, 'src/renderer/history.html')
         }
       }
     }
