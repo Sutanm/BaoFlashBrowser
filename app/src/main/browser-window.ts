@@ -1928,6 +1928,12 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
   /** 内部页就地导航（NTP ↔ 设置 ↔ 收藏夹）：同一会话，历史项追加（与 Chrome 的 CURRENT_TAB 一致）。 */
   function controlInternal(tab: Tab, target: { kind: InternalKind; url: string }): void {
+    // 默认档下横条只在 NTP 显示。覆盖为设置/收藏夹/历史页时，先按住到新文档提交；
+    // 否则 `internal` 一改就会先收横条，而目标页此时还没画出来。这与 NTP → 网页的
+    // `leaveNewTab()` 是同一个提交时序，只是内部页不需要更换 WebContents。
+    const holdBar = bookmarkBarShown(tab) &&
+      !showsBookmarkBar(currentSettings().bookmarkBar, target.kind)
+    if (holdBar) tab.barHold = true
     tab.internal = target.kind
     tab.initialTitle = internalTitles[target.kind]
     tab.error = ''
@@ -1938,6 +1944,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     // 休眠的内部页先重建视图（两种内部页共用 preload，权限按文档 URL 判定）。
     if (!tab.view) revive(tab)
     load(tab, target.url)
+    if (holdBar) holdBarUntilCommitted(tab)
     if (active === tab) layout()
     publish()
   }

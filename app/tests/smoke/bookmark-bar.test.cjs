@@ -378,6 +378,31 @@ test('收藏夹横条：从新标签页进网页时，横条等新页面提交�
   }
 })
 
+test('收藏夹横条：新标签页覆盖为内部页时也等文档提交才收', { timeout: 120_000 }, async () => {
+  const { app, shell, close } = await launchApp()
+  try {
+    await shell.waitForSelector('.bookmark-bar')
+
+    // `open-settings` 在主进程内先返回本次操作后的投影。此时文档尚未提交，
+    // 横条必须仍被 barHold 按住，不能因为标签身份先改成 settings 就消失。
+    const opening = await run(shell, { type: 'open-settings' })
+    assert.equal(opening.ok, true)
+    assert.equal(opening.state.bookmarkBarShown, true,
+      '设置文档提交前应继续显示新标签页的收藏夹横条')
+
+    await waitFor(async () => app.evaluate(({ webContents }) =>
+      webContents.getAllWebContents().some((contents) =>
+        (contents.getURL() ?? '').startsWith('bao://settings/'))) ? true : null,
+    { message: '设置页没有提交' })
+    await waitFor(async () => (await barFacts(shell)).present ? null : true,
+      { message: '设置页提交后收藏夹横条没有收起' })
+    assert.equal(await pageTop(app), TAB + TOOLBAR,
+      '设置页提交后页面视图应与工具栏相接')
+  } finally {
+    await close()
+  }
+})
+
 test('外壳 chrome：按钮统一用默认箭头（悬停已有底色变化）', { timeout: 120_000 }, async () => {
   const { app, shell, close } = await launchApp()
   try {
