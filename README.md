@@ -5,6 +5,12 @@
 
 - **内核**：Electron 39.8.10 / Chromium 142.0.7444.265，自编译，带 11 条已验证补丁
   （PPAPI 路径复核、Windows 插件进程沙箱、E39 上游回拣、Flash 字体管线、DevTools 停靠…）
+  > **版本策略（2026-11-30）**：**「Modern 分支」已废弃**——它的「不自建内核」前提被实测证伪
+  > （摘掉 Flash 后，4 份自研补丁在官方 Electron 45.5.0 上一份不少）。追新版本的路线改为
+  > **把 PPAPI 移植到高版本主线**，可行性已实测（2–2.8 周，ppapi 源码 0 处需重写），
+  > 是否开工等 Electron 层验证。
+  > 见 [ADR-0005 §Modern 分支的废弃](docs/adr/0005-devtools-right-dock-kernel-patch.md) ·
+  > [移植可行性结论](docs/reports/2026-11-30-ppapi-port-feasibility-verdict.md)
 - **外壳**：Electron + Vue 3 + Pinia，无边框两行/三行 chrome，尺寸与视觉照抄 Chromium 142 的布局常量
 - **双引擎**：每标签可选原生 PPAPI Flash（BYOP，自动发现本机已有插件）或 Ruffle 0.8.0
 - **阶段**：M0 已通过 · M1 已验收 · **M2 实施中（未整体验收）** · M3 未立项

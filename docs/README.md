@@ -25,8 +25,9 @@
 | 反需求与放权边界 | [11-23 边界文档](discussions/2026-11-23-bfb-next-agent-boundary.md) | **已吸收的讨论记录** | 有效原则已并入 SSOT §15/§20 |
 | 飞窗（叠加层）渲染进程与预热策略 | [overlay demo](discussions/2026-11-25-overlay-shared-process-demo.md) §5–§7 | **现行** | 共享外壳渲染进程（默认）+ `overlay.prewarm` 常驻预热；同主题的 review/question 两篇，question 已[归档](archive/2026-11-25-overlay-experience-question.md) |
 | 标签休眠/回收的触发条件与优先级 | [ADR-0004](adr/0004-liveness-over-memory-reclaim.md) | **现行** | 游戏连续性 > 自动化可重复性 > 内存回收；**约束** [tab-discard 报告](reports/2026-11-24-tab-discard.md) 的守卫链 |
-| DevTools 停靠（右侧 / 白边 / F12 / 记忆） | [ADR-0005](adr/0005-devtools-right-dock-kernel-patch.md) + [内核 README](kernel/README.md) 的 0010–0012 | **现行** | 右侧停靠走内核补丁 0010（WCO 会把 `right` 改成 `undocked`），白边由 0012 收口；**不为它开 Modern 分支**；上游已开 [#56086](https://github.com/electron/electron/issues/56086) |
+| DevTools 停靠（右侧 / 白边 / F12 / 记忆） | [ADR-0005](adr/0005-devtools-right-dock-kernel-patch.md) + [内核 README](kernel/README.md) 的 0010–0012 | **现行** | 右侧停靠走内核补丁 0010（WCO 会把 `right` 改成 `undocked`），白边由 0012 收口；**不为它单开分支**；上游已开 [#56086](https://github.com/electron/electron/issues/56086)。**Modern 分支已整体废弃**（前提被实测证伪），见 [ADR-0005 §Modern 分支的废弃](adr/0005-devtools-right-dock-kernel-patch.md#modern-分支的废弃2026-11-30-裁决) |
 | 内核版本与补丁 | [`kernel/README.md`](kernel/README.md) §0 | **现行** | 「现在装的是哪个内核」只看 §0 与 `runtime-manifest.json`；只登记已验证补丁 |
+| **内核版本策略（追不追新版）** | [ADR-0005 §Modern 分支的废弃](adr/0005-devtools-right-dock-kernel-patch.md#modern-分支的废弃2026-11-30-裁决) + [移植可行性结论](reports/2026-11-30-ppapi-port-feasibility-verdict.md) | **待决策** | **Modern 分支已废弃**（"不自建内核"的前提被实测证伪）。追新版本的路线改为「移植 PPAPI 到高版本」，工期 9.6–14.1 天（不含 Electron 层）；是否开工等 Electron 层验证结果 |
 | 版本可行性 138 → 150 | [`specs/2026-11-15-forward-version-feasibility.md`](specs/2026-11-15-forward-version-feasibility.md) §1.7 | 依据 | 结论未变（144+ 阻断） |
 | 技术栈 | [ADR-0002](adr/0002-next-stack-baseline.md) + [ADR-0003](adr/0003-kernel-baseline-e39-142.md) + [技术栈讨论稿](discussions/2026-11-21-bfb-next-tech-stack.md) | **现行** | ADR-0002 §2 已由 ADR-0003 推翻 |
 | 测试与跑法 | [app/README.md](../app/README.md#跑测试先设环境变量再选范围) | **现行** | 环境变量、选范围、新用例要登记的两处、失败先看什么 |
@@ -48,6 +49,7 @@
 | **C7** | ADR-0002 §2 内核基线（E37/138）已被实测推翻为 E39/142 | **已处置（2026-11-23）**：新增 [ADR-0003](adr/0003-kernel-baseline-e39-142.md) 收口；ADR-0002 正文按「不改旧文」原则保留 | 完成 |
 | **C8** | DevTools 白边：曾判为「绘制层」问题（`docs/kernel/README.md` 旧文、`2026-11-28` 早先报告） vs 真因「页面被横向滚走」 | **已处置（2026-11-28）**：判据改成 `window.scrollX`，修法落成内核 0012；旧判断在 [ADR-0005 §后果](adr/0005-devtools-right-dock-kernel-patch.md) 与 [kernel/README §0010](kernel/README.md) 就地留档 | 完成 |
 | **C9** | 白边回归门禁：按像素判的 `devtools-white-edge.test.cjs` vs 按 `scrollX` 判的 `devtools-dock-scroll.test.cjs` | **已处置（2026-11-28）**：前者已删除（像素判据在官方 Electron 上也误判），现行门禁是后者 | 完成 |
+| **C10** | 版本可行性旧结论：specs/2026-11-15-forward-version-feasibility.md 判「144+ 不建议，2–3 个月」 vs 2026-11-30 spike 实测「移植 2–2.8 周，ppapi 源码 0 处需重写」 | **已处置（2026-11-30）**：旧结论基于**静态推断**（未见 ipc_sender.h/ipc_channel_handle.h 的真实存亡细节），新结论基于**实测**（编译 242 TU + 符号仲裁 + 链接）。旧文保留作历史；现行口径看 [移植可行性结论](reports/2026-11-30-ppapi-port-feasibility-verdict.md) | 已在旧文顶部加注
 
 ## 4. 状态词表
 

@@ -1,5 +1,9 @@
 # BaoFlashBrowser Next 架构设计（讨论稿·大纲）
 
+> **2026-11-30 追加注记：本文讨论的「Modern 分支」已整体废弃**（其「不自建内核」的前提被实测证伪）。
+> 处置见 [ADR-0005 §Modern 分支的废弃](../adr/0005-devtools-right-dock-kernel-patch.md#modern-分支的废弃2026-11-30-裁决)。
+> 本文其余内容仍作为过程存档。
+
 > **2026-11-24 归档标记——本文全部作为过程存档保留。**
 > · 原 §F0′–§F10 Agent 区已经由 [Agent 与自动化架构](../agent-automation-architecture.md) 取代，不再是现行记录。
 > · 产品定位以新专项权威文档为准；未被替代的浏览器工程合同仍见 [11-22 提案](2026-11-22-bfb-next-architecture.md)。

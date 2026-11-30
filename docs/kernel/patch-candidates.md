@@ -201,15 +201,15 @@
 - [#43500](https://github.com/electron/electron/pull/43500) / #43501：Linux 上的 WCO 停靠状态修复，Windows 无对应改动。
 - [#50807](https://github.com/electron/electron/pull/50818)（2026-04）：修"上次是 detach、重开会先闪一下再吸回右侧"的哨兵值问题。
 
-结论：**Modern 分支升级内核不会自动修好右侧停靠**；要么继续用应用侧绕法（前端 `setDockSide`，
+结论：**升级内核不会自动修好右侧停靠**（原文写"Modern 分支"，该分支已于 2026-11-30 废弃，见 [ADR-0005 §Modern 分支的废弃](../adr/0005-devtools-right-dock-kernel-patch.md#modern-分支的废弃2026-11-30-裁决)；结论本身不变）；要么继续用应用侧绕法（前端 `setDockSide`，
 见报告 §3.5），要么向上游提 PR（给 `openDevTools` 加一个"允许绕过 WCO 保护"的选项）。
 
-### 10.2 裁决（2026-11-28）：就打这个补丁，且不为它开 Modern 分支
+### 10.2 裁决（2026-11-28，2026-11-30 修订）：就打这个补丁（Modern 分支已废弃，此裁决不受影响）
 
 - 补丁已写好：[`0010-devtools-dock-right-wco.patch`](0010-devtools-dock-right-wco.patch)
   （在 `LoadCompleted()` 的 WCO 保护上加 `--bao-devtools-dock-right` 开关；带开关时跳过
   `right → undocked`，RTL 的 `left → undocked` 保留）。
-- **Modern 分支目前不会开工**，所以"等升级"不是选项；142 这棵树上打补丁是当前唯一务实路线。
+- **"等升级"不是选项**（原话是"Modern 分支不会开工"，该分支已废弃）；142 这棵树上打补丁是当前务实路线。
   决策记录见 [ADR-0005](../adr/0005-devtools-right-dock-kernel-patch.md)。
 - 应用侧已就位：启动时无条件 `appendSwitch('bao-devtools-dock-right')`（未打补丁的内核会忽略未知开关），
   并且**删掉了运行期 `setDockSide`**——它会让页面顶部一块不再重绘（4399 窗口化实测：只开关不改侧时
