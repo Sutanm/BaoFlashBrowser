@@ -17,6 +17,23 @@
 > 本页正文里出现的其余 SHA-256 是**历史构建**的标识（每条补丁落地时那一刻的产物），保留用于追溯；
 > 判断"现在装的是哪个"只看本节与 `runtime-manifest.json`。
 
+### 0.1 内核树 HEAD 与二进制的偏差（2026-11-30 补记）
+
+`cr/src` 的 HEAD 现在是 `e0b9e9eeb4cca`，但**装机的 electron.exe 是在它之前构建的**，两个都还没进二进制：
+
+| 提交 | 内容 | 为什么不进二进制 |
+| --- | --- | --- |
+| `e0b9e9eeb4cca` | `fix(ppapi)`：给 `PluginDelegateMock` / `PpapiDispatcher` 补 `PreCacheFontForFlash` 空实现 | 修的是 `//ppapi/proxy:test_support`（testonly），不链接进浏览器。已验证 `out/Rel/electron.exe` SHA-256 仍是 `4F105105…3A55AA`，所以**不需要重建、也不需要改 `runtime-manifest.json`** |
+
+顺带记两个查这条时确认的事实：
+
+1. **`//ppapi/proxy:test_support` 从 `ab3f164c9d704`（0009 落地）起就编不过**，只是 testonly + CI 不构建，所以一直没暴露。上面那个提交修掉的是**我们自己引入**的那条纯虚。
+2. 它**仍有 2 处与本次改动无关的既有断裂**，故意不修：
+   - `ppapi_proxy_test.h:90` `ResourceMessageTestSink` 是抽象类 —— `ipc/ipc_test_sink.h` 是我们从 139 时代恢复的（**142 和 159 的 tag 里都没有这个文件**），它只实现了 `Send`/`Connect`/`Close`，而 142 的 `ipc/ipc_channel.h` 有 11 个纯虚；
+   - `ppapi_proxy_test.cc:72` 的 exit-time destructor，而 `out/Rel` 开着 `-Werror`。
+   
+   两条都在 testonly 代码里、无产品影响；哪天真要跑 ppapi 单测，那是独立任务。
+
 ## 1. 基线：页面渲染沙箱与 PPAPI 实例化（0001）
 
 | 项 | 值 |
