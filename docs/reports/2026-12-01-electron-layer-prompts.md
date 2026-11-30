@@ -116,38 +116,78 @@ B. 同树 + 0008（该补丁在 v45 上 apply 干净，2/2 hunk）
 ## Prompt 4 · 构建前置摸底（只查不建，半天）
 
 ```
-不管 0008 结论如何，Electron 层的构建前置必须先摸清。**不要执行 e sync**。
+摸清 v45.3.2 的构建前置。**不要执行 e sync，不要编译。**
 
-## 已核（不要重复查）
-v45.3.2 = chromium 156.0.8078.100，build/args 有 7 个（含 native_tests.gn），
-v47 = 159.0.8154.0，只有 6 个。首次验证用 testing.gn 的形状，和我们现有 out\Rel\args.gn
-只差 dcheck_always_on 一项。
-gn 156 = 510ec7992c30f172205792f190e96111a896ba8f（本地没有）；
-159 = 4df39f484f1f = 2616（本地 D:\gn-159-2616\gn.exe 有）。
-clang/rust 两版都要 llvmorg-24，本地是 llvmorg-22。
+## 已核（不要重复查，也不要挑战，这几条是实测的）
 
-## 要你补的
-1. `e sync` 到底拉多少：
-   - chromium 156 = 4.01 GB / 505,122 文件（已测，仅 chromium/src 自身）
-   - 加上 v8/skia/angle/ffmpeg/webrtc/pdfium/devtools/node 之后是多少？参照 142 树：
-     源码 16.3 GB + .git 14.9 GB + out\Rel 14.3 GB + out\Testing 16.7 GB
-   - node v24.22.2（tree ≈0.60 GB）+ nan + squirrel.mac 的 Mantle/ReactiveObjC/Sparkle
-   - electron hook：`yarn install --immutable`（v45 锁 yarn@4.18.0，本地 Berry cache 没有它）
-2. **PGO profiles**：release.gn 依赖 build/pgo_profiles/ 下两个文件，
+- v45.3.2 = chromium 156.0.8078.100；build/args 有 7 个（含 native_tests.gn）；
+  v47 = 159.0.8154.0，只有 6 个。首次验证用 testing.gn 的形状，
+  和我们现有 out\Rel\args.gn 只差 dcheck_always_on 一项。
+- gn：156 要 510ec7992c30f172205792f190e96111a896ba8f。
+  本地只有两个：D:\electron-build-142\cr\src\buildtools\win\gn.exe = 2265（142 用），
+  D:\gn-159-2616\gn.exe = 2616（159 用）。**510ec799 那份没有。**
+- clang：156 要 llvmorg-24-init-7747-g62397f8b-53（Win 包 + win-runtime-library）。
+  本地是 clang 22.0.0git（llvmorg-22-init-8940-g4d4cb757-4）。
+- rust：156 要 rust-toolchain-1edd55dc…-2-llvmorg-24-init-7747。
+  本地 rustc 1.92.0-dev (15283f6f…-1-llvmorg-22-init-8940-g4d4cb757 chromium)。
+- **CIPD 引导链是齐的**（这一条上一版写错了，已更正）：
+  D:\depot_tools\cipd、cipd.bat、.cipd_client.exe（v2.10.0）、.cipd_bin\（含 vpython3、
+  lucicfg、led、bb、prpc 等）全都在。**不是"没有 cipd"。**
+- **但网络断在 CIPD 上**：.cipd_client_cache 只有 tagcache.db（396 B，无包缓存）；
+  `cipd_client.exe describe gn/gn/windows-amd64 -version 510ec799…` **55 秒不返回**；
+  Test-NetConnection chrome-infra-packages.appspot.com:443 = False（ICMP 层面）；
+  HTTPS 探测返回 405（说明 TLS 能到，但 cipd 的 gRPC/API 路径不通或被拦）。
+  ⇒ **结论待你确认：从这台机器目前拿不到 156 的工具链三件套。**
+- chromium 树规模（ls-tree -r -l 求和，仅 chromium/src 自身）：
+  156 = 505,122 文件 / 4.01 GB；159 = 517,614 / 4.17 GB；我们的 142 = 472,355 / 3.75 GB。
+- 本地已有一份 **stock Electron 45.5.0**（真上游二进制，不是我们的内核）：
+  app\.cache\el-latest\el45\electron.exe，250,417,152 B，
+  FileVersion 45.5.0，chrome 156.0.8078.109，SHA-256 231AB12B…A406A63D。
+  ⇒ **A/B 的 A 组不需要编译就能跑。**
+
+## 要你回答的（按重要性排序）
+
+1. **gn 的可替代性**：156 要 510ec799，本地有 2265（旧）和 2616（新）。
+   用 2616 去 `gn gen` 一棵 156 的树，会成功、会警告、还是会报错？
+   判据：找 gn 的版本兼容策略（gn 对 BUILD.gn 语法向后兼容还是严格对齐），
+   以及 156→159 之间 build/config 是否用了新 gn 才有得语法。
+   **不要真跑 gn gen**（没有 156 的树），做源码/文档层面的判断，并标明这是推断。
+2. **clang/rust 的 22→24 桥接可行性**：159 的 spike 已经验证过用
+   rust_sysroot_absolute + use_alloc_token=false + use_clang_modules=false +
+   treat_warnings_as_errors=false 把 clang22/rust22 桥过去。
+   这套 args 在 156 上是否同样存在？（156 的 build/config/rust.gni 有
+   rust_sysroot_absolute 6 处、compiler/BUILD.gn 有 use_clang_modules）
+   桥过去之后会丢什么（PGO？sanitizer？某类编译警告？）
+3. **PGO profiles**：release.gn 依赖 build/pgo_profiles/ 下两个文件，
    由 script/pgo/download-profiles.py 从 dev-cdn-experimental.electronjs.org 下载。
-   我们本地 build/pgo_profiles 是空的 ⇒ **release 构建需要网络**。这条要确认。
-3. gn 510ec799 / clang 24 Win（49.4 MB + runtime 2.5 MB）/ rust 24 Win（397.3 MB）
-   三件套能否离线拿到。`D:\depot_tools` 里没有 cipd.exe、没有 .cipd_bin，
-   %LOCALAPPDATA%\cipd 也不存在 ⇒ **离线跑不了 CIPD 引导**。这条也要确认。
-4. Electron 的 out/ 是复用 chromium 的还是独立的？
+   我们本地 build/pgo_profiles 是空的。
+   问题：**testing.gn 形状（is_official_build=false）是否完全不需要 PGO？**
+   如果不需要，第一次验证就走 testing 形状，绕开这个网络依赖。
+4. **e sync 到底拉多少**（估算即可，不要执行）：
+   - chromium 156 自身 4.01 GB（已测）
+   - 加上 v8/skia/angle/ffmpeg/webrtc/pdfium/devtools/node 之后是多少？
+     参照我们 142 树：源码 16.3 GB + .git 14.9 GB + out\Rel 14.3 GB + out\Testing 16.7 GB
+   - node v24.22.2（tree ≈0.60 GB）+ nan + squirrel.mac 的 Mantle/ReactiveObjC/Sparkle
+     （Sparkle 我们本地没有）
+   - electron hook：`yarn install --immutable`（v45 锁 yarn@4.18.0；本地 Berry cache
+     有 1431 个 zip，但没有 yarn-4.18 本体；现有 node_modules 353 MB 是 v39 的）
+5. **Electron 的 out/ 是复用 chromium 的还是独立的？**
 
 ## 输出
-一张表：依赖 | 是否需要 | 大小 | 本地有没有 | 能否离线
-末尾：建一次 v45 electron 要多久，并标明这个数字是**估的还是测的**。
+
+一张表：依赖 | 是否需要 | 大小 | 本地有没有 | 能否离线（分"已有"/"能拿"/"拿不到"三态）
+
+末尾两句话：
+- 建一次 v45 electron 要多久（**标明是估的还是测的**）
+- **如果工具链三件套拿不到，这条路上还有没有可行替代**（例如：先只做补丁面验证 +
+  用现成的 stock 45.5.0 做行为 A/B，把"必须编译"的部分推后）
 
 ## 诚实要求
-上一轮 Electron 层的补丁面结论是"6 份免搬、只要 0.5–1 天"。
-如果构建前置（工具链 + PGO + yarn）需要 1 周以上，**工期结论要改**，别把补丁面的好消息当整体好消息。
+
+上一轮 Electron 层的补丁面结论是"6 份免搬、只要 0.5-1 天"。
+如果构建前置（工具链 + PGO + yarn）需要 1 周以上，**工期结论要改**。
+另外：如果三件套根本拿不到，那"能不能出包"这件事本身就悬着，
+比"补丁要不要搬"重要得多——如果落在这个情况下，直接说出来，不要用估算糊过去。
 ```
 
 ---
