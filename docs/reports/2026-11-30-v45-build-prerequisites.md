@@ -54,6 +54,8 @@ script_executable = "//third_party/cpython3/host/bin/python3"
 
 142 的是 `script_executable = "python3"`（走 PATH）。`third_party/cpython3` 是 CIPD 包
 （`infra/3pp/tools/cpython3/$platform`，`version:3@3.11.9.chromium.38`），本地不存在。
+156 全仓有 **33 个 `.gn`/`.gni` 文件**用 `exec_script(`（源码统计，其中 `build/` 下 25 个），
+所以这个覆盖会影响所有生成期脚本——不是只影响一两个。
 
 **实测**（最小树 + 不存在的 interpreter）：
 
