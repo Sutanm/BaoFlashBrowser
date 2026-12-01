@@ -147,7 +147,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | --- | --- |
 | 内核构建与出帧 | [140 构建打通](reports/2026-11-20-142-build-bringup.md) · [142 Flash 出帧](reports/2026-11-21-142-flash-runtime.md) |
 | **版本升级可行性** | [PPAPI 移植结论（2–2.8 周）](reports/2026-11-30-ppapi-port-feasibility-verdict.md) · [Electron 层补丁面（6/9 免搬）](reports/2026-11-30-electron-layer-patch-surface.md) · [构建前置](reports/2026-11-30-v45-build-prerequisites.md) · [Electron 层提示词](reports/2026-12-01-electron-layer-prompts.md) · spike 过程 14 篇见 `reports/2026-11-29-159-*` / `2026-11-30-159-*` |
-| **v45 工具链与离线可建性** | [工具链四件套已就位](reports/2026-12-01-toolchain-156-ready.md)（`D:\toolchain-156`，sha256 全对，156 树无需改） · [离线可建性盘查](reports/2026-12-01-offline-buildability-156.md)（git 118/124 命中，建树+gn gen 零代理） |
+| **v45 工具链与离线可建性** | [工具链四件套已就位](reports/2026-12-01-toolchain-156-ready.md)（`D:\toolchain-156`，sha256 全对，156 树无需改） · [离线可建性盘查](reports/2026-12-01-offline-buildability-156.md)（git 118/124 命中；custom_deps 管不了 CIPD） · [CIPD 34 个包已拉取](reports/2026-12-01-cipd-bundle-156.md)（1.02 GB，断网 0.5 秒可验已满足） |
 | M1 外壳 | [外壳、双标签与 PPAPI 样本](reports/2026-11-22-m1-shell-increment.md) |
 | 设置与叠加层 | [设置存储](reports/2026-11-23-m2-settings-storage.md) · [设置页](reports/2026-11-23-m2-settings-page.md) · [齿轮快捷设置](reports/2026-11-23-m2-quick-settings.md) · [飞窗合并单视图](reports/2026-11-24-overlay-single-view.md) |
 | 收藏夹 | [存储层 v3](reports/2026-11-26-bookmarks-store.md) · [横条](reports/2026-11-26-bookmark-bar.md) · [`bao://favorites` 管理页](reports/2026-11-27-favorites-page.md) · [尺寸对齐与 favicon](reports/2026-11-26-chrome-metrics-favicon.md) |
