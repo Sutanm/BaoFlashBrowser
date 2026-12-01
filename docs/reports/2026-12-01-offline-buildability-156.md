@@ -11,13 +11,18 @@
 
 ## 0. 三句话
 
-1. **435 个 DEPS 条目**：git 273 / CIPD 131 / GCS 31。按 Windows 条件过滤后，
+1. **435 个 DEPS 条目**：git 124（真带 url 的）/ CIPD 131 / GCS 31。按 Windows 条件过滤后，
    **CIPD 只要 32 个、GCS 只要 24 个**（其余是 android/chromeos/fuchsia/linux/mac 专用）。
-2. **git 124 个真依赖（有 `url` 的）：118 个的 pin 在本地 `git_cache` 里 100% 命中**（逐条 `cat-file -e` 验过），
+2. **git 124 个里的 118 个 pin 在本地 `git_cache` 100% 命中**（逐条 `cat-file -e` 验过），
    缺 6 个，其中 **5 个在 156 的 gn/gni 里引用次数为 0**，只有 `litert` 真进编译图。
-3. **`gn gen` 阶段不需要任何被缺的东西**：gn 不校验 `sources`/`include_dirs` 里的文件是否存在（已实测），
+3. **`gn gen` 阶段不需要任何缺的东西**：gn 不校验 `sources`/`include_dirs` 里的文件是否存在（已实测），
    `litert` 相关的 4 个 gn 文件里 `read_file` / `exec_script` / `action` 全为 0。
-   ⇒ **建树 + `gn gen` 可以零代理完成**，网络只在 `ninja` 真编译时才可能被 litert 绊到。
+
+**但有一条硬约束**：`custom_deps: None` **只能禁 git 依赖，禁不掉 CIPD**
+（`gclient.py:4291` 给 `CipdDependency` 传的就是 `custom_deps=None`）。
+所以 `gclient sync` 建树**必须开代理**（哪怕只为那 32 个 CIPD）。
+完全离线的路只有 worktree 那条（§6.1），代价是子仓版本要对齐。
+
 
 ---
 
@@ -168,39 +173,123 @@ Done. Made 1 targets from 3 files in 11ms     exit 0
 
 ---
 
-## 5. 结论：分三个阶段看
+## 5. 结论：分四个阶段看
 
 | 阶段 | 需要代理吗 | 依据 |
 |---|---|---|
 | **① 建树（`git` 部分）** | **不需要** | 118/118 pin 在 `git_cache` 命中；`cache_dir` 让 gclient 跳过 fetch |
-| **② `gn gen`** | **不需要** | gn 不校验源文件存在（实测）；litert 相关 gn 无 read_file/exec_script/action |
-| **③ `ninja` 编译** | **只为一个仓库需要** | `third_party/litert/src`（几十 MB），其余 5 个缺的依赖不在编译图里 |
+| **② 建树（`CIPD` 部分）** | **需要** | `custom_deps` 管不了 CIPD（`gclient.py:4291` 传 `custom_deps=None`），32 个包会去连 appspot |
+| **③ `gn gen`** | **不需要** | gn 不校验源文件存在（实测）；litert 相关 gn 无 read_file/exec_script/action |
+| **④ `ninja` 编译** | **只为一个仓库需要** | `third_party/litert/src`（几十 MB），其余 5 个缺的依赖不在编译图里 |
 
-其余两个可能被绊的点，都可以规避：
+所以准确的说法不是"建树零代理"，而是：
 
-- **CIPD 那 32 个**：`gclient sync` 会去拉。但真正构建必需的（gn/ninja/cpython3/clang/rust）**我们已有**。
-  用 `--nohooks` 或在 `custom_deps` 里把无关项置空可以跳过。**若要让它全拉，需要代理。**
-- **GCS 那 24 个**：直连可用，且大件已就位。
+> **git 那半段能零代理，CIPD 那半段不能。**
+
+除非走 worktree 路线（§6.1）完全绕开 gclient。
+
 
 ---
 
 ## 6. 我建议的做法
 
-**方案：先建树并 `gn gen`，全程零代理；`ninja` 之前再决定要不要为 litert 开一次代理。**
+**方案：`gclient sync` 只跑一次、开着代理跑，之后所有迭代都不再需要网络。**
 
-具体：
+理由：CIPD 那 32 个绕不过去（`custom_deps` 对 CIPD 无效），而硬要绕就得走 worktree 路线，
+那要自己对齐 124 个子仓版本——s159 已经在这上面出过错（三个子仓 HEAD 与 pin 不符）。
+用一次代理换一个版本全对的树，是更划算的交易。
 
-```powershell
-# 建 .gclient，把 cache_dir 指向本地镜像
-# 然后：
-gclient sync --nohooks -j8
-# 若 CIPD 那 32 个卡住（它们会走 chrome-infra-packages.appspot.com，无代理不通）：
-#   用 custom_deps 把无关项置 None，或用 --nohooks 后手工装必需项
+已备好的配置（`D:\electron-build-156\cr\.gclient`，已用 `gclient root` 验证可解析，
+对照写坏的配置会报 syntax error）：
+
+```python
+solutions = [{
+    "name": "src/electron",
+    "url":  "https://github.com/electron/electron",
+    "deps_file": "DEPS",
+    "managed": False,
+    "custom_deps": {
+        # 5 个缺镜像且 gn/gni 引用 0 次的 git 依赖
+        "src/third_party/nlohmann_json/src": None,
+        "src/third_party/sframe/src":        None,
+        "src/third_party/disarm/src":        None,
+        "src/third_party/fadec/src":         None,
+        "src/third_party/ds_store/src":      None,
+        # litert：gn gen 不需要、编译需要，先关掉换取建树通过，编译前单独补
+        "src/third_party/litert/src":        None,
+    },
+    "custom_vars": {},
+}]
+cache_dir = 'D:\\git_cache'      # ← 让 git 侧走本地镜像，不联网
 ```
 
-**风险点（诚实说）**：`gclient sync` 会先处理 CIPD 再处理 git，CIPD 那 32 个在无代理下会逐个超时。
-不是"卡死"，是"很慢 + 报错"。所以更稳的做法是**在 `.gclient` 的 `custom_deps` 里
-把 32 个里不需要的显式置 `None`**，只留必要的（而必要的我们已经有了，可以全置 `None`）。
+跑的时候（**这一条要你批准，因为要几十 GB 和几小时**）：
+
+```powershell
+$env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890'
+cd D:\electron-build-156\cr
+python D:\depot_tools\gclient.py sync --nohooks -j8 --revision src/electron@v45.3.2
+```
+
+`--nohooks` 可以砍掉 hooks 阶段（pyyaml/node npm 等），我们要的东西已经手工就位。
+`--revision src/electron@v45.3.2` 让 electron 落在 v45.3.2，它的 DEPS 会把 chromium 拉到
+`156.0.8078.100`（已在 `electron/DEPS` 的 `chromium_version` 里确认）。
+
+**风险点（诚实说，且这是一条硬约束）**：`gclient sync` 会先处理 CIPD 再处理 git，CIPD 那 32 个在无代理下会逐个超时。
+不是"卡死"，是"很慢 + 报错"。
+
+**而且 `custom_deps` 管不了 CIPD。** 源码为证（`gclient.py:4286-4299`）：
+
+```python
+class CipdDependency(Dependency):
+    def __init__(self, ...):
+        ...
+        super(CipdDependency, self).__init__(
+            parent=parent,
+            name=name + ":" + package,
+            url=url,
+            managed=None,
+            custom_deps=None,      # ← CIPD 依赖构造时把 custom_deps 置 None
+            ...
+```
+
+对比 `DependencySettings.get_custom_deps()` 的注释：
+
+```python
+# None is a valid return value to disable a dependency.
+return self.custom_deps.get(name, url)
+```
+
+⇒ **`custom_deps: None` 只能禁掉 git 依赖，禁不掉 CIPD。**
+（我第一版报告写"建议在 custom_deps 里把无关 CIPD 置 None"，那是错的。）
+
+**所以 `gclient sync` 建树必须开代理**（哪怕只为 CIPD 那一小段）。
+
+### 6.1 那有没有完全离线的建树路？有——worktree 路线
+
+这是 `D:\s159` 已经用过的方法，不用 gclient：
+
+```powershell
+# 1) 从 142 主仓直接 worktree 出 156（156 的 commit 已在仓内，实测 cat-file -e = True）
+git -C D:\electron-build-142\cr\src worktree add D:\s156 156.0.8078.100
+
+# 2) 124 个 git 子仓逐个从 git_cache 镜像检出到 156 的 pin
+#    118 个可用（实测 118/118 命中），5 个缺的跳过（不在 gn 图里），litert 编译前再补
+
+# 3) CIPD/GCS 产物从 142 树 + D:\toolchain-156 拷（gn/ninja/cpython3/clang/rust 都已有）
+
+# 4) electron v45.3.2 放进 src\electron，跑 e patch / git am 打 chromium 补丁
+
+# 5) gn gen out\Testing
+```
+
+代价与 s159 相同：**子仓版本要靠脚本逐个对齐**，漏一个就版本混搭。
+s159 就是这个坑的实例——它的 `v8`/`skia`/`angle` 三个 HEAD 与 159 的 DEPS pin **不匹配**
+（`v8=f96ec3d` vs pin `7e4a671`）。这个错误在编译期不会报，只在运行时表现异常。
+
+**折中建议**：`gclient sync` 只跑一次（开代理），把 CIPD 和 git 一次性弄对；
+之后所有迭代都在那棵树上做，不再需要代理。
+
 
 ---
 
