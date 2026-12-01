@@ -1,0 +1,100 @@
+$ParanoidMode CheckPresence
+$OverrideInstallMode copy
+
+@Subdir src/buildtools/win
+gn/gn/windows-amd64 git_revision:510ec7992c30f172205792f190e96111a896ba8f
+
+@Subdir src/components/variations/test_data/cipd
+chromium/chrome/test/data/variations/cipd Voe8CwQHmgZRogp7bLS2Vd5XUPeVJzjJKNS_kxQJ5ZoC
+
+@Subdir src/third_party/apache-windows-arm64
+infra/3pp/tools/httpd-php/windows-arm64 version:3@httpd2.4.55-php8.2.5.chromium.6
+
+@Subdir src/third_party/cpython3/host
+infra/3pp/tools/cpython3/windows-amd64 version:3@3.11.9.chromium.38
+
+@Subdir src/third_party/cpython3/linux-amd64
+infra/3pp/tools/cpython3/linux-amd64 version:3@3.11.9.chromium.38
+
+@Subdir src/third_party/enterprise_companion/chromium_win_x86/cipd
+chromium/third_party/enterprise_companion/chromium_win_x86 PKeKJSOFzg021xxy7OPEW3SnRLgUy3dvfkMC9-wFFSMC
+
+@Subdir src/third_party/enterprise_companion/chromium_win_x86_64/cipd
+chromium/third_party/enterprise_companion/chromium_win_x86_64 QDHY490Z6GwdYDKPjOPyx1m9FscyeHUvVPidpOCElCYC
+
+@Subdir src/third_party/lzma_sdk/bin/host_platform
+infra/3pp/tools/7z/windows-amd64 version:3@26.03
+
+@Subdir src/third_party/lzma_sdk/bin/win64
+infra/3pp/tools/7z/windows-amd64 version:3@26.03
+
+@Subdir src/third_party/ninja
+infra/3pp/tools/ninja/windows-amd64 version:3@1.12.1.chromium.4
+
+@Subdir src/third_party/screen-ai/windows_386
+chromium/third_party/screen-ai/windows-386 version:153.03
+
+@Subdir src/third_party/screen-ai/windows_amd64
+chromium/third_party/screen-ai/windows-amd64 version:153.03
+
+@Subdir src/third_party/siso/cipd
+build/siso/windows-amd64 git_revision:c574896b272b40aac6e44c228ee0b471ea7e3d7d
+
+@Subdir src/third_party/typescript/linux-amd64/src
+chromium/third_party/typescript/linux-amd64 version:2@7.0.2
+
+@Subdir src/third_party/typescript/windows-amd64/src
+chromium/third_party/typescript/windows-amd64 version:2@7.0.2
+
+@Subdir src/third_party/updater/chrome_win_arm64/cipd
+chromium/third_party/updater/chrome_win_arm64 version:2@156.0.8067.0
+
+@Subdir src/third_party/updater/chrome_win_arm64_sans_iid/cipd
+chromium/third_party/updater/chrome_win_arm64 OoGMyCUHah7D_AOVm4RpVoPOdkGqjFHuSMcoKTZ0rlsC
+
+@Subdir src/third_party/updater/chrome_win_x86/cipd
+chromium/third_party/updater/chrome_win_x86 version:2@156.0.8067.0
+
+@Subdir src/third_party/updater/chrome_win_x86_64/cipd
+chromium/third_party/updater/chrome_win_x86_64 version:2@156.0.8067.0
+
+@Subdir src/third_party/updater/chrome_win_x86_64_sans_iid/cipd
+chromium/third_party/updater/chrome_win_x86_64 koo1i4cAVdOK2-re2VGbx-crCcbTz9h0qumUk1hyEt0C
+
+@Subdir src/third_party/updater/chrome_win_x86_sans_iid/cipd
+chromium/third_party/updater/chrome_win_x86 gqhcrVQFtXAKUu7yEISTlbrBpPaBUnQZ6FdOo5E4HLQC
+
+@Subdir src/third_party/updater/chromium_win_arm64/cipd
+chromium/third_party/updater/chromium_win_arm64 version:2@1700001
+
+@Subdir src/third_party/updater/chromium_win_arm64_sans_iid/cipd
+chromium/third_party/updater/chromium_win_arm64 ksRzLnqewvz7P-YMX2e8mxZuDI1hgPtLNCuAXIisXhoC
+
+@Subdir src/third_party/updater/chromium_win_x86/cipd
+chromium/third_party/updater/chromium_win_x86 version:2@1700043
+
+@Subdir src/third_party/updater/chromium_win_x86_64/cipd
+chromium/third_party/updater/chromium_win_x86_64 version:2@1700069
+
+@Subdir src/third_party/updater/chromium_win_x86_64_sans_iid/cipd
+chromium/third_party/updater/chromium_win_x86_64 iXamEEmbStVBV_c-vEG4Xtrda8tTqSRCZ-tmE7VRHb0C
+
+@Subdir src/third_party/updater/chromium_win_x86_sans_iid/cipd
+chromium/third_party/updater/chromium_win_x86 tcFWGGE3wmwKDhT_s-9mzPiQVYxMOI1U9sRAhm1_5QcC
+
+@Subdir src/third_party/webview2
+chromium/third_party/webview2 version:2@1.0.3856.49.r1
+
+@Subdir src/third_party/wtl
+chromium/third_party/wtl version:2@10.1.0
+
+@Subdir src/tools/luci-go
+infra/tools/luci/cas/windows-amd64 git_revision:b5ab8c6e7688d99a5702022cfaa95e9f8ce464f2
+infra/tools/luci/isolate/windows-amd64 git_revision:b5ab8c6e7688d99a5702022cfaa95e9f8ce464f2
+infra/tools/luci/swarming/windows-amd64 git_revision:b5ab8c6e7688d99a5702022cfaa95e9f8ce464f2
+
+@Subdir src/tools/resultdb
+infra/tools/result_adapter/windows-amd64 git_revision:5fb3ca203842fd691cab615453f8e5a14302a1d8
+
+@Subdir src/tools/skia_goldctl/win
+skia/tools/goldctl/windows-amd64 ZKEOg8f9xTYtUE5AlXPwofDuQRRDPWeFQd2FdvLjQDEC
