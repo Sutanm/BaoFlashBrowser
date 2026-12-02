@@ -32,6 +32,7 @@
 | 技术栈 | [ADR-0002](adr/0002-next-stack-baseline.md) + [ADR-0003](adr/0003-kernel-baseline-e39-142.md) + [技术栈讨论稿](discussions/2026-11-21-bfb-next-tech-stack.md) | **现行** | ADR-0002 §2 已由 ADR-0003 推翻 |
 | 测试与跑法 | [app/README.md](../app/README.md#跑测试先设环境变量再选范围) | **现行** | 环境变量、选范围、新用例要登记的两处、失败先看什么 |
 | 实测结果 | [`reports/`](reports) + [`evidence/`](evidence) | 证据 | 只增不改 |
+| **补丁合理性（哪些该删）** | [同行调研裁决](reports/2026-12-02-peer-survey-verdict.md) + [**问题与解决方案**](reports/2026-12-02-kernel-patch-problems-and-fixes.md) + [**老项目架构对照**](reports/2026-12-02-legacy-architecture-comparison.md) | **现行** | 12 份补丁分五类：0006 可直接删、0003 需先做应用层改造；0008 立论已被证伪、待 A/B；0004/0005/0006/0007 上游已自带；0001/0002/0009 是独有需求（非技术债）；0010–0012 由产品定义决定，**上游已明确裁定该行为是 intentional（#51159），不会修**，但可把 0010/0011 从 61 行压到 ~10 行。**0003/0006 的源头已查明是老项目 E11 的 `HIDDEN_BOUNDS` 常驻架构**（老项目无 `setVisible`，只能移出屏幕）。处置顺序与验收见「问题与解决方案」§4 |
 | 文档规则 | 本文 | **现行** | — |
 
 ## 3. 冲突登记
@@ -141,13 +142,13 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | [`discussions/2026-11-26-next-to-legacy-design-feedback.md`](discussions/2026-11-26-next-to-legacy-design-feedback.md) | 反向移植：14 项可搬回老项目的设计 + 7 项不适用 |
 | [`specs/2026-11-15-forward-version-feasibility.md`](specs/2026-11-15-forward-version-feasibility.md) | 版本梯度可行性（138 → 150），§1.7 结论未变 |
 
-### 7.5 报告（`reports/`，63 篇）
+### 7.5 报告（`reports/`，66 篇）
 
 | 主题 | 报告 |
 | --- | --- |
 | 内核构建与出帧 | [140 构建打通](reports/2026-11-20-142-build-bringup.md) · [142 Flash 出帧](reports/2026-11-21-142-flash-runtime.md) |
 | **版本升级可行性** | [PPAPI 移植结论（2–2.8 周）](reports/2026-11-30-ppapi-port-feasibility-verdict.md) · [Electron 层补丁面（6/9 免搬）](reports/2026-11-30-electron-layer-patch-surface.md) · [构建前置](reports/2026-11-30-v45-build-prerequisites.md) · [Electron 层提示词](reports/2026-12-01-electron-layer-prompts.md) · spike 过程 14 篇见 `reports/2026-11-29-159-*` / `2026-11-30-159-*` |
-| **v45 工具链与离线可建性** | [工具链四件套](reports/2026-12-01-toolchain-156-ready.md) · [离线可建性盘查](reports/2026-12-01-offline-buildability-156.md) · [CIPD 34 个包](reports/2026-12-01-cipd-bundle-156.md) · [树已建成，曾卡 SDK 28000](reports/2026-12-01-v45-tree-built-sdk-blocker.md) · [SDK 已装，零修改通过编译](reports/2026-12-01-sdk-28000-installed.md) · [**构建成功，electron.exe 可运行**](reports/2026-12-01-v45-build-success.md) · [Linux 构建指南](reports/2026-12-01-linux-build-guide.md) · [磁盘清理清单](reports/2026-12-01-disk-cleanup-d-drive.md) |
+| **v45 工具链与离线可建性** | [工具链四件套](reports/2026-12-01-toolchain-156-ready.md) · [离线可建性盘查](reports/2026-12-01-offline-buildability-156.md) · [CIPD 34 个包](reports/2026-12-01-cipd-bundle-156.md) · [树已建成，曾卡 SDK 28000](reports/2026-12-01-v45-tree-built-sdk-blocker.md) · [SDK 已装，零修改通过编译](reports/2026-12-01-sdk-28000-installed.md) · [**构建成功，electron.exe 可运行**](reports/2026-12-01-v45-build-success.md) · [**PPAPI 移植缺口盘点**](reports/2026-12-02-ppapi-port-gap-inventory.md) · [Linux 构建指南](reports/2026-12-01-linux-build-guide.md) · [磁盘清理清单](reports/2026-12-01-disk-cleanup-d-drive.md) |
 | M1 外壳 | [外壳、双标签与 PPAPI 样本](reports/2026-11-22-m1-shell-increment.md) |
 | 设置与叠加层 | [设置存储](reports/2026-11-23-m2-settings-storage.md) · [设置页](reports/2026-11-23-m2-settings-page.md) · [齿轮快捷设置](reports/2026-11-23-m2-quick-settings.md) · [飞窗合并单视图](reports/2026-11-24-overlay-single-view.md) |
 | 收藏夹 | [存储层 v3](reports/2026-11-26-bookmarks-store.md) · [横条](reports/2026-11-26-bookmark-bar.md) · [`bao://favorites` 管理页](reports/2026-11-27-favorites-page.md) · [尺寸对齐与 favicon](reports/2026-11-26-chrome-metrics-favicon.md) |
@@ -157,6 +158,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | 内核回拣与影响面 | [batch1](reports/2026-11-25-e39-backport-batch1.md) · [batch2](reports/2026-11-25-e39-backport-batch2.md) · [batch3](reports/2026-11-25-e39-backport-batch3.md) · [batch4](reports/2026-11-25-e39-backport-batch4.md) · [影响面](reports/2026-11-25-backport-impact.md) |
 | 缺陷修复（**已修复**） | [最小化还原白屏](reports/2026-11-27-host-restore-white-screen.md) · [引擎切换手感](reports/2026-11-27-engine-switch-feedback.md) · [拖出跟随窗口四缺陷](reports/2026-11-28-tearoff-follow-window.md) · [F12 唤不出 DevTools](reports/2026-11-28-devtools-f12.md) · [DevTools 持久化](reports/2026-11-28-devtools-persistence.md) · [标签关闭按钮常驻](reports/2026-11-28-tab-close-always.md) |
 | DevTools 交接 | [交接单](reports/2026-11-28-devtools-handoff.md) · [上游 issue 草稿 #56086](reports/electron-issue-dock-scroll/ISSUE-DRAFT.md) |
+| **同行调研（补丁合理性）** | [**裁决：我们是不是"实现方法太笨"**](reports/2026-12-02-peer-survey-verdict.md) · [**问题与解决方案**](reports/2026-12-02-kernel-patch-problems-and-fixes.md) · [**老项目架构对照（补丁的源头）**](reports/2026-12-02-legacy-architecture-comparison.md) · 证据 4 篇见 [`evidence/peer-survey/`](evidence/peer-survey)（[min](evidence/peer-survey/min-browser.md) · [wexond 等 4 个](evidence/peer-survey/wexond-and-others.md) · [WCO 现场](evidence/peer-survey/wco-field-survey.md) · [DevTools 自托管](evidence/peer-survey/devtools-hosting.md)） |
 | Flash 与引擎 | [自动发现](reports/2026-11-24-flash-auto-discovery.md) · [中文文本渲染根因](reports/2026-11-27-flash-font-rendering.md) |
 | 观测与测试 | [启动心跳](reports/2026-11-26-startup-heartbeat.md) · [冒烟 flake](reports/2026-11-25-smoke-flake.md) · [前台冒烟](reports/2026-11-25-foreground-smoke.md) · [测试提速](reports/2026-11-24-test-runtime-optimization.md) |
 | 审计 | [审计复核与修复](reports/2026-11-28-audit-verification.md) |
