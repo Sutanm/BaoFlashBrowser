@@ -223,7 +223,7 @@ decoder 那 5 处 `UNDEF`、`ipc_message.cc` 缺 include、`gpu_command_buffer_t
 
 ## 8. 与既有决策的关系
 
-- [ADR-0005](../adr/0005-devtools-right-dock-kernel-patch.md) 里「不为它开 Modern 分支」的理由是
+- [ADR-0005](../../adr/0005-devtools-right-dock-kernel-patch.md) 里「不为它开 Modern 分支」的理由是
   「Modern = 不自建内核」。**这个前提已被实测证伪**：即使摘掉 Flash，4 份自研补丁（84 行）在
   Electron 45.5.0 上一份不少。ADR-0005 已加注更正。
 - 本 spike 的结论**不改变**「钉死 142 也可行」这个选项——它只是把「移植」从「不确定的大痛」

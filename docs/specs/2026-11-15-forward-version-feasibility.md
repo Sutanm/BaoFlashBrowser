@@ -11,7 +11,7 @@
 > 而实测发现**上游只是删了访问器、on-wire 字节布局完全没变**（`pad_routing`/`pad_type`/`pad_flags`
 > 占位字段仍在原位），所以恢复是"补访问器"而不是"重建框架"。
 >
-> **现行口径**：[PPAPI 移植可行性结论](../reports/2026-11-30-ppapi-port-feasibility-verdict.md)。
+> **现行口径**：[PPAPI 移植可行性结论](../reports/port/2026-11-30-ppapi-port-feasibility-verdict.md)。
 > 本文其余部分（版本映射、Blink 挂载点存活的判断）仍然有效，保留作历史。
 
 > 评估日期：2026-11-15（**最后一次状态更新：2026-11-17**）

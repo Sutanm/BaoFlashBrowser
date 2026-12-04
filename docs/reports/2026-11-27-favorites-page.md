@@ -1,8 +1,8 @@
 # M2 / 收藏夹（第四轮）：`bao://favorites` 管理页
 
-2026-11-27 · 承接 [`2026-11-26-bookmarks-store.md`](./2026-11-26-bookmarks-store.md)（v3 树）、
-[`2026-11-26-bookmark-bar.md`](./2026-11-26-bookmark-bar.md)（横条）、
-[`2026-11-26-chrome-metrics-favicon.md`](./2026-11-26-chrome-metrics-favicon.md)（尺寸与图标管道）。
+2026-11-27 · 承接 [`2026-11-26-bookmarks-store.md`](2026-11-26-bookmarks-store.md)（v3 树）、
+[`2026-11-26-bookmark-bar.md`](2026-11-26-bookmark-bar.md)（横条）、
+[`2026-11-26-chrome-metrics-favicon.md`](2026-11-26-chrome-metrics-favicon.md)（尺寸与图标管道）。
 
 三个提交：`413750d` 页面与增删改 → `26bc005` 拖动排序 → `917dcea` 导入。
 第四个提交（`设置 → 浏览数据 → 收藏`，即分类清理的收藏档）单独一笔，见 §7。

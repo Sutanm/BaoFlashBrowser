@@ -25,7 +25,7 @@
 
 ## 2. 推翻 11-24 的决策（原文与理由）
 
-[11-24 报告 §2](../reports/2026-11-24-session-restore.md) 当时写：
+[11-24 报告 §2](2026-11-24-session-restore.md) 当时写：
 
 > 「外壳 DOM 被页面 WebContentsView 覆盖，弹窗式浮层会看不见；infobar 在 chrome 区天然可见，
 > 且 Playwright 可断言」

@@ -149,9 +149,9 @@ if (win && win->IsWindowControlsOverlayEnabled()) {
 **归 Next 主线自己**，形式是**移植 PPAPI 到高版本**，不是开第二条分支。
 
 这条路的可行性已在 2026-11-29/30 的 16 轮 spike 里量过：
-[`2026-11-30-ppapi-port-feasibility-verdict.md`](../reports/2026-11-30-ppapi-port-feasibility-verdict.md)。
+[`2026-11-30-ppapi-port-feasibility-verdict.md`](../reports/port/2026-11-30-ppapi-port-feasibility-verdict.md)。
 要点：ppapi 源码 0 处需语义重写、gpu 与 ipc 线符号级干净、host 侧只需迁 1 个类，
 工期 9.6–14.1 天（不含 Electron 层）。
 
 **决策状态**：尚未正式开工。等 Electron 层验证（
-[`2026-12-01-electron-layer-prompts.md`](../reports/2026-12-01-electron-layer-prompts.md)）出结果后再定。
+[`2026-12-01-electron-layer-prompts.md`](../reports/port/2026-12-01-electron-layer-prompts.md)）出结果后再定。

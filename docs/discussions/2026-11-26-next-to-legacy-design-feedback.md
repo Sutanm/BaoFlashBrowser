@@ -1,5 +1,11 @@
 # 新项目反哺老项目：可移植设计清单
 
+<!-- mirror-sync:begin -->
+> **编辑源（权威）** — 镜像在 `BaoFlashBrowser` 的 `docs/2026-11-26-next-to-legacy-design-feedback.md`。
+> 正文必须与镜像逐字节相同；本说明块在比对时会被剥掉。
+> 改这里，然后把正文整段复制到镜像；校验脚本：`pwsh -File docs/scripts/check-mirrors.ps1`。
+<!-- mirror-sync:end -->
+
 2026-11-26 · 代码比对结论
 
 **比对基线**：新项目 `BaoFlashBrowserNext/app`（Electron 39.8.10 / Chromium 142，M2 实施中）↔ 老项目 `BaoFlashBrowser/src`（1.1.2，Electron 11.5.0 / Chromium 87）。

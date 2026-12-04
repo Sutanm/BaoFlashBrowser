@@ -63,7 +63,7 @@ git -C 'D:\electron-build-142\cr\src' worktree prune
 内容：`out\Rel` 3.48 GB（159 的构建产物）+ 源码工作区。
 
 **删了会失去什么**：唯一的 159 参考树。但版本决策已定为 v45（见
-[版本升级可行性](2026-11-30-ppapi-port-feasibility-verdict.md)），159 路径已放弃。
+[版本升级可行性](port/2026-11-30-ppapi-port-feasibility-verdict.md)），159 路径已放弃。
 git 对象仍在 142 主仓（它是 worktree，对象共享），**源码历史不会丢**，只是要重检一遍。
 
 ### 其余

@@ -1,6 +1,6 @@
 # 外壳 chrome 尺寸对齐 Chrome + 站点图标
 
-2026-11-26 · 对应 [收藏夹横条](./2026-11-26-bookmark-bar.md)、
+2026-11-26 · 对应 [收藏夹横条](2026-11-26-bookmark-bar.md)、
 [C5-S3 裁决](../discussions/2026-11-21-bfb-next-architecture.md)。
 
 2026-11-26 反馈（四窗口对照截图，左上我们 / 右上 Chrome / 下面两个 Edge）：

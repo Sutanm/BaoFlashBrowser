@@ -10,7 +10,11 @@
   > **把 PPAPI 移植到高版本主线**，可行性已实测（2–2.8 周，ppapi 源码 0 处需重写），
   > 是否开工等 Electron 层验证。
   > 见 [ADR-0005 §Modern 分支的废弃](docs/adr/0005-devtools-right-dock-kernel-patch.md) ·
-  > [移植可行性结论](docs/reports/2026-11-30-ppapi-port-feasibility-verdict.md)
+  > [移植可行性结论](docs/reports/port/2026-11-30-ppapi-port-feasibility-verdict.md)
+- **内核下一版**：Chromium 156.0.8078.109 / Electron 45.5.0 的 PPAPI 移植**已能进真实游戏**（4399 两个游戏），
+  现处于非 DCHECK 构建的性能验证阶段；**尚未替换 142 成为默认内核**——切换条件与全部证据见
+  [移植系列索引](docs/reports/port/README.md)。移植成果（补丁 / manifest / verify 脚本）与叙事原件在
+  [bao-flash-chromium-port](https://github.com/Sutanm/bao-flash-chromium-port)，本仓库留有可校验的镜像。
 - **外壳**：Electron + Vue 3 + Pinia，无边框两行/三行 chrome，尺寸与视觉照抄 Chromium 142 的布局常量
 - **双引擎**：每标签可选原生 PPAPI Flash（BYOP，自动发现本机已有插件）或 Ruffle 0.8.0
 - **阶段**：M0 已通过 · M1 已验收 · **M2 实施中（未整体验收）** · M3 未立项
@@ -27,7 +31,8 @@
 | 看浏览器工程合同（内核/外壳/标签/隔离/数据） | [架构提案](docs/discussions/2026-11-22-bfb-next-architecture.md)（**部分现行**） |
 | 装环境、跑起来 | [开发环境搭建](docs/kickoff/dev-environment.md) · [app/README.md](app/README.md) |
 | **跑测试 / 又红了** | [app/README.md 的「跑测试」一节](app/README.md#跑测试先设环境变量再选范围) |
-| 改内核、查补丁 | [内核补丁记录](docs/kernel/README.md)（§0 是当前运行时的唯一权威数值） · [未采用补丁登记册](docs/kernel/patch-candidates.md) |
+| 改内核、查补丁 | [内核补丁记录](docs/kernel/README.md)（§0 是当前运行时的唯一权威数值） · [未采用补丁登记册](docs/kernel/patch-candidates.md) · [Electron 层上游基线](docs/kernel/electron-layer/README.md) |
+| **看 156 / Electron 45 的移植到哪一步** | [移植系列索引](docs/reports/port/README.md)（33 篇：可行性 → spike → 构建 → 落地）。**已能进真实游戏，但尚未替换 142** |
 | 查某个结论是怎么定的 | [ADR 0001–0005](docs/adr) |
 | 找历史文档 | [docs/archive/](docs/archive/README.md)（已失效但保留的） · [docs/reports/](docs/reports)（实测证据） |
 
@@ -63,9 +68,13 @@ BaoFlashBrowserNext/
     ├── adr/                 决策记录
     ├── kickoff/             阶段立项、实施与验收
     ├── kernel/              内核补丁、候选登记册、上游原文
+    │   └── electron-layer/  stock Electron 45 基线：判「补丁上游是否已有」
     ├── reports/             实测报告（缺陷根因、增量交付证据）
+    │   └── port/            142→156 / v45 移植系列（33 篇，一条工作线一个目录）
+    ├── api/                 上游 Electron API 原文快照（不改正文）
     ├── discussions/ specs/  讨论稿与技术评估（过程存档）
     ├── design/ evidence/    设计稿与实测截图
+    ├── scripts/             文档校验：断链、跨仓库镜像一致性
     └── archive/             ← 已失效的历史文档
 ```
 

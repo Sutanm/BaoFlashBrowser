@@ -126,7 +126,7 @@ npm run typecheck
 ## 5. 慢路径：自己重建内核
 
 需要 Visual Studio BuildTools、depot_tools、Chromium 源码与 ~100 GB 磁盘；耗时数小时。
-补丁与验证记录见 [`docs/kernel/README.md`](../../docs/kernel/README.md)。
+补丁与验证记录见 [`docs/kernel/README.md`](../kernel/README.md)。
 
 ```powershell
 # 1) 构建（路径按你的 checkout 调整）

@@ -1,6 +1,12 @@
 # 文档地图与单一事实源
 
-2026-11-24 建立 · **2026-11-29 重排**。本文只回答三件事：**哪份算数、冲突在哪、新文档怎么加**。
+2026-11-24 建立 · **2026-11-29 重排** · **2026-12-04 再整理**。本文只回答三件事：**哪份算数、冲突在哪、新文档怎么加**。
+
+> 2026-12-04 的整理做了三件事：把 142→156/v45 的 33 篇移植报告从 `reports/` 根目录收进
+> [`reports/port/`](reports/port/README.md)；上游 Electron API 原文收进 [`api/`](api/README.md)；
+> Electron 层补丁面的上游基线源码收进 [`kernel/electron-layer/`](kernel/electron-layer/README.md)。
+> 同时把「两份副本」的同步关系做成**可校验**的（[`docs/scripts/check-mirrors.ps1`](scripts/check-mirrors.ps1)），
+> 并新增断链检查（[`docs/scripts/check-links.ps1`](scripts/check-links.ps1)，全仓 841 条相对链接 0 断）。
 
 **当前项目状态：M0 已通过，M1 已验收，M2 实施中但尚未整体验收，M3 尚未立项。**（口径来源见 [kickoff/README](kickoff/README.md)）
 
@@ -11,7 +17,9 @@
 | **现行合同** | [`agent-automation-architecture.md`](agent-automation-architecture.md)、[`2026-11-22-bfb-next-architecture.md`](discussions/2026-11-22-bfb-next-architecture.md) 未被替代部分 | Agent/自动化专项 SSOT + 浏览器工程合同 | 专项文档优先；改动须同步本页 |
 | **现行记录** | [`kernel/`](kernel/README.md)、[`kickoff/`](kickoff/README.md)、[`adr/`](adr) | 已裁决的详细条款、验收记录与决策 | 追加式；结论回填 |
 | **现行链** | [`reports/`](reports) 里带「已修复 / 已交付 / 已实施」状态的报告 | 某个缺陷或增量的**最终事实**（根因、修法、门禁） | 只增不改；修正写新报告或追加修正节 |
+| **移植系列** | [`reports/port/`](reports/port/README.md)（33 篇） | 142→156 / Electron v45 的可行性、spike、构建前置、补丁面与落地记录；**一条工作线一个目录** | 只增不改；新增直接进该目录，索引在该目录 README |
 | **过程存档** | [`discussions/`](discussions)、[`specs/`](specs)、[`evidence/`](evidence)、[`design/`](design)、[`blog/`](blog) | 决策过程、技术评估、实测输出与设计稿 | 只读；以标注的权威文档为准 |
+| **上游原文** | [`api/`](api/README.md)、[`kernel/upstream/`](kernel/upstream/README.md) | 第三方文档与补丁原文快照（Electron `webContents`、上游 PR） | 只读；随上游整体替换，**不改正文** |
 | **归档** | [`archive/`](archive/README.md) | **已失去现行效力**：内核基线过时、结论被推翻、前提消失、不再是入口 | 只读；不据以实施，见 [归档判据](archive/README.md#判据满足任一即归档) |
 
 ## 2. 单一事实源（SSOT）
@@ -27,8 +35,10 @@
 | 标签休眠/回收的触发条件与优先级 | [ADR-0004](adr/0004-liveness-over-memory-reclaim.md) | **现行** | 游戏连续性 > 自动化可重复性 > 内存回收；**约束** [tab-discard 报告](reports/2026-11-24-tab-discard.md) 的守卫链 |
 | DevTools 停靠（右侧 / 白边 / F12 / 记忆） | [ADR-0005](adr/0005-devtools-right-dock-kernel-patch.md) + [内核 README](kernel/README.md) 的 0010–0012 | **现行** | 右侧停靠走内核补丁 0010（WCO 会把 `right` 改成 `undocked`），白边由 0012 收口；**不为它单开分支**；上游已开 [#56086](https://github.com/electron/electron/issues/56086)。**Modern 分支已整体废弃**（前提被实测证伪），见 [ADR-0005 §Modern 分支的废弃](adr/0005-devtools-right-dock-kernel-patch.md#modern-分支的废弃2026-11-30-裁决) |
 | 内核版本与补丁 | [`kernel/README.md`](kernel/README.md) §0 | **现行** | 「现在装的是哪个内核」只看 §0 与 `runtime-manifest.json`；只登记已验证补丁 |
-| **内核版本策略（追不追新版）** | [ADR-0005 §Modern 分支的废弃](adr/0005-devtools-right-dock-kernel-patch.md#modern-分支的废弃2026-11-30-裁决) + [移植可行性结论](reports/2026-11-30-ppapi-port-feasibility-verdict.md) + [Electron 层补丁面](reports/2026-11-30-electron-layer-patch-surface.md) | **待决策** | **Modern 分支已废弃**（"不自建内核"的前提被实测证伪）。追新版本的路线改为「移植 PPAPI 到高版本」，工期 9.6–14.1 天。**Electron 层已查明不是瓶颈**：9 份 electron 侧补丁里 6 份上游已自带（0003/0004/0005/0006/0007），真正要搬的只有 0010→0011→0012 一个序列（9 个 hunk，0.5–1 天）；0008 立论存疑待 A/B。**剩下的未知是构建前置**（llvmorg-24 三件套 + PGO 下载），不是补丁 |
+| **内核版本策略（追不追新版）** | [ADR-0005 §Modern 分支的废弃](adr/0005-devtools-right-dock-kernel-patch.md#modern-分支的废弃2026-11-30-裁决) + [移植可行性结论](reports/port/2026-11-30-ppapi-port-feasibility-verdict.md) + [Electron 层补丁面](reports/port/2026-11-30-electron-layer-patch-surface.md) | **待决策** | **Modern 分支已废弃**（"不自建内核"的前提被实测证伪）。追新版本的路线改为「移植 PPAPI 到高版本」，工期 9.6–14.1 天。**Electron 层已查明不是瓶颈**：9 份 electron 侧补丁里 6 份上游已自带（0003/0004/0005/0006/0007），真正要搬的只有 0010→0011→0012 一个序列（9 个 hunk，0.5–1 天）；0008 立论存疑待 A/B。**剩下的未知是构建前置**（llvmorg-24 三件套 + PGO 下载），不是补丁 |
 | 版本可行性 138 → 150 | [`specs/2026-11-15-forward-version-feasibility.md`](specs/2026-11-15-forward-version-feasibility.md) §1.7 | 依据 | 结论未变（144+ 阻断） |
+| **内核 156 / Electron 45 升级（在研）** | [移植系列索引](reports/port/README.md) + [**156 进游戏记录**](reports/port/2026-12-04-156-flash-ingame.md) | **临近收尾（未替换）** | 142 仍是**默认内核**（[`kernel/README.md`](kernel/README.md) §0 未变）。156 已能进真实游戏（4399 两个游戏），但**尚未成为产品内核**；当前在做的是非 DCHECK 构建的性能验证。切换时要同时改 §0、`runtime-manifest.json`、ADR |
+| 上游 API 原文 | [`api/web-contents.md`](api/README.md) | 参考 | Electron `webContents` 原文快照；判断「这个 API 在哪一版有、签名是什么」先查这里，再回代码核对 |
 | 技术栈 | [ADR-0002](adr/0002-next-stack-baseline.md) + [ADR-0003](adr/0003-kernel-baseline-e39-142.md) + [技术栈讨论稿](discussions/2026-11-21-bfb-next-tech-stack.md) | **现行** | ADR-0002 §2 已由 ADR-0003 推翻 |
 | 测试与跑法 | [app/README.md](../app/README.md#跑测试先设环境变量再选范围) | **现行** | 环境变量、选范围、新用例要登记的两处、失败先看什么 |
 | 实测结果 | [`reports/`](reports) + [`evidence/`](evidence) | 证据 | 只增不改 |
@@ -50,9 +60,11 @@
 | **C7** | ADR-0002 §2 内核基线（E37/138）已被实测推翻为 E39/142 | **已处置（2026-11-23）**：新增 [ADR-0003](adr/0003-kernel-baseline-e39-142.md) 收口；ADR-0002 正文按「不改旧文」原则保留 | 完成 |
 | **C8** | DevTools 白边：曾判为「绘制层」问题（`docs/kernel/README.md` 旧文、`2026-11-28` 早先报告） vs 真因「页面被横向滚走」 | **已处置（2026-11-28）**：判据改成 `window.scrollX`，修法落成内核 0012；旧判断在 [ADR-0005 §后果](adr/0005-devtools-right-dock-kernel-patch.md) 与 [kernel/README §0010](kernel/README.md) 就地留档 | 完成 |
 | **C9** | 白边回归门禁：按像素判的 `devtools-white-edge.test.cjs` vs 按 `scrollX` 判的 `devtools-dock-scroll.test.cjs` | **已处置（2026-11-28）**：前者已删除（像素判据在官方 Electron 上也误判），现行门禁是后者 | 完成 |
-| **C10** | 版本可行性旧结论：specs/2026-11-15-forward-version-feasibility.md 判「144+ 不建议，2–3 个月」 vs 2026-11-30 spike 实测「移植 2–2.8 周，ppapi 源码 0 处需重写」 | **已处置（2026-11-30）**：旧结论基于**静态推断**（未见 ipc_sender.h/ipc_channel_handle.h 的真实存亡细节），新结论基于**实测**（编译 242 TU + 符号仲裁 + 链接）。旧文保留作历史；现行口径看 [移植可行性结论](reports/2026-11-30-ppapi-port-feasibility-verdict.md) | 已在旧文顶部加注
-| **C11** | 判定「补丁是否已在上游」的方法：`git apply --check` / `-R --check` 的退出码 vs 在文件里 grep 修复本体 | **已处置（2026-11-30）**：退出码不可用。正向 1 + 反向 0 ⇒ 已应用（0004 实例）；但**反向 1 不能反证未应用**（0003 实例，上游带注释差异）。`--3way` 报 cleanly 也可能重复插入（0007 实例：`Clone` 变 2 份）。唯一充分判据 = grep 到修复本体 + cleanly 后复查符号出现次数 | 已写入 [Electron 层补丁面 §0/§3](reports/2026-11-30-electron-layer-patch-surface.md) |
+| **C10** | 版本可行性旧结论：specs/2026-11-15-forward-version-feasibility.md 判「144+ 不建议，2–3 个月」 vs 2026-11-30 spike 实测「移植 2–2.8 周，ppapi 源码 0 处需重写」 | **已处置（2026-11-30）**：旧结论基于**静态推断**（未见 ipc_sender.h/ipc_channel_handle.h 的真实存亡细节），新结论基于**实测**（编译 242 TU + 符号仲裁 + 链接）。旧文保留作历史；现行口径看 [移植可行性结论](reports/port/2026-11-30-ppapi-port-feasibility-verdict.md) | 已在旧文顶部加注
+| **C11** | 判定「补丁是否已在上游」的方法：`git apply --check` / `-R --check` 的退出码 vs 在文件里 grep 修复本体 | **已处置（2026-11-30）**：退出码不可用。正向 1 + 反向 0 ⇒ 已应用（0004 实例）；但**反向 1 不能反证未应用**（0003 实例，上游带注释差异）。`--3way` 报 cleanly 也可能重复插入（0007 实例：`Clone` 变 2 份）。唯一充分判据 = grep 到修复本体 + cleanly 后复查符号出现次数 | 已写入 [Electron 层补丁面 §0/§3](reports/port/2026-11-30-electron-layer-patch-surface.md) |
 | **C12** | 0008（无边框缩放带 DPI）的立论：注释称「命中点按设备像素到达」 vs 三版源码实测「`ClientToDIPPoint()` 在 `DesktopWindowTreeHostWin::GetNonClientComponent` 就已经转了 DIP」 | **未决**：源码证据压倒注释，但实测带宽（150%：改前 4 px / 改后 7 px）又只有 DIP 模型预测的一半，说明还缺一层。**结论：0008 是否必要待 stock v45 行为 A/B**，不许按「它 apply 干净」就默认必要 | Prompt 4 之前先跑 Prompt 2.5 |
+| **C13** | 内核口径：产品文档写「当前内核 E39.8.10 / Chromium 142.0.7444.265」，而 156 / Electron 45 已能进游戏 | **未切换，以 142 为默认**：`kernel/README.md` §0 是唯一权威数值，156 只存在于 [移植系列](reports/port/README.md)。**在 156 通过非 DCHECK 性能验收并完成切换动作前，任何文档不得把 156 写成"当前内核"** | 切换时一次性改 §0 + `runtime-manifest.json` + 新增 ADR + 本文 §2 |
+| **C14** | 156 的四篇移植报告在 `port-archive` 与 `docs/reports/port/` **各存一份** | **已处置（2026-12-04）：两份都留，但关系可校验**。编辑源是 `port-archive`；镜像顶部有 `<!-- mirror-sync -->` 说明块，校验时被剥掉后正文必须逐字节相同（`docs/scripts/check-mirrors.ps1`，当前 5/5 OK）。理由见 [移植系列索引 §3](reports/port/README.md) | 完成 |
 
 ## 4. 状态词表
 
@@ -76,6 +88,9 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 4. 任何「推翻既有结论」的改动：新增文档 + 在旧文档头部标注，**不删旧文**。**真的失效**时按 [归档规则](archive/README.md) 迁进 `archive/`（`git mv` + 修正相对链接 + 补归档表 + 改所有指向）。
 5. 设计稿与截图进 `design/`、`evidence/`，Markdown 内用相对路径引用。
 6. 修复类报告收尾时自己写清**状态词**（已修复 / 已交付 / 已实施 / 已归档），并挂上门禁用例路径；没有状态词的报告按「过程记录」处理。
+7. **分类放**：移植/升级类报告进 `reports/port/`；产品功能与缺陷报告留 `reports/` 根目录。上游原文进 `api/`（文档）或 `kernel/upstream/`（补丁），正文不改。
+8. **动过路径就校验**：任何移动/重命名/新增链接之后跑 `pwsh -File docs/scripts/check-links.ps1`，断链必须为 **0**（`docs/api/` 豁免，见 [说明](api/README.md)）。跨仓库镜像改动跑 `pwsh -File docs/scripts/check-mirrors.ps1`，必须 5/5 OK。
+9. **镜像不要手改单侧**：`port-archive` 与本仓库重复的文档，先改 `port-archive` 原件再整段同步；两侧正文必须逐字节相同。
 
 ## 6. 文档层待办
 
@@ -89,6 +104,10 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 - [x] **C8/C9 DevTools 白边判据纠正**（2026-11-28）：判据改 `scrollX`，门禁换 `devtools-dock-scroll`。
 - [x] **建立归档区（2026-11-29）**：新增 [`archive/`](archive/README.md) 与判据，迁出 7 篇严重过时文档（138/140 基线移植手册与实验、迁移前评估、浮层提问稿、字体过程稿）；全仓断链从 15 条修到 0。
 - [x] **`kernel/README.md` 置顶「当前运行时」**（2026-11-29）：SHA/tag 只有一处权威数值，正文历史 SHA 保留追溯。
+- [x] **移植系列收拢 + 上游基线入仓**（2026-12-04）：33 篇 142→156/v45 报告收进 [`reports/port/`](reports/port/README.md)；Electron 45.5.0 上游基线 9 个文件进 [`kernel/electron-layer/`](kernel/electron-layer/README.md)（原来是仓库根目录一个游离的 `shell/`）。
+- [x] **文档校验脚本入仓**（2026-12-04）：[`check-links.ps1`](scripts/check-links.ps1)（841 条相对链接 0 断）+ [`check-mirrors.ps1`](scripts/check-mirrors.ps1)（5 对跨仓库镜像正文一致）。
+- [x] **上游 API 快照入 `api/`**（2026-12-04）：`webContents` 原文 + 豁免规则说明。
+- [ ] **156 切换为默认内核后的文档动作**：改 [`kernel/README.md`](kernel/README.md) §0、`runtime-manifest.json`、新增 ADR、回填本文 §2 与 [C13](#3-冲突登记)；同时把 142 系报告按归档判据迁进 `archive/`。**前置条件：156 通过非 DCHECK 性能验收**。
 - [ ] **`app/README.md` 拆分**：它同时承担目录说明、测试规范、启动命令、增量范围、打包约定与 BYOP 六件事，已 230+ 行；等 M2 收尾后按主题拆成 `app/docs/`。
 
 **结论类未决项不在本页处理。** 当前只剩 C3 的具体 Adapter 依赖选择，需在实现 A5 前完成依赖与许可审计。
@@ -120,6 +139,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | [`kernel/README.md`](kernel/README.md) | **现行运行时数值（§0）** + 已验证补丁 0001–0012 的构建标识与验证 |
 | [`kernel/patch-candidates.md`](kernel/patch-candidates.md) | 未采用补丁登记册（含「何时再看」）；窗口/视图/生命周期问题先查这里 |
 | [`kernel/2026-11-25-e39-backport-plan.md`](kernel/2026-11-25-e39-backport-plan.md) · [`kernel/upstream/`](kernel/upstream/README.md) | E39 回拣排期与上游原文归档（18 条） |
+| [`kernel/electron-layer/`](kernel/electron-layer/README.md) | **Electron 层上游基线**（stock 45.5.0 的 9 个 shell 文件）：判「补丁是不是上游已有」的 A/B 素材 |
 
 ### 7.4 讨论与评估
 
@@ -142,13 +162,15 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | [`discussions/2026-11-26-next-to-legacy-design-feedback.md`](discussions/2026-11-26-next-to-legacy-design-feedback.md) | 反向移植：14 项可搬回老项目的设计 + 7 项不适用 |
 | [`specs/2026-11-15-forward-version-feasibility.md`](specs/2026-11-15-forward-version-feasibility.md) | 版本梯度可行性（138 → 150），§1.7 结论未变 |
 
-### 7.5 报告（`reports/`，66 篇）
+### 7.5 报告（`reports/` 47 篇 + [`reports/port/`](reports/port/README.md) 33 篇）
+
+`reports/` 根目录只放**产品功能与缺陷**报告；142→156 / v45 的移植与构建工作线整体在
+[`reports/port/`](reports/port/README.md)，其内部再分「可行性 / spike / 构建前置 / 补丁面 / 落地」五组。
 
 | 主题 | 报告 |
 | --- | --- |
 | 内核构建与出帧 | [140 构建打通](reports/2026-11-20-142-build-bringup.md) · [142 Flash 出帧](reports/2026-11-21-142-flash-runtime.md) |
-| **版本升级可行性** | [PPAPI 移植结论（2–2.8 周）](reports/2026-11-30-ppapi-port-feasibility-verdict.md) · [Electron 层补丁面（6/9 免搬）](reports/2026-11-30-electron-layer-patch-surface.md) · [构建前置](reports/2026-11-30-v45-build-prerequisites.md) · [Electron 层提示词](reports/2026-12-01-electron-layer-prompts.md) · spike 过程 14 篇见 `reports/2026-11-29-159-*` / `2026-11-30-159-*` |
-| **v45 工具链与离线可建性** | [工具链四件套](reports/2026-12-01-toolchain-156-ready.md) · [离线可建性盘查](reports/2026-12-01-offline-buildability-156.md) · [CIPD 34 个包](reports/2026-12-01-cipd-bundle-156.md) · [树已建成，曾卡 SDK 28000](reports/2026-12-01-v45-tree-built-sdk-blocker.md) · [SDK 已装，零修改通过编译](reports/2026-12-01-sdk-28000-installed.md) · [**构建成功，electron.exe 可运行**](reports/2026-12-01-v45-build-success.md) · [**PPAPI 移植缺口盘点**](reports/2026-12-02-ppapi-port-gap-inventory.md) · [Linux 构建指南](reports/2026-12-01-linux-build-guide.md) · [磁盘清理清单](reports/2026-12-01-disk-cleanup-d-drive.md) |
+| **移植系列（142→156 / v45，33 篇）** | **入口 →** [`reports/port/README.md`](reports/port/README.md)：可行性结论 · 159 spike 过程 16 篇 · 构建前置 9 篇 · Electron 层补丁面 3 篇 · **156 进游戏记录 4 篇** |
 | M1 外壳 | [外壳、双标签与 PPAPI 样本](reports/2026-11-22-m1-shell-increment.md) |
 | 设置与叠加层 | [设置存储](reports/2026-11-23-m2-settings-storage.md) · [设置页](reports/2026-11-23-m2-settings-page.md) · [齿轮快捷设置](reports/2026-11-23-m2-quick-settings.md) · [飞窗合并单视图](reports/2026-11-24-overlay-single-view.md) |
 | 收藏夹 | [存储层 v3](reports/2026-11-26-bookmarks-store.md) · [横条](reports/2026-11-26-bookmark-bar.md) · [`bao://favorites` 管理页](reports/2026-11-27-favorites-page.md) · [尺寸对齐与 favicon](reports/2026-11-26-chrome-metrics-favicon.md) |
@@ -164,14 +186,28 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | 审计 | [审计复核与修复](reports/2026-11-28-audit-verification.md) |
 | 其他 | [新标签页对齐](reports/2026-11-24-newtab-alignment.md) · [新窗口形态](reports/2026-11-24-popup-vs-newtab.md) · [聚焦环调研](reports/2026-11-24-focus-ring-research.md) |
 
-### 7.6 证据、设计与其他
+### 7.6 上游原文与工具
 
 | 位置 | 内容 |
 | --- | --- |
-| [`evidence/`](evidence)（67 件） | 双引擎对照图、crossdomain 调查、帧自检结果、白边三视图、上游探针记录 |
+| [`api/`](api/README.md) | 上游 Electron API 原文快照（当前：`webContents`）。正文不改，链接按上游文档树书写，断链检查整体豁免 |
+| [`kernel/electron-layer/`](kernel/electron-layer/README.md) | **stock Electron 45.5.0 的 9 个 shell 源文件**——判定「这份补丁上游是不是已经有了」的 A/B 基线；与 v156 树的 3 处差异已列表 |
+| [`scripts/check-links.ps1`](scripts/check-links.ps1) | 全仓相对链接校验（跳过围栏代码块，豁免 `api/`）。当前 841 条 / 0 断 |
+| [`scripts/check-mirrors.ps1`](scripts/check-mirrors.ps1) | 5 对跨仓库镜像的正文一致性校验（4 篇 156 移植 + 1 篇反哺老项目；剥掉同步说明块后比 SHA-256）。当前 5/5 OK |
+
+### 7.7 证据、设计与其他
+
+| 位置 | 内容 |
+| --- | --- |
+| [`evidence/`](evidence)（73 件） | 双引擎对照图、crossdomain 调查、帧自检结果、白边三视图、上游探针记录、输入注入探针 |
 | [`design/`](design)（45 件） | 设置页 / 引擎面板 / 主题切换 / 收藏夹设计稿与渲染图 |
 | [`blog/assets/`](blog/assets) | 对外文章配图 |
 | [`archive/`](archive/README.md)（7 篇 + 索引） | 138/140 基线移植手册与实验、迁移前评估、浮层提问稿、字体过程稿 |
+
+> **不在仓库里的东西**：`D:\electron-build-142`、`D:\electron-build-156` 是构建树（各约 50 GB、
+> 130 万文件、**非 git 仓库**），根目录散落的 `build-*.log` / `*.ps1` / `*.py` 是构建与排障现场，
+> 不是文档，**刻意不入库、也不整理**（移动会影响正在运行的编译脚本）。
+> 需要长期留存的内容一律写进本目录。
 
 ---
 
