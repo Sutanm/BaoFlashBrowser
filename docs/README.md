@@ -3,7 +3,9 @@
 > **两条线**（2026-11-23 起）：**87 线** = `main`，当前版本 `1.1.2`（Electron 11.5.0 /
 > Chromium 87，唯一交付线）；**Next 线** = `next` 分支，版本从 `0.x` 起（Electron 39 /
 > Chromium 142，文档只在该分支）。版本语义与功能归属见 [`version-lines.md`](version-lines.md)。
-> 全量复核日期：**2026-11-04**（按源码 + git 提交逐条核对）；2026-11-23 重排版本线与索引。
+> 全量复核日期：**2026-11-04**（按源码 + git 提交逐条核对）；2026-11-23 重排版本线与索引；
+> **2026-12-04** 把 [`2026-11-26-next-to-legacy-design-feedback.md`](2026-11-26-next-to-legacy-design-feedback.md)
+> 登记为 `next` 分支的镜像（规则见文末「维护规则」第 7 条）。
 > 本文同时承担"文档索引"与"现行/历史边界"两个职责；原 `documentation-status.md` 已归档
 > 到 [`archive/legacy/documentation-status.md`](archive/legacy/documentation-status.md)。
 
@@ -62,6 +64,7 @@
 | --- | --- | --- |
 | 版本线与版本号 | [`version-lines.md`](version-lines.md) | 87 线 `1.1.x` / Next `0.x` 的编号规则、1.1.3 归属划分、Next 里程碑映射 |
 | Chrome 功能对照清单 | [`chrome-feature-parity.md`](chrome-feature-parity.md) | 1.1.2 现状、缺口、建议批次（含 1.1.3 候选）与待验证项 |
+| Next 反哺：可移植设计清单 | [`2026-11-26-next-to-legacy-design-feedback.md`](2026-11-26-next-to-legacy-design-feedback.md) | 14 项可搬回 87 线的设计 + 7 项不适用。**是镜像**：权威版在 `next` 分支的 `docs/discussions/` 同名文件 |
 
 ## 构建、发布与验证
 
@@ -111,3 +114,7 @@
 5. 新增、移动源码后，检查模块文档中的路径与测试命令；路径失效比文字过时更危险。
 6. 同一事实只留一个权威出处：模块文档讲实现，`AGENTS.md` 讲操作硬约束，
    `FINAL_REGRESSION.md` 讲某次实跑结果，三者不要互相抄。
+7. **与 `next` 分支重复的文档是镜像，不要单独改**：先改 `next` 那份，再把正文整段同步过来。
+   两侧顶部各有一段 `<!-- mirror-sync:begin -->` / `<!-- mirror-sync:end -->` 说明块，
+   校验时会被剥掉，因此正文必须逐字节相同。校验脚本在 next 分支：
+   `pwsh -File docs/scripts/check-mirrors.ps1`（共 5 对，本仓库占 1 对）。
