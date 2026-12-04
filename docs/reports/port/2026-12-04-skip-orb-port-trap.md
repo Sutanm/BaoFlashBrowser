@@ -20,7 +20,7 @@ dest->skip_orb = src.GetSkipOrb();
 
 ## 1. 漏的是哪一环
 
-142 的 `skip_orb` 是一条**跨 7 个文件**的传递链，任何一环断了整条失效：
+142 的 `skip_orb` 是一条**跨 14 个文件**的传递链，任何一环断了整条失效：
 
 | # | 文件 | 内容 | 有无注释 |
 |---|---|---|---|
@@ -28,11 +28,14 @@ dest->skip_orb = src.GetSkipOrb();
 | 2 | `services/network/public/cpp/resource_request.{h,cc}` | 字段 + `Equals` 比较 | 无 |
 | 3 | `services/network/public/cpp/url_request_mojom_traits.{h,cc}` | mojom 序列化 | 无 |
 | 4 | `services/network/prefetch_matches.cc` | `DO_FIELD(skip_orb)` | 无 |
-| 5 | `services/network/url_loader.cc` | `if (is_orb_enabled && !skip_orb_)` | **有**（`【移植】`） |
+| 5 | `services/network/url_loader.{h,cc}` | `if (is_orb_enabled && !skip_orb_)` | **有**（`【移植】`） |
 | 6 | `blink/renderer/platform/loader/fetch/resource_request.{h,cc}` | `skip_orb_` 位 + 重定向复制 | 无 |
 | 7 | `blink/.../fetch/url_loader/request_conversion.cc` | `dest->skip_orb = src.GetSkipOrb()` | 无 |
 | 8 | `blink/public/platform/web_url_request.h` + `exported/web_url_request.cc` | `SetSkipOrb/GetSkipOrb` | 无 |
 | 9 | `content/renderer/pepper/pepper_url_loader_host.cc` | `web_request.SetSkipOrb(true)` | **有**（`【移植】`） |
+
+> 行数是 9，**文件数是 14**——第 2、3、5、6、8 行各含两个文件。
+> 这个区别有实际意义：按行筛会漏掉 `.h`，而 `url_loader.h` 里的 `skip_orb_` 成员声明同样缺一不可。
 
 **只有 5 和 9 带注释，且只有 9 提到 `pepper`。**
 
