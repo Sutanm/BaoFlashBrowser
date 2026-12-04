@@ -506,6 +506,25 @@ Agent 可以覆盖推荐，但 Host 必须提供明确理由。
 
 裸 `x/y` 不是稳定目标引用。视觉结果必须绑定 capture、surface、transform 和 binding 代际。
 
+### 10.6 输入通道的实测边界（2026-12-03）
+
+两条候选执行通道在同一次探针里对比（[证据](evidence/probes/2026-12-03-input-injection/result.md)，
+运行时 E39.8.10 + 0001–0012，Flash 29.0.0.171）：
+
+| 内容类型 | `webContents.sendInputEvent` | CDP `Input.dispatchMouseEvent` |
+| --- | --- | --- |
+| DOM / canvas | pointermove/mousemove/pointerdown/mousedown/click 全到 | 全到 |
+| PPAPI Flash（`<embed>`） | 插件进程内部收到 `MOUSE_DOWN`/`CLICK`，坐标 1:1 | 同（单发 `mouseMoved` 会丢） |
+| 窗口失焦 | 不影响 | 不影响 |
+
+- **首选 `sendInputEvent`**：进程内调用、无 CDP 足迹，且能覆盖 PPAPI Flash；CDP 在输入这条路上没有优势。
+- **共同缺口是 user activation**：合成事件不授予激活，需要手势的操作（Flash 全屏、右键菜单、
+  剪贴板写、文件选择、有声自动播放）会失败。这类目标当前只有真实 OS 输入可用；内核侧改造
+  （让合成输入产生 activation）必须先过安全评审，不进入 M3 默认范围。
+- 本表只约束"如何注入操作"，不影响"如何找目标"：定位仍走 DOM/AX/视觉。
+- 附带确认：地址栏导航会**替换页面视图**（实测 `webContents.id` 2 → 4，旧 id `fromId()` 返回 `undefined`），
+  与 §6.4 的 target 短引用规则一致 —— 不得缓存 `webContents.id`。
+
 ## 11. 表单、表格和测试平台
 
 这些场景使用批量语义能力，而不是逐元素拾取。

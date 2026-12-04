@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>鼠标输入探针</title>
+<style>
+  html, body { margin: 0; background: #000; color: #0f0; font: 13px/1.5 Consolas, monospace; }
+  #flash { display: block; width: 400px; height: 300px; margin: 8px; }
+  /* 定位基准：本页 embed 位于 (8,8)，中心点 = 208,158；
+     probe-flash-mouse.cjs 用的是同一组坐标，改动这里要同步改探针。 */
+</style>
+</head>
+<body>
+<!--
+  插件内部**鼠标**输入探针：SWF 侧用 ExternalInterface 暴露 mouseProbe() / resetMouse() / armFullscreen()。
+  Keyprobe 只证明键盘进插件；这个证明鼠标能不能进。PPAPI 与 Ruffle 两个引擎跑同一份 SWF，
+  Ruffle 组就是正面对照（Ruffle 事件来自 DOM canvas，必然能通）。
+-->
+<embed
+  id="flash"
+  src="Mouseprobe.swf"
+  type="application/x-shockwave-flash"
+  width="400"
+  height="300"
+  quality="high"
+  allowscriptaccess="always"
+/>
+<script>
+  window.__flash = () => document.getElementById('flash')
+  window.__probeReady = () => {
+    const flash = window.__flash()
+    return Boolean(flash && typeof flash.mouseProbe === 'function')
+  }
+  window.__probe = () => {
+    const flash = window.__flash()
+    if (!flash || typeof flash.mouseProbe !== 'function') return 'unavailable'
+    return String(flash.mouseProbe())
+  }
+  window.__reset = () => {
+    const flash = window.__flash()
+    if (!flash || typeof flash.resetMouse !== 'function') return 'unavailable'
+    return String(flash.resetMouse())
+  }
+  window.__arm = (value) => {
+    const flash = window.__flash()
+    if (!flash || typeof flash.armFullscreen !== 'function') return 'unavailable'
+    return String(flash.armFullscreen(value))
+  }
+</script>
+</body>
+</html>
