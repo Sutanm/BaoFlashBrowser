@@ -42,7 +42,7 @@ const RULES = [
   },
   {
     // 窗口控制器：标签、工具栏、快捷键、弹窗、浮层、自愈全在这里接线。
-    match: [/^src\/main\/browser-window\.ts$/],
+    match: [/^src\/main\/browser-window(?:\.ts$|\/)/],
     tests: ALL
   },
   {

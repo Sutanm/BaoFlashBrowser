@@ -1,0 +1,290 @@
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import type { IpcMainInvokeEvent } from 'electron'
+import { browserChannels } from '../../shared/browser'
+import type { BrowserCommand } from '../../shared/browser'
+import { heartbeatChannels } from '../../shared/heartbeat'
+import * as engineRules from '../engine-rules'
+import { clearBookmarksData, clearEngineRulesData, clearHistoryData, queryHistoryData, removeHistoryVisitsData, setSetting } from '../storage'
+import { settingsChannels } from '../../shared/settings'
+import { ntpChannels } from '../../shared/ntp'
+import type { NtpCommand } from '../../shared/ntp'
+import { favoritesChannels } from '../../shared/favorites'
+import type { FavoritesCommand } from '../../shared/favorites'
+import { historyChannels } from '../../shared/history'
+import type { HistoryQuery } from '../../shared/history'
+import { importFlashPlugin } from '../flash-plugin'
+import { flashLoadedPath, flashStatus } from '../plugins'
+import { overlayChannels } from '../../shared/overlay'
+import { controllers, refreshAllWindows } from './controllers'
+import { fail } from './helpers'
+import { clearStoredSession } from './session'
+import type { WindowController } from './types'
+
+let registered = false
+
+function controllerFor(event: IpcMainInvokeEvent): WindowController | undefined {
+  const shell = controllers.get(event.sender.id)
+  if (shell) return shell
+  for (const controller of controllers.values()) {
+    if (controller.overlays.sender(event)) return controller
+    // 内部设置页（WebContentsView）：按"本窗口的标签表"认领，拖出窗口后仍然成立。
+    if (controller.ownsContents(event.sender.id)) return controller
+  }
+}
+
+/** 全局只注册一次命令通道，按发送者窗口路由；窗口关闭不注销该通道。 */
+export function registerBrowserIpc(): void {
+  if (registered) return
+  registered = true
+  /**
+   * 心跳回执：按**发送者 WebContents** 路由回它所属的窗口。
+   *
+   * 只有外壳文档带这个 preload（页面视图与共享浮层 guest 都没有），所以不需要额外的来源校验；
+   * 序号配对在 `HeartbeatMonitor` 里做，孤儿回执直接丢弃。
+   */
+  ipcMain.on(heartbeatChannels.pong, (event, seq: unknown) => {
+    if (typeof seq !== 'number') return
+    controllers.get(event.sender.id)?.heartbeatPong(seq)
+  })
+  /**
+   * 外壳首帧信号（preload 两次 rAF 后发出）。
+   *
+   * 与 pong 同一条来源假设：只有外壳文档带这个 preload。它只让本窗口的心跳结束冷启动期，
+   * 重复到达（崩溃自愈重载）是无害的。
+   */
+  ipcMain.on(heartbeatChannels.ready, (event) => {
+    controllers.get(event.sender.id)?.heartbeatReady()
+  })
+  ipcMain.handle(browserChannels.command, (event, command: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller) return fail('forbidden-sender')
+    return controller.run(event, command as BrowserCommand)
+  })
+  ipcMain.handle(overlayChannels.command, (event, command: unknown) =>
+    controllerFor(event)?.overlays.command(event, command) ?? false)
+
+  /**
+   * 内部设置页的窄通道（架构 §4 数据 + §3 IPC）。
+   *
+   * 和 `browser:command` 分开注册是刻意的：这个通道**只**接受内部页主帧，
+   * 外壳/叠加层/页面都拿不到它；反过来内部页也拿不到 `baoBrowser`。
+   */
+  ipcMain.handle(settingsChannels.read, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return undefined
+    return controller.internalSnapshot()
+  })
+  ipcMain.handle(settingsChannels.write, (event, payload: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) {
+      return { ok: false, code: 'forbidden-sender' }
+    }
+    const record = (payload ?? {}) as { key?: unknown; value?: unknown }
+    const outcome = setSetting(record.key, record.value)
+    if (outcome === 'invalid') return { ok: false, code: 'invalid-setting' }
+    if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
+    if (outcome === 'save-failed') return { ok: false, code: 'settings-save-failed' }
+    refreshAllWindows()
+    return { ok: true, snapshot: controller.internalSnapshot() }
+  })
+
+  /**
+   * 清除已保存的会话（设置页「数据」分区的分类清理）。
+   *
+   * 与设置写通道同构：只有本窗口的内部设置页主帧能调。返回 `false` 表示存储不可用
+   * 或写入失败（页面据此提示），不影响已打开的标签。
+   */
+  ipcMain.handle(settingsChannels.sessionClear, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    return clearStoredSession()
+  })
+
+  /**
+   * 清除全部收藏夹内容（分类清理的「收藏」档）。
+   *
+   * 收藏夹是**进程级**数据：清完要让每个窗口重新投影（星标/横条/面板），
+   * 并让每个窗口里的管理页收到一次新快照——否则界面会停在"还有收藏"的那一代数据上。
+   */
+  ipcMain.handle(settingsChannels.bookmarksClear, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    if (!clearBookmarksData()) return false
+    for (const item of controllers.values()) item.refreshBookmarks()
+    return true
+  })
+
+  ipcMain.handle(settingsChannels.historyClear, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    return clearHistoryData()
+  })
+
+  /**
+   * 设置页里的「管理收藏夹」入口（外观 → 收藏夹栏那张卡）。
+   *
+   * `setImmediate`：动作会让**发送方文档**所在的标签被顶掉（单例页切走），
+   * 先回 IPC 结果再切，否则回复会打在已经不在前台的帧上（与 NTP 的 `open-settings` 同一手法）。
+   */
+  ipcMain.handle(settingsChannels.openFavorites, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openFavoritesPage() })
+    return true
+  })
+
+  ipcMain.handle(settingsChannels.openHistory, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage() })
+    return true
+  })
+
+  /**
+   * 清除全部站点引擎规则（「数据」分区的第二档）。
+   *
+   * 与会话清理不同，这里不动标签：已打开的标签保持当前引擎，只把"来源"重新算成默认。
+   * 清完要让每个窗口重新投影一次，否则引擎胶囊会停在"站点已记住 Ruffle"上。
+   */
+  ipcMain.handle(settingsChannels.engineRulesClear, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    if (!clearEngineRulesData()) return false
+    refreshAllWindows()
+    for (const item of controllers.values()) item.refreshProjection()
+    return true
+  })
+
+  /**
+   * 忘记**一个站点**的引擎规则（设置页列表里的单行删除）。
+   *
+   * 发送者校验与「全部清除」同一条（`internalSender`：本窗口标签表 ∧ 主帧 ∧ `bao://settings`），
+   * 页面只能传 host 字符串，不能指定引擎或任意键——非空、长度上限之外一律拒绝。
+   * 语义与全部清除一致：只删规则表，已打开的标签不重载。
+   */
+  ipcMain.handle(settingsChannels.engineRuleForget, (event, host: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    if (typeof host !== 'string' || host.length === 0 || host.length > 253) return false
+    if (!engineRules.forget(host)) return false
+    refreshAllWindows()
+    for (const item of controllers.values()) item.refreshProjection()
+    return true
+  })
+
+  /**
+   * 新标签页的窄通道（`bao://newtab`）。
+   *
+   * 与设置页同构：只接受本窗口新标签页的主帧；设置页、外壳与网页都拿不到这个通道。
+   */
+  ipcMain.handle(ntpChannels.read, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.ntpSender(event)) return undefined
+    return controller.ntpSnapshot()
+  })
+  ipcMain.handle(ntpChannels.command, (event, command: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.ntpSender(event)) return { ok: false, code: 'forbidden-sender' }
+    return controller.runNtp(event, command as NtpCommand)
+  })
+
+  /**
+   * 收藏夹管理页的窄通道（`bao://favorites`）。
+   *
+   * 与设置页/新标签页同构：只接受本窗口管理页的主帧。`read` 不给快照以外的东西，
+   * `command` 只认那几种类型；两者的拒绝都是 `forbidden-sender`，页面据此显示一句通用文案。
+   */
+  ipcMain.handle(favoritesChannels.read, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.favoritesSender(event)) return undefined
+    return controller.favoritesSnapshot()
+  })
+  ipcMain.handle(favoritesChannels.command, (event, command: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.favoritesSender(event)) return { ok: false, code: 'forbidden-sender' }
+    return controller.runFavorites(command as FavoritesCommand)
+  })
+
+  // 历史记录：外壳飞窗与 `bao://history` 共用同一套受控数据合同。
+  ipcMain.handle(historyChannels.query, (event, input: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.historySender(event)) {
+      return { entries: [], reachedBeginning: true, storage: 'unavailable' }
+    }
+    const record = input && typeof input === 'object' ? input as HistoryQuery : {}
+    return queryHistoryData({
+      search: typeof record.search === 'string' ? record.search : undefined,
+      limit: typeof record.limit === 'number' ? record.limit : undefined,
+      before: typeof record.before === 'number' ? record.before : undefined,
+      beforeId: typeof record.beforeId === 'number' ? record.beforeId : undefined
+    })
+  })
+  ipcMain.handle(historyChannels.remove, (event, input: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.historySender(event) || !Array.isArray(input)) return false
+    return removeHistoryVisitsData(input.filter((id): id is number => typeof id === 'number'))
+  })
+  ipcMain.handle(historyChannels.clear, (event) => {
+    const controller = controllerFor(event)
+    return Boolean(controller?.historySender(event) && clearHistoryData())
+  })
+  ipcMain.handle(historyChannels.open, (event, id: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.historySender(event) || typeof id !== 'number') return false
+    return controller.openHistoryVisit(id)
+  })
+  ipcMain.handle(historyChannels.openPage, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.historySender(event)) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage() })
+    return true
+  })
+
+  /**
+   * Flash 插件状态 / 导入 / 定位（BYOP）。
+   *
+   * 只有内部设置页能调；对话框与调用哪个路径都由主进程决定（页面拿不到任意文件路径）。
+   * 导入只把文件复制到 `<userData>/flash/`，插件注册发生在下一次启动，所以结果里带
+   * `restartRequired`。「打开所在文件夹」只接受主进程自己解析出来的路径。
+   */
+  // 叠加层耗时度量（临时）：只有外壳能读，用来决定「悬停预热」是否值得。
+  ipcMain.handle(overlayChannels.metrics, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || controller.overlays.sender(event) !== 'shell') return undefined
+    return controller.overlays.metrics()
+  })
+  ipcMain.handle(overlayChannels.metricsReset, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || controller.overlays.sender(event) !== 'shell') return false
+    return controller.overlays.resetMetrics()
+  })
+  ipcMain.handle(settingsChannels.flashStatus, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return undefined
+    return flashStatus()
+  })
+  ipcMain.handle(settingsChannels.flashReveal, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return false
+    // 路径只来自主进程解析结果：页面传什么都不采信。
+    const status = flashStatus()
+    if (!status.found) return false
+    shell.showItemInFolder(status.path)
+    return true
+  })
+  ipcMain.handle(settingsChannels.flashImport, async (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.internalSender(event)) return { ok: false, code: 'forbidden-sender' }
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    const options: Electron.OpenDialogOptions = {
+      title: '选择 Flash 插件',
+      properties: ['openFile'],
+      filters: process.platform === 'win32'
+        ? [{ name: 'Flash 插件', extensions: ['dll'] }]
+        : [{ name: 'Flash 插件', extensions: ['so', 'dylib'] }]
+    }
+    const picked = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options)
+    if (picked.canceled || !picked.filePaths[0]) return { ok: false, code: 'cancelled' }
+    return importFlashPlugin(picked.filePaths[0], flashLoadedPath())
+  })
+}

@@ -1,41 +1,29 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell, WebContentsView, webContents } from 'electron'
+import { app, BrowserWindow, Menu, nativeTheme, screen, WebContentsView, webContents } from 'electron'
 import { backgroundSmoke as background, hiddenSmoke as hidden } from './automation'
 import type { Input, IpcMainInvokeEvent, MenuItemConstructorOptions, NavigationEntry, Rectangle, WebContents } from 'electron'
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isWebAddress, placeholderTitle, resolveNavigation, sameDocument } from './address'
 import { FlashPresenceCache, detectFlashContent } from './flash-probe'
 import { browserChannels, browserFailureText, BOOKMARK_BAR_HEIGHT, TAB_BAR_HEIGHT, TOOLBAR_HEIGHT } from '../shared/browser'
-import type { BrowserCommand, BrowserFailureCode, BrowserResult, BrowserSessionPrompt, BrowserState, BrowserTab, TabDropZone } from '../shared/browser'
+import type { BrowserCommand, BrowserResult, BrowserSessionPrompt, BrowserState, BrowserTab } from '../shared/browser'
 import { hostOf } from '../shared/engine'
 import { isSameSite, siteBoundary } from '../shared/site'
 import type { BrowserEngine, EngineSource } from '../shared/engine'
 import { HeartbeatMonitor } from './heartbeat'
-import type { HeartbeatStats } from './heartbeat'
 import { heartbeatChannels } from '../shared/heartbeat'
 import { getInternalSession, getPageSession, getShellSession } from './sessions'
 import { bindRuffleProtocol } from './ruffle'
 import { registerPageView } from './page-views'
 import * as engineRules from './engine-rules'
-import { addBookmarkData, bookmarkNodes, bookmarksExpanded, clearBookmarksData, clearEngineRulesData, clearHistoryData, clearSessionData, createBookmarkFolderData, historyUrlData, importBookmarksData, moveBookmarkData, queryHistoryData, recordHistoryVisitData, removeBookmarkData, removeHistoryVisitsData, setBookmarksExpanded, setSetting, settings as currentSettings, saveSession, storageStatus, updateBookmarkData, updateHistoryFaviconData, updateHistoryTitleData } from './storage'
-import { BOOKMARK_BAR_MODES, BOOKMARK_BAR_ROOT, childrenOf, expandedIds, isBookmarkableAddress, showsBookmarkBar } from '../shared/bookmarks'
+import { addBookmarkData, bookmarkNodes, createBookmarkFolderData, recordHistoryVisitData, removeBookmarkData, setBookmarksExpanded, setSetting, settings as currentSettings, updateBookmarkData, updateHistoryTitleData } from './storage'
+import { BOOKMARK_BAR_MODES, BOOKMARK_BAR_ROOT, isBookmarkableAddress, showsBookmarkBar } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
-import { decodeBookmarkFile } from '../shared/bookmark-import'
-import { bindInternalProtocol, FAVORITES_URL, HISTORY_URL, internalKindOf, internalTitles, internalUrls, isFavoritesUrl, isHistoryUrl, isInternalUrl, isNewTabUrl, isSettingsUrl, parseInternalAddress, SETTINGS_URL } from './internal-pages'
+import { bindInternalProtocol, FAVORITES_URL, HISTORY_URL, internalKindOf, internalTitles, internalUrls, isInternalUrl, isNewTabUrl, parseInternalAddress, SETTINGS_URL } from './internal-pages'
 import type { InternalKind } from './internal-pages'
-import { bookmarkBarModeLabels, settingsChannels } from '../shared/settings'
-import type { PrewarmMode, SettingsSnapshot } from '../shared/settings'
-import { ntpChannels } from '../shared/ntp'
-import type { NtpCommand, NtpCommandResult, NtpSnapshot } from '../shared/ntp'
+import { bookmarkBarModeLabels } from '../shared/settings'
+import type { PrewarmMode } from '../shared/settings'
 import { favoritesChannels } from '../shared/favorites'
-import type { FavoritesCommand, FavoritesCommandResult, FavoritesSnapshot } from '../shared/favorites'
-import { historyChannels } from '../shared/history'
-import type { HistoryQuery } from '../shared/history'
-import { importFlashPlugin } from './flash-plugin'
-import { flashLoadedPath, flashStatus } from './plugins'
 import { shellThemes, windowPalette } from '../shared/shell-theme'
-import type { ShellTheme } from '../shared/shell-theme'
-import { overlayChannels } from '../shared/overlay'
 import { createShellOverlays } from './shell-overlays'
 import type { PageFrame } from './shell-overlays'
 import { attachPopupChrome } from './popup-chrome'
@@ -45,219 +33,27 @@ import { tabRegistry } from './tab-registry'
 import type { TabLifecycleKind } from './tab-registry'
 import { CapabilityCallLog, validateCapabilityCall } from './capability-contract'
 import type { CapabilityTabSnapshot, CapabilityWorld } from './capability-contract'
-import { DEFAULT_PROFILE_ID, browserCodeFor, capabilityFailureText, isShellRef } from '../shared/capability'
-import type { ActionContext, CapabilityAction, CapabilityInvocation } from '../shared/capability'
-import { SESSION_VERSION, sessionTabCount } from '../shared/session'
+import { browserCodeFor, isShellRef } from '../shared/capability'
+import type { CapabilityAction, CapabilityInvocation } from '../shared/capability'
+import { sessionTabCount } from '../shared/session'
 import type { SessionSnapshot, SessionTab, SessionWindow } from '../shared/session'
+import { controllers, refreshAllWindows } from './browser-window/controllers'
+import { createEngineSwitch } from './browser-window/engine-switch'
+import { createWindowFavicons, faviconProjection } from './browser-window/favicons'
+import { currentTheme, fail, nextNoticeId, safe } from './browser-window/helpers'
+import { createInternalUi, expandedProjection } from './browser-window/internal-ui'
+import { recordClosedSessionWindow, releaseSessionHold, scheduleSessionSave, sessionIsQuitting, setSessionRestorePending } from './browser-window/session'
+import { authorizeShellCommand, toCapabilityInvocation, uiContext } from './browser-window/shell-commands'
+import { createTabTransfer, injectAdoptFault } from './browser-window/tearoff'
+import type { BrowserWindowOptions, Tab, WindowController } from './browser-window/types'
+
+export { registerBrowserIpc } from './browser-window/ipc'
+export { clearStoredSession, flushSession, holdSession, sessionRestorePending } from './browser-window/session'
+export type { BrowserWindowOptions } from './browser-window/types'
 
 const windowIcon = process.platform === 'win32'
   ? join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'assets', 'next-icon.ico')
   : undefined
-
-/**
- * 标签（架构 §3 主进程与窗口、页面）。
- *
- * `id` 是**全局**稳定业务 ID：跨窗口移动后不变，因此不能按窗口计数。
- * `host` 指向当前拥有该标签的窗口；事件回调只读取 `host`，跨窗口移动时无需重挂监听。
- * `binding` 是 WebContents 绑定代际，替换或销毁时递增，旧代际的迟到事件据此作废。
- */
-/**
- * 一次两阶段引擎切换的候选状态。
- *
- * 准备期间 `tab.view` / `tab.engine` 与账本里的绑定代际全部保持旧值；候选视图先按
- * `binding`（旧代际 + 1）绑定，事件在提交前因账本代际未变而全部作废。
- * 只有 `prepare` 成功且 token 仍是当前尝试时才允许提交；其余情况一律只清理候选。
- */
-interface EngineAttempt {
-  token: number
-  engine: BrowserEngine
-  source: EngineSource
-  view: WebContentsView
-  /** 候选视图将要使用的绑定代际（提交时由 `tabRegistry.commitReserved()` 生效）。 */
-  binding: number
-  cancelled: boolean
-  cancelSignal: Promise<'cancelled'>
-  cancel: () => void
-}
-
-interface Tab {
-  id: number
-  /** 休眠（丢弃）时为空：省掉一整个渲染进程，切回时按 lastUrl 重建。 */
-  view?: WebContentsView
-  // `binding` / `navigation` 代际不在标签上：由 `tabRegistry` 持有（A1-b），镜像字段已删除。
-  /**
-   * 导航代际：普通导航、重定向与同文档历史更新都会推进（由 	abRegistry.bumpNavigation() 推进）。
-   *
-   * 为什么它不在标签字段上：引擎切换的准备阶段旧页仍然可交互，用户可以在那时导航；
-   * 提交时必须比对代际，否则会把用户刚导航到的页面换回快照里的旧地址（2026-11-26 审计复现）。
-   * 代际只有一个权威（	abRegistry），标签上留一份副本迟早不一致。
-   */
-  error: string
-  failedUrl?: string
-  notice?: BrowserTab['notice']
-  initialTitle: string
-  /** 当前引擎；来源由 `sourceOf()` 按当前 URL 与站点规则**派生**，避免跨站导航后留下陈旧值。 */
-  engine: BrowserEngine
-  manualOverride: boolean
-  /** 固定标签：排在最左、只显示站点图标、不显示关闭按钮（架构 §3「标签操作」）。 */
-  pinned: boolean
-  /** 音频静音状态：存在标签上，引擎切换与崩溃重建后要迁移到新 WebContents。 */
-  muted: boolean
-  /** 两阶段引擎切换：正在准备的候选视图（提交前 `view`/`engine`/`binding` 仍是旧值）。 */
-  engineSwitch?: EngineAttempt
-  /**
-   * 内部页标记（架构 §3 外壳）：`newtab`（`bao://newtab`）或 `settings`（`bao://settings`）。
-   * 两种内部页同会话、不同 origin，因此「设置覆盖新标签页」可以就地导航。
-   * 内部页不参与引擎切换/站点规则/下载，也没有页面权限。
-   */
-  internal?: InternalKind
-  /** 休眠状态：视图已销毁，切回时重建。 */
-  discarded?: boolean
-  // 「保持活跃」不是标签字段：它是 `user` owner 的无期限活动租约（`activityLeases`）。
-  // `BrowserState.keepAwake` 由租约现算（见 `keptAwake()`），单一事实源在租约表里。
-  /** 休眠时展示用的缓存（视图没了就读不到）。 */
-  lastUrl?: string
-  lastTitle?: string
-  /**
-   * 最近一次**请求加载**的地址（`load()` 写入）。
-   *
-   * 与 `lastUrl`（休眠缓存）分开：文档还没提交时 `getURL()` 是空串，而库里/地址栏需要的
-   * 是"用户要去的那个地址"。没有它会出现两个真实故障（2026-11-26）：
-   * ① 地址栏回车后立刻被清空（投影 address 为空）→ 看起来"地址栏没反应"；
-   * ② 会话投影里出现 `url: ''` 的标签 → `sanitizeSession` 整条丢弃 → 整份载荷被拒
-   *   （`INVALID_PARAM`）。它只用于展示与恢复，**不参与加载决策**：`revive()` 仍走
-   *   `lastUrl`，导航永远以 `getURL()` 为准。
-   */
-  requestedUrl?: string
-  /**
-   * 该标签的第一个文档是网页，但它是从新标签页进来的：在最早一条历史按 Back 时回到
-   * `bao://newtab`（Chrome 里 NTP 就是历史第 0 项）。
-   *
-   * 为什么用标记而不是把 NTP 塞进历史：从新标签页进入网页要换 WebContents（内部会话
-   * 永不承载 http(s)，见 `leaveNewTab`），NTP 那条历史项留不下来。标记 + 重建 NTP 视图
-   * 是等效的替代，代价是页面状态随 Back 丢失（Forward 重新加载）。
-   */
-  fromNewTab?: boolean
-  /** 从新标签页 Back 回来后，Forward 要重开的网页地址。 */
-  newTabForwardUrl?: string
-  /**
-   * 站点图标（`data:` URL，Chromium 的 `FaviconTabHelper` 往标签图标里塞的那一份）。
-   *
-   * 只在**这个标签**还在那个站点时才更新：导航走了一半、图标后到，不能把新页面的图标
-   * 画成上一个站点的（见 `applyFavicon()`）。
-   */
-  favicon?: string
-  /**
-   * 收藏夹横条暂时**按住不收**：刚从新标签页离开、新页面还没提交。
-   *
-   * 为什么需要它：离开 NTP 要换 WebContents（`leaveNewTab`），而 `internal` 在导航**开始**
-   * 那一刻就清了，于是横条会比页面先消失——页面区域先变白、再出现内容，观感是"点了没反应"。
-   * Chromium 在 `DidFinishNavigation` 才 `UpdateBookmarkBarState(kTabState)`
-   * （`bookmark_bar_controller.cc:218-225`），即**新页面提交时**才收横条；这里用
-   * `did-navigate` / 失败 / 停止加载三个一次性事件还原同一语义。
-   */
-  barHold?: boolean
-  /** 进入后台的时刻（毫秒），用于 TTL 判定。 */
-  backgroundSince?: number
-  host?: TabHost
-}
-
-interface TabHost {
-  notify(tab: Tab): void
-  /** 按事件所属标签处理快捷键：跨窗移交后由新宿主处理（2026-11-23 审计 P1-4）。 */
-  shortcut(tab: Tab, input: Input): boolean
-  /**
-   * 在**当前宿主窗口**开一个新标签（无 features 的 `window.open` / `target=_blank`）。
-   *
-   * 必须由事件发生时的 `tab.host` 解析，而不是创建视图时捕获的窗口：标签可以跨窗口
-   * 移交，旧窗口也可能已经关闭。
-   */
-  openTab(url: string): void
-}
-
-interface WindowController extends TabHost {
-  readonly shellUrl: string
-  readonly flash: boolean
-  snapshot(): BrowserState
-  run(event: IpcMainInvokeEvent, command: BrowserCommand): BrowserResult | Promise<BrowserResult>
-  readonly overlays: ReturnType<typeof createShellOverlays>
-  detachTab(id: number): { tab: Tab; index: number } | undefined
-  adoptTab(tab: Tab, index?: number, options?: { wake?: boolean; activate?: boolean }): void
-  /** 心跳回执（主进程主动测外壳渲染线程是否还能干活）。 */
-  heartbeatPong(seq: number): void
-  /** 外壳报来首帧：冷启动结束，之后才按卡顿判据统计。 */
-  heartbeatReady(source?: string): void
-  /** `mainLag`：同一时段主进程自身事件循环最长卡顿（RTT 里也有它的一份）。 */
-  heartbeatStats(): HeartbeatStats & { mainLag: number }
-  /** 清空心跳样本（诊断/测试用）。 */
-  heartbeatReset(): void
-  isEmpty(): boolean
-  /** 标签数：拖动期判"最后一个标签不能拖出窗口"（见 `tearOffTab` 的守卫）。 */
-  tabCount(): number
-  /** 窗口仍可接收标签：未请求关闭、未进入关闭流程、未销毁。 */
-  isAlive(): boolean
-  /** 按事件所属标签处理快捷键：跨窗移交后由新宿主处理（2026-11-23 审计 P1-4）。 */
-  shortcut(tab: Tab, input: Input): boolean
-  bounds(): Rectangle
-  /** 拖动期跟随：把窗口左上角移到屏幕坐标（整数 DIP）。 */
-  moveTo(x: number, y: number): void
-  /** 跨窗口移交时新窗口该用的尺寸（DIP，见 `canonicalSize`）。 */
-  transferSize(): { width: number; height: number }
-  /** 拖动期跟随：临时置顶（松手/取消后复位）。 */
-  setTopmost(on: boolean): void
-  closeWindow(): void
-  /** 设置变化后重绘：标题栏 overlay 重新着色 + 重新投影（主题/默认引擎可能都变了）。 */
-  refreshSettings(): void
-  /** 设置变化后推给本窗口的内部页（`bao://settings` 用独立通道）。 */
-  broadcastSettings(): void
-  /** 该 WebContents 是否属于本窗口的标签（含内部页）。 */
-  ownsContents(contentsId: number): boolean
-  /** 内部设置页的可信判定：本窗口标签 ∧ 主帧 ∧ 文档 URL ∈ bao://settings/*。 */
-  internalSender(event: IpcMainInvokeEvent): boolean
-  /** 设置页里的「管理收藏夹」入口：打开/切到 `bao://favorites` 单例页。 */
-  openFavoritesPage(): void
-  /** 打开/切到 `bao://history` 单例页。 */
-  openHistoryPage(): void
-  /** 内部页读到的设置快照（含解析后的亮/暗）。 */
-  internalSnapshot(): SettingsSnapshot
-  /** 新标签页的可信判定：本窗口标签 ∧ 主帧 ∧ 文档 URL ∈ bao://newtab/*。 */
-  ntpSender(event: IpcMainInvokeEvent): boolean
-  /** 新标签页读到的状态（主题 + 设置子集 + 插件可用性）。 */
-  ntpSnapshot(): NtpSnapshot
-  /** 新标签页的窄命令：打开设置、在本标签导航、切换主题。 */
-  runNtp(event: IpcMainInvokeEvent, command: NtpCommand): NtpCommandResult
-  /** 收藏夹管理页的可信判定：本窗口标签 ∧ 主帧 ∧ 文档 URL ∈ bao://favorites/*。 */
-  favoritesSender(event: IpcMainInvokeEvent): boolean
-  /** 历史桥只接受外壳/quick 飞窗/本窗口 `bao://history` 主帧。 */
-  historySender(event: IpcMainInvokeEvent): boolean
-  /** visit id 由主进程回查 URL，再在前台新标签打开。 */
-  openHistoryVisit(id: number): boolean
-  /** 管理页读到的状态（全量收藏树 + 站点图标 + 主题 + 存储状态）。 */
-  favoritesSnapshot(): FavoritesSnapshot
-  /** 管理页的窄命令：打开、新建文件夹、改名、删除、移动、导入、展开状态。 */
-  runFavorites(command: FavoritesCommand): FavoritesCommandResult | Promise<FavoritesCommandResult>
-  /** 会话数据被用户清除：丢掉仍挂着的崩溃恢复提示（库里已经没有了）。 */
-  forgetSessionPrompt(): void
-  /** 规则/设置变化后重新投影（引擎来源胶囊要立刻按新规则重算）。 */
-  refreshProjection(): void
-  /** 收藏夹被整体清除后刷新：外壳投影 + 本窗口管理页的新快照。 */
-  refreshBookmarks(): void
-  /**
-   * 冒烟诊断：每个标签的**实际**视图、绑定代际与未提交候选。
-   *
-   * 只用于验证「提交/回退/清理」的真实现场；不进入 `BrowserState` 投影，也不经过 IPC。
-   */
-  debugState(): Array<{
-    id: number
-    engine: BrowserEngine
-    binding: number
-    /** 主文档导航代际：断言"哪些事件真的推进了它"（子 frame 不该推进）。 */
-    navigation: number
-    viewId?: number
-    viewAlive: boolean
-    pendingEngine?: BrowserEngine
-  }>
-}
 
 /**
  * 共享进程模式：浮层由外壳 `window.open` 产生并复用外壳的渲染进程。
@@ -289,60 +85,10 @@ function overlayPrewarmPolicy(): PrewarmMode {
   return currentSettings().overlayPrewarm
 }
 
-export interface BrowserWindowOptions {
-  shellUrl: string
-  /** 页面视图启用 PPAPI 插件（架构 §3 引擎）。 */
-  flash?: boolean
-  /** 未检测到插件时的期望路径（用于界面提示）。 */
-  flashHint?: string
-  /** 接管一个已存在的标签（跨窗口移动）。 */
-  adopt?: Tab
-  /** 首个标签打开的地址（命令行参数）。 */
-  initialAddress?: string
-  /**
-   * 崩溃恢复：上次没有正常退出时留下的会话。
-   *
-   * 传进来只是**挂起**，窗口不会自动恢复——外壳顶部显示提示条，等用户点
-   * 「恢复标签页」才真的把标签建出来（Chrome 的「恢复页面」气泡语义）。
-   * 未决定之前会话不写盘，否则 800 ms 后的一次自动保存就会把待恢复的会话覆盖掉。
-   */
-  crashSession?: SessionSnapshot
-  /**
-   * 启动即恢复的会话：设置项 `session.startup = continue` 时由 `index.ts` 传入。
-   *
-   * 与 `crashSession` 互斥——这是用户主动选择的「继续上次会话」，不需要再问一次。
-   */
-  initialSession?: SessionSnapshot
-  adoptIndex?: number
-  x?: number
-  y?: number
-  width?: number
-  height?: number
-  /**
-   * 窗口左上角就是给定的 `x`/`y`，只夹尺寸、不再做「别盖住落点」的平移。
-   *
-   * 拖动期的跟随窗口必须准确定位：`placeWindow` 默认会再往左上挪 120/16，跟随窗口出现
-   * 的那一帧就会跳一下，而它此后每帧都按同一个锚点跟手（`moveTo`），这一跳会一直留着。
-   */
-  anchored?: boolean
-}
-
 const TAB_LOAD_FAILED = '页面加载失败'
 const TAB_CRASHED = '页面已停止响应，点击重新加载恢复'
 /** 撤销关闭的保留条目数（架构 §3「撤销关闭」；只留导航栈，不留进程）。 */
 const CLOSED_TAB_LIMIT = 10
-/**
- * 两阶段引擎切换：候选视图等待「加载完成」的上限。
- *
- * 这不是成功判据（成功只认 did-finish-load），只是防止页面永远不触发加载事件时
- * 把标签卡在准备态；超时按准备失败处理，旧视图继续可用。
- */
-const ENGINE_PREPARE_TIMEOUT_MS = 15_000
-
-type EnginePrepareOutcome =
-  | { status: 'prepared' }
-  | { status: 'degraded'; url: string }
-  | { status: 'failed'; reason: string }
 
 /** 关闭标签时保留的恢复数据：E39 的 `getAllEntries()/restore()` 导航栈，以及引擎。 */
 interface ClosedTab {
@@ -358,8 +104,6 @@ interface ClosedTab {
   lastUrl?: string
 }
 
-const controllers = new Map<number, WindowController>()
-
 /**
  * 统一能力层的调用记录（A1-c）。进程级单例：审计要看的是"整个浏览器发生过什么"，
  * 不是"某个窗口发生过什么"。A5 的审计导出会在这里接。
@@ -367,200 +111,8 @@ const controllers = new Map<number, WindowController>()
 const capabilityCalls = new CapabilityCallLog()
 /** 全局标签 ID 序列：跨窗口唯一（架构 §3「每个标签有稳定业务 ID」）。 */
 let nextTabId = 1
-let nextNoticeId = 1
 
-/* ------------------------------------------------------------------ *
- * 会话恢复（M2）：每个窗口把自己的标签投影登记到这张表，节流后整份写入业务库。
- *
- * 为什么表在模块级而不是窗口内：会话是**进程级**数据（一次启动的多个窗口要一起写），
- * 而窗口会在退出过程中一个个销毁——表跟着窗口走，最后一个窗口关闭时就写不出完整会话了。
- * ------------------------------------------------------------------ */
-
-/** 写盘节流：标题/加载状态会高频变化，但会话只需"最近的样子"。 */
-const SESSION_SAVE_DEBOUNCE_MS = 800
-
-/* ------------------------------------------------------------------ *
- * 站点图标（favicon）缓存
- *
- * 进程级共享：同一个图标地址被多少个窗口/标签用到，都只该抓一次。
- *
- * **两张表的键域是刻意分开的**（2026-11-28 审计 P2）：
- * - `iconByUrl`：键 = **图标 URL**，只用于抓取去重。同一个站点下不同页面可以用不同图标
- *   （`<link rel=icon>` 完全可能指到别处），按 origin 去重会把 A 页的图标画到 B 页上；
- * - `originFavicons`：键 = **站点 origin**，只用于投影给外壳——收藏夹横条/面板拿到的是
- *   "一条书签的地址"，它只会算 origin，所以这张表必须按 origin 存。
- *
- * 旧实现把两者混在一起（用 `undefined` 当"在飞"占位）：一次瞬时失败会在 origin 表里留下
- * 永久 `undefined` 占位，`has()` 之后永远为真 → 该站点的图标再也不会重试。现在
- * **值表只放成功值，失败只清在飞表**，一次网络抖动不会变成永久结论。
- * ------------------------------------------------------------------ */
-
-/** `图标 URL → data URL`（只放成功值）。 */
-const iconByUrl = new Map<string, string>()
-/** 在飞的图标请求：同一 URL 只发一次，失败即摘除（下一轮还能重试）。 */
-const iconInflight = new Map<string, Promise<string | undefined>>()
-/**
- * `origin → 图标 data URL`：投影给外壳用（收藏夹横条/面板按书签地址查）。
- *
- * 只保留真的拿到的那些——没图标的站点不进投影，界面就不画占位方块。
- */
-const originFavicons = new Map<string, string>()
-/** 在飞的**按站点**请求（书签兜底路径：`<origin>/favicon.ico`）。 */
-const originInflight = new Map<string, Promise<string | undefined>>()
-/** 缓存上限：几百个站点的 data URL 也就几十 KB，超了整表丢掉重来（比 LRU 简单且够用）。 */
-const FAVICON_CACHE_LIMIT = 256
-/** 图标大小上限：`favicon.ico` 可以到几百 KB，标签上那 16px 不需要。 */
-const FAVICON_MAX_BYTES = 64 * 1024
-/** 抓取超时：图标是装饰，卡住不能拖累标签。 */
-const FAVICON_TIMEOUT_MS = 5_000
-
-/**
- * 按**魔数**认图片类型（不信 `Content-Type`）。
- *
- * 老站点（以及一堆 404 兜底页）把 `favicon.ico` 发成 `text/plain` /
- * `application/octet-stream` / `text/html`：按响应头判断就永远拿不到图标。反过来，
- * 认不出的字节必须丢弃——宁可没有图标，也不要往 `<img>` 里塞 HTML 或半张损坏的位图。
- */
-function sniffImageType(bytes: Buffer): string | undefined {
-  const ascii = (start: number, end: number): string => bytes.subarray(start, end).toString('latin1')
-  if (bytes.length >= 8 && bytes[0] === 0x89 && ascii(1, 4) === 'PNG') return 'image/png'
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
-  if (bytes.length >= 4 && ascii(0, 3) === 'GIF') return 'image/gif'
-  if (bytes.length >= 4 && bytes[0] === 0 && bytes[1] === 0 && (bytes[2] === 1 || bytes[2] === 2) && bytes[3] === 0) {
-    // `.ico`：浏览器认 `image/x-icon`（`image/vnd.microsoft.icon` 同样可以）。
-    return 'image/x-icon'
-  }
-  if (bytes.length >= 2 && ascii(0, 2) === 'BM') return 'image/bmp'
-  if (bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp'
-  const head = bytes.subarray(0, 512).toString('utf8').trimStart()
-  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml'
-  return undefined
-}
-
-const sessionWindows = new Map<number, SessionWindow>()
-let sessionTimer: ReturnType<typeof setTimeout> | undefined
-/** 退出中：此时窗口接连关闭，会话按"关闭前的样子"保留，不再逐个窗口删除。 */
-let sessionQuitting = false
-/**
- * 崩溃会话还没被用户回答（恢复/忽略）时为 true：这期间**不写盘**。
- *
- * 不挂起的话，启动后第一次 `publish()` 的 800 ms 节流写就会用"空白新标签页"覆盖掉
- * 待恢复的会话——提示条还在，内容已经没了。
- */
-let sessionHeld = false
-/**
- * 崩溃恢复提示「还没被回答」时为 true（模块级，跨窗口）。
- *
- * 为什么不能用窗口内的 `crashSession` 判断：用户可以直接关掉带提示的窗口——那一刻
- * `crashSession` 随窗口销毁，但磁盘上那份待恢复会话**一条都没少**。退出时若据此写
- * `clean`，下次启动就不再提示，随后一次写盘就把原 URL 覆盖没了（2026-11-26 审计）。
- */
-let restorePromptPending = false
-
-/** 是否有待恢复会话仍在等用户决定（`index.ts` 的退出标记据此决定写 `pending` 还是 `clean`）。 */
-export function sessionRestorePending(): boolean {
-  return restorePromptPending
-}
-
-function writeSessionNow(): void {
-  if (sessionTimer) {
-    clearTimeout(sessionTimer)
-    sessionTimer = undefined
-  }
-  // 挂起期间一个字节都不写：磁盘上那份崩溃会话是用户接下来可能恢复的唯一来源。
-  if (sessionHeld) return
-  const snapshot: SessionSnapshot = {
-    version: SESSION_VERSION,
-    savedAt: Date.now(),
-    windows: [...sessionWindows.values()]
-  }
-  // 没有窗口（例如刚启动就被关闭的自动化窗口）时不写：写入空会话等于把上次的会话清掉。
-  if (snapshot.windows.length === 0) return
-  // 投影侧已经把「不可恢复的标签」滤掉了（见 `sessionWindowSnapshot()`），所以这里数的
-  // 就是**校验后的**数量：与 `writeSession()` 的判据同源，不会出现"有标签但全被拒"。
-  const tabCount = snapshot.windows.reduce((total, window) => total + window.tabs.length, 0)
-  if (tabCount === 0) {
-    /**
-     * 本次**没有任何可恢复的标签**（典型：只开着设置页，它不落盘；或唯一那个标签还停在
-     * 首帧前的空地址上）。
-     *
-     * 这里不能"什么都不做"：`writeSession()` 会以「载荷未通过校验」拒绝空投影，磁盘上那份
-     * 旧会话原样留下，下次启动就会提示恢复用户早就关掉的标签（2026-11-26 审计）。
-     * 正确语义是**清掉**它——「没有可恢复的标签」和「保存失败」必须能区分。
-     */
-    if (!clearSessionData()) {
-      console.error('[session] 会话已空，但旧载荷清除失败；下次启动可能重现已关闭的标签。')
-    }
-    return
-  }
-  saveSession(snapshot)
-}
-
-/** 登记某个窗口的最新投影，并按节流写盘。 */
-function scheduleSessionSave(shellContentsId: number, snapshot: SessionWindow): void {
-  sessionWindows.set(shellContentsId, snapshot)
-  if (sessionQuitting || sessionHeld || sessionTimer) return
-  sessionTimer = setTimeout(() => {
-    sessionTimer = undefined
-    if (!sessionQuitting) writeSessionNow()
-  }, SESSION_SAVE_DEBOUNCE_MS)
-  sessionTimer.unref?.()
-}
-
-/**
- * 用户已经回答崩溃恢复提示：解除挂起，并把当前状态立刻写回（覆盖掉磁盘上的崩溃会话）。
- *
- * 立即写而不是等节流，是为了让"忽略"真的生效：下次启动不该再提示同一份会话。
- */
-function releaseSessionHold(): void {
-  if (!sessionHeld) return
-  sessionHeld = false
-  writeSessionNow()
-}
-
-/** 挂起会话写盘（`index.ts` 在把崩溃会话交给窗口之前调用）。 */
-export function holdSession(): void {
-  sessionHeld = true
-  // 挂起要连**排队中的**写盘一起取消，否则刚挂起就被一次迟到的节流写穿透。
-  if (sessionTimer) {
-    clearTimeout(sessionTimer)
-    sessionTimer = undefined
-  }
-}
-
-/**
- * 清除已保存的会话（设置页「数据」分区的分类清理）。
- *
- * 三件事缺一不可：
- * 1. 删库里的会话载荷与退出标记（`clearSessionData`）；
- * 2. 挂起本次运行的会话记录——否则 800 ms 后的一次节流写会把当前标签又写回去，
- *    用户看到"清除了但还在"；
- * 3. 清掉仍挂着的崩溃恢复提示：那份会话在内存里，留着会出现"库里已删、按钮还在"的矛盾。
- *
- * 返回 false 只表示存储不可用或写入失败（UI 据此提示），不影响正在浏览的标签。
- */
-export function clearStoredSession(): boolean {
-  if (!clearSessionData()) return false
-  holdSession()
-  for (const controller of controllers.values()) controller.forgetSessionPrompt()
-  return true
-}
-
-/**
- * 立即写盘并在退出期间冻结会话（`index.ts` 在 `before-quit` 调用）。
- *
- * 冻结是必要的：随后的窗口 `closed` 会逐个到达，若那时仍按"窗口关闭即删除"处理，
- * 最终写出的会话会越来越少，用户重启后只能看到最后关闭的那个窗口。
- */
-export function flushSession(): void {
-  sessionQuitting = true
-  writeSessionNow()
-}
-
-function fail(code: BrowserFailureCode): BrowserResult {
-  return { ok: false, code, message: browserFailureText[code] }
-}
-
+const { tearOffTab, runDragFollow, onSourceClosed, traceDragFollow, diagnostics } = createTabTransfer(createBrowserWindow)
 
 /**
  * 解析 window.open 的 features（归档审计 P2：「弹窗窗口固定 1024×768」）。
@@ -577,28 +129,6 @@ function popupSize(details: { features?: string }): { width: number; height: num
   const x = read('left') ?? read('screenx') ?? read('x')
   const y = read('top') ?? read('screeny') ?? read('y')
   return { width, height, x, y }
-}
-
-// 地址解析、占位标题、同文档判定在 `./address`（纯函数 + 单测）：它们的边界值得被单独钉住，
-// 而不是靠 30 个 smoke 文件才发现改错了。
-
-/**
- * 站点近似（M1 用「注册域」的最后两段）。
- *
- * 4399 的启动链跨子域（`news.4399.com` → `my.4399.com`），按源严格比较会误拒；
- * 多段公共后缀（`co.uk` 等）与 IP 字面量的边界情况留待 M2 用 PSL 处理。
- */
-function currentTheme(): ShellTheme {
-  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
-}
-
-/** 崩溃或销毁后的 WebContents 上部分读取会抛错，投影一律降级为默认值。 */
-function safe<T>(read: () => T, fallback: T): T {
-  try {
-    return read()
-  } catch {
-    return fallback
-  }
 }
 
 /**
@@ -699,15 +229,25 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   const recentlyClosed: ClosedTab[] = []
   let active: Tab | undefined
   let revision = 0
-  /** 两阶段引擎切换的尝试序号：只有当前尝试允许提交。 */
-  let engineSequence = 0
   let closing = false
   /** 已经收到 `close`（窗口正在关闭）：此时不能再把标签回挂进来。 */
   let closeRequested = false
   /** 崩溃会话：用户点「恢复」之前一直挂着，不自动建标签。 */
   let crashSession = options.crashSession
-  // 有待恢复会话 = 提示待回答（跨窗口；见模块级 `restorePromptPending`）。
-  if (crashSession) restorePromptPending = true
+  if (crashSession) setSessionRestorePending(true)
+
+  const { switchEngine, cancelEngineSwitch, syncAttemptMount } = createEngineSwitch({
+    window, overlays, tabs, activeTab: () => active, state, publish, pageBounds, layout,
+    createPageView, navigationOf, bind, focusContents, applyMuted, revive
+  })
+
+  const {
+    internalSnapshot, favoritesSnapshot, broadcastSettings, ownsContents, internalSender,
+    ntpSender, favoritesSender, historySender, openHistoryVisit, runFavorites, ntpState, runNtp
+  } = createInternalUi({
+    window, shellUrl, overlays, tabs, plugins, flashHint: options.flashHint, isClosing: () => closing,
+    publishBookmarks, openUrlInNewTab, openSettingsTab, navigateTab
+  })
 
   /** 崩溃恢复气泡的投影；没有待决会话时为空（气泡随之消失）。 */
   function sessionPromptOf(): BrowserSessionPrompt | undefined {
@@ -901,54 +441,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     overlays.publish(snapshot)
     // 会话投影跟着外壳投影走：标题、地址、置顶、保持活跃任何一处变化都会在这里被登记，
     // 实际写盘由 `scheduleSessionSave()` 节流。
-    if (!sessionQuitting) scheduleSessionSave(shellContentsId, sessionWindowSnapshot())
+    if (!sessionIsQuitting()) scheduleSessionSave(shellContentsId, sessionWindowSnapshot())
   }
-
-  /** 内部页读到的快照：设置 + **解析后**的亮/暗 + 存储状态 + 插件可用性 + 版本信息。 */
-  function internalSnapshot(): SettingsSnapshot {
-    return {
-      settings: currentSettings(),
-      theme: currentTheme(),
-      storage: storageStatus(),
-      flash: plugins,
-      runtime: { app: app.getVersion(), electron: process.versions.electron, chromium: process.versions.chrome },
-      // 站点规则按 host 排序后投影：UI 只负责渲染，顺序稳定才不会每次刷新都跳动。
-      engineRules: Object.entries(engineRules.rules())
-        .map(([host, engine]) => ({ host, engine }))
-        .sort((left, right) => left.host.localeCompare(right.host))
-    }
-  }
-
-  /**
-   * 收藏夹管理页（`bao://favorites`）读到的快照。
-   *
-   * 与外壳那份投影同一代数据（`bookmarkNodes()` 就是内存里那份全量树），额外带上
-   * 站点图标表与主题：管理页要画图标、要跟着系统主题变色，而它拿不到 `baoBrowser`，
-   * 也就没法像外壳那样从别处取这两样东西。
-   */
-  function favoritesSnapshot(): FavoritesSnapshot {
-    return {
-      bookmarks: bookmarkNodes(),
-      favicons: faviconProjection(),
-      theme: currentTheme(),
-      storage: storageStatus(),
-      expanded: expandedProjection()
-    }
-  }
-
-  /**
-   * 展开状态的投影：只留库里真实存在的**文件夹** id。
-   *
-   * 过滤放在投影这一层（而不是每次写入时清理）：文件夹被删掉以后残留的 id 不会再被任何界面
-   * 用到，读到的人也不会因为它去展开一个不存在的节点。
-   */
-  function expandedProjection(): string[] | undefined {
-    const stored = bookmarksExpanded()
-    if (!stored) return undefined
-    const folders = bookmarkNodes().filter((node) => node.kind === 'folder')
-    return expandedIds(new Set(stored), folders)
-  }
-
   function notify(tab: Tab): void {
     if (!tabs.includes(tab)) return
     if (active === tab) layout()
@@ -1297,199 +791,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     tabRegistry.bumpNavigation(tab.id)
   }
 
-  /**
-   * 给视图装事件。`generation` 缺省时取**当前**代际。
-   *
-   * 注意顺序：先 `ensureRegistered` 再读代际。写成参数默认值 `binding = bindingOf(tab)`
-   * 会在登记之前求值（未登记 → 0），之后 `live()` 永远为假——又是一次静默丢事件。
-   */
-  /**
-   * 抓一个图标并内联成 `data:` URL（抓不到返回 `undefined`）。
-   *
-   * 三个真实约束：
-   * 1. **类型靠**字节**判断，不信 `Content-Type`**。大量老站点（以及一堆 404 兜底页）把
-   *    `favicon.ico` 发成 `text/plain` / `application/octet-stream` / `text/html`，
-   *    按响应头一票否决就永远拿不到图标。这里读回字节后按魔数认（PNG/JPEG/GIF/ICO/BMP/WEBP/SVG）。
-   * 2. **大小上限**：`favicon.ico` 可以是多尺寸的大文件（几百 KB 很常见），标签上只有 16px；
-   *    超限直接丢。这也是"老站点抓着抓着就崩"的同类问题——别把任意字节塞进渲染进程。
-   * 3. **认不出的字节一律丢弃**：宁可没有图标，也不要 `<img>` 里挂一段 HTML/脚本。
-   */
-  async function fetchFavicon(url: string): Promise<string | undefined> {
-    try {
-      const response = await pageSession.fetch(url, { signal: AbortSignal.timeout(FAVICON_TIMEOUT_MS) })
-      if (!response.ok) return undefined
-      // 先看服务端声明的长度：超大图标连读都不用读。
-      // 旧实现是 `arrayBuffer()` 之后才判上限——64 KiB 只约束了"接受"，没约束"读取"，
-      // 一个异常大的响应会被完整拉进主进程内存（2026-11-28 审计 P2）。
-      const declared = Number(response.headers.get('content-length') ?? '')
-      if (Number.isFinite(declared) && declared > FAVICON_MAX_BYTES) return undefined
-      const body = response.body
-      if (!body) return undefined
-      const reader = body.getReader()
-      const chunks: Buffer[] = []
-      let total = 0
-      try {
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (!value || value.byteLength === 0) continue
-          total += value.byteLength
-          // 边读边数：超限立刻取消，内存里最多留 FAVICON_MAX_BYTES。
-          if (total > FAVICON_MAX_BYTES) {
-            await reader.cancel().catch(() => {})
-            return undefined
-          }
-          chunks.push(Buffer.from(value))
-        }
-      } finally {
-        try { reader.releaseLock() } catch { /* 已取消/已结束：无所谓 */ }
-      }
-      const bytes = Buffer.concat(chunks, total)
-      if (bytes.byteLength === 0) return undefined
-      const type = sniffImageType(bytes)
-      if (!type) return undefined
-      return `data:${type};base64,${bytes.toString('base64')}`
-    } catch {
-      // 超时/网络失败：图标缺失是常态，不是故障，不抛也不写日志。
-      return undefined
-    }
-  }
-
-  /**
-   * 抓一次图标：`iconByUrl` 记忆 + `iconInflight` 单飞。
-   *
-   * **失败不写记忆**：旧实现用 `undefined` 占位并把失败也"缓存"下来，于是同站点一次抖动
-   * 就等于永久没有图标（2026-11-28 审计 P2）。
-   */
-  function loadIcon(url: string): Promise<string | undefined> {
-    const cached = iconByUrl.get(url)
-    if (cached) return Promise.resolve(cached)
-    const inflight = iconInflight.get(url)
-    if (inflight) return inflight
-    if (iconByUrl.size >= FAVICON_CACHE_LIMIT) iconByUrl.clear()
-    const task = fetchFavicon(url)
-      .then((dataUrl) => {
-        if (dataUrl) iconByUrl.set(url, dataUrl)
-        return dataUrl
-      })
-      .finally(() => {
-        if (iconInflight.get(url) === task) iconInflight.delete(url)
-      })
-    iconInflight.set(url, task)
-    return task
-  }
-
-  /**
-   * 抓一个站点图标并投给标签（Chromium 的 `FaviconTabHelper` + `FaviconService` 的简化版）。
-   *
-   * 三个真实约束：
-   * 1. **按图标 URL 去重**：页面会因为 `<link rel=icon>`、`/favicon.ico` 回落等原因多次上报，
-   *    同一地址只抓一次（见 `loadIcon`）；
-   * 2. **只在还是同一份文档时应用**：图标是异步来的，等它回来时标签可能已经导航走了——
-   *    只比 origin 不够，同源换页（SPA 或普通导航）会把上一页的图标画到新页面上。
-   *    所以冻结 `binding + navigation` 两个代际，回来时对不上就不投给标签（2026-11-28 审计 P2）；
-   * 3. **投影按站点存**：收藏夹拿到的是"一条书签的地址"，它只会算 origin——所以
-   *    `originFavicons` 的键必须是**页面**的 origin，而不是图标自己所在的 origin
-   *    （图床/CDN 上的图标否则永远进不了收藏夹投影）。
-   *
-   * 抓取走**页面会话**（`pageSession.fetch`），所以 cookie/代理/证书策略与实际页面一致；
-   * 不新开无痕会话，也不碰 `net.fetch` 的进程级默认。
-   */
-  async function applyFavicon(tab: Tab, url: string): Promise<void> {
-    let iconOrigin = ''
-    try {
-      iconOrigin = new URL(url).origin
-    } catch {
-      return
-    }
-    if (!iconOrigin || iconOrigin === 'null') return
-    const pageUrl = safe(() => (tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents.getURL() : ''), '')
-    let pageOrigin = ''
-    try {
-      pageOrigin = pageUrl ? new URL(pageUrl).origin : ''
-    } catch {
-      pageOrigin = ''
-    }
-    const fence = { binding: bindingOf(tab), navigation: navigationOf(tab) }
-    const dataUrl = await loadIcon(url)
-    if (!dataUrl) return
-    // 站点 → 图标：这一层与"这一页还在不在"无关，抓到了就该给收藏夹用。
-    if (pageOrigin && pageOrigin !== 'null') originFavicons.set(pageOrigin, dataUrl)
-    if (/^https?:\/\//i.test(pageUrl)) updateHistoryFaviconData(pageUrl, dataUrl)
-    // 文档换过、视图重建过、或已经换了宿主窗口：这个图标不属于当前页面。
-    if (bindingOf(tab) !== fence.binding || navigationOf(tab) !== fence.navigation) return
-    if (!tab.view || tab.view.webContents.isDestroyed()) return
-    if (tab.favicon === dataUrl) return
-    tab.favicon = dataUrl
-    tab.host?.notify(tab)
-  }
-
-  /**
-   * 收藏夹条目的站点图标：**按站点抓 `<origin>/favicon.ico`**。
-   *
-   * 书签里的地址可能从来没被打开过（手动添加、以后从别的浏览器导入），它们的图标只能由主
-   * 进程去要——这是 Chromium `FaviconService` 的兜底路径（先查缓存，没有就按
-   * `/favicon.ico` 抓一次）。抓到就 `publish()`，收藏夹横条与面板随之补上图标。
-   */
-  async function ensureBookmarkFavicon(url: string): Promise<void> {
-    let origin = ''
-    try {
-      origin = new URL(url).origin
-    } catch {
-      return
-    }
-    if (!origin || origin === 'null') return
-    // 已经有值就不必再抓。注意**只看值表**：旧实现把 `undefined` 占位也当成"查过了"，
-    // 一次瞬时失败之后这个站点就再也不会重试（2026-11-28 审计 P2）。
-    if (originFavicons.has(origin)) return
-    const inflight = originInflight.get(origin)
-    if (inflight) {
-      await inflight
-      return
-    }
-    if (originFavicons.size >= FAVICON_CACHE_LIMIT) originFavicons.clear()
-    const iconUrl = `${origin}/favicon.ico`
-    const task = loadIcon(iconUrl)
-      .then((dataUrl) => {
-        if (!dataUrl) return dataUrl
-        originFavicons.set(origin, dataUrl)
-        publish()
-        return dataUrl
-      })
-      .finally(() => {
-        if (originInflight.get(origin) === task) originInflight.delete(origin)
-      })
-    originInflight.set(origin, task)
-    await task
-  }
-
-  /**
-   * 给**所有**收藏夹网址补图标（串行：一个站点一次，别在启动瞬间打满连接）。
-   *
-   * 单飞：上一轮还没跑完时直接返回——每加一条收藏就重扫一遍会让"加书签"变成一串重复请求。
-   *
-   * 注意这里是 `faviconSweep = ……finally(清空)` 而不是 `??= (async () => { …… finally { 清空 } })()`：
-   * 没有 await 的路径（收藏全是文件夹、或全部命中缓存）会在**赋值之前**就执行 finally，
-   * 于是 `faviconSweep` 被写回一个"已完成的 promise"并永远为真——之后每次调用都被当成
-   * in-flight 直接返回，图标再也不抓（2026-11-26 实测就是这样一直没图标）。
-   */
-  let faviconSweep: Promise<void> | undefined
-  function ensureBookmarkFavicons(): void {
-    if (faviconSweep) return
-    faviconSweep = (async () => {
-      for (const node of bookmarkNodes()) {
-        if (node.kind === 'url' && node.url) await ensureBookmarkFavicon(node.url)
-      }
-    })().catch(() => {}).finally(() => { faviconSweep = undefined })
-  }
-
-  /** 有图标的站点（`origin → data URL`）。只投影真的拿到的，界面查不到就画通用页形。 */
-  function faviconProjection(): Record<string, string> {
-    const out: Record<string, string> = {}
-    for (const [origin, dataUrl] of originFavicons) if (dataUrl) out[origin] = dataUrl
-    return out
-  }
-
+  const { applyFavicon, ensureBookmarkFavicons } = createWindowFavicons(pageSession, publish, bindingOf, navigationOf)
   /** 每个页面视图的 DevTools 摘挂绑定（`contents.id → 解绑`）：重复绑定前先摘掉旧的。 */
   const devToolsSurfaceBindings = new Map<number, () => void>()
   /**
@@ -1589,7 +891,12 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     contents.on('devtools-opened', onOpened)
     contents.on('devtools-closed', onClosed)
   }
-
+  /**
+   * 给视图装事件。`generation` 缺省时取**当前**代际。
+   *
+   * 注意顺序：先 `ensureRegistered` 再读代际。写成参数默认值 `binding = bindingOf(tab)`
+   * 会在登记之前求值（未登记 → 0），之后 `live()` 永远为假——又是一次静默丢事件。
+   */
   function bind(tab: Tab, view: WebContentsView, generation?: number): void {
     ensureRegistered(tab)
     const binding = generation ?? bindingOf(tab)
@@ -1852,7 +1159,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const session = crashSession
     if (!session) return
     crashSession = undefined
-    restorePromptPending = false
+    setSessionRestorePending(false)
     // 气泡视图由叠加层持有：回答路径已经收起过（`shell-overlays` 的 `answerBubble`），
     // 这里再收一次是为了命令通道（`restore-session`）也走同一套收尾。
     overlays.hideBubble()
@@ -1866,7 +1173,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   function dismissCrashSession(): void {
     if (!crashSession) return
     crashSession = undefined
-    restorePromptPending = false
+    setSessionRestorePending(false)
     overlays.hideBubble()
     releaseSessionHold()
     publish()
@@ -1882,7 +1189,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   function forgetSessionPrompt(): void {
     if (!crashSession) return
     crashSession = undefined
-    restorePromptPending = false
+    setSessionRestorePending(false)
     overlays.hideBubble()
     publish()
     layout()
@@ -2455,336 +1762,6 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   /**
-   * 引擎切换（两阶段）：先准备候选视图并等它**真的加载完成**，成功后才提交；
-   * 开始新的切换、崩溃重建、休眠、关闭或跨窗口移交都会取消未提交的候选。
-   *
-   * 结果语义（与文案一一对应）：
-   * - `ok`：已提交。若导航栈恢复不了但已用当前地址重开，会带一条 notice（“已切换但降级”），
-   *   不会声称回退；
-   * - `engine-switch-failed`：**未提交**，旧视图/引擎/代际全部保持不变；
-   * - `engine-switch-cancelled`：被新请求/关闭/移交取代，只清理候选。
-   *
-   * 不承诺恢复 POST 体、Flash 运行时内存态：这些当前接口没有可靠恢复手段。
-   */
-  async function switchEngine(tab: Tab, engine: BrowserEngine): Promise<BrowserResult> {
-    if (tab.engine === engine) {
-      // 切回当前引擎 = 取消在途候选；当前页面从未被替换。
-      cancelEngineSwitch(tab)
-      return { ok: true, state: state() }
-    }
-    // 新的切换请求取代旧准备：旧候选只清理，不提交。
-    cancelEngineSwitch(tab)
-    if (!tabs.includes(tab)) return fail('unknown-tab')
-    if (!tab.view) revive(tab)
-    const oldView = tab.view
-    if (!oldView) return fail('engine-switch-failed')
-
-    const oldContents = oldView.webContents
-    const destroyed = oldContents.isDestroyed()
-    const entries = destroyed ? [] : safe(() => oldContents.navigationHistory.getAllEntries(), [])
-    const index = destroyed
-      ? 0
-      : safe(() => oldContents.navigationHistory.getActiveIndex(), Math.max(entries.length - 1, 0))
-    const currentUrl = destroyed ? '' : safe(() => oldContents.getURL(), '')
-    const fallbackUrl = tab.failedUrl ?? (isWebAddress(currentUrl) ? currentUrl : '')
-
-    const attempt = createEngineAttempt(tab, engine, 'manual')
-    // 准备期间旧页仍可交互：记下此刻的导航版本，提交前必须仍然一致。
-    const navVersion = navigationOf(tab)
-    const outcome = await Promise.race([
-      prepareEngineCandidate(attempt, entries, index, fallbackUrl),
-      attempt.cancelSignal
-    ])
-
-    if (outcome === 'cancelled') {
-      if (tab.engineSwitch === attempt) cancelEngineSwitch(tab)
-      return fail('engine-switch-cancelled')
-    }
-    // 准备期间可能已被新请求取代、标签被关闭/移交，旧视图被重建，或**用户在旧页上导航过**。
-    const stillCurrent = tab.engineSwitch === attempt && !attempt.cancelled &&
-      tabs.includes(tab) && tab.view === oldView && navigationOf(tab) === navVersion
-    if (!stillCurrent) {
-      if (tab.engineSwitch === attempt) cancelEngineSwitch(tab)
-      if (navigationOf(tab) !== navVersion) {
-        // 导航已经生效，用户看到的页面比快照新：不能拿旧栈把它换回去。
-        console.error('引擎切换已取消：准备期间旧页发生了导航，提交会覆盖更新的页面。')
-      }
-      return fail('engine-switch-cancelled')
-    }
-    if (outcome.status === 'failed') {
-      cancelEngineSwitch(tab)
-      console.error(`引擎切换未提交（${outcome.reason}），保留原引擎与页面。`)
-      return fail('engine-switch-failed')
-    }
-
-    commitEngineAttempt(tab, attempt, outcome.status === 'degraded' ? outcome.url : undefined)
-    return { ok: true, state: state() }
-  }
-
-  /** 取消未提交的引擎切换：只关闭候选，已提交状态不动。 */
-  function cancelEngineSwitch(tab: Tab): boolean {
-    const attempt = tab.engineSwitch
-    if (!attempt) return false
-    tab.engineSwitch = undefined
-    attempt.cancelled = true
-    attempt.cancel()
-    detachAttemptView(tab, attempt)
-    closeView(attempt.view)
-    // 候选可能正挂在窗口里：快照必须跟上去，否则工具栏会一直停在「正在切换」。
-    publish()
-    return true
-  }
-
-  function closeView(view: WebContentsView | undefined): void {
-    const contents = view?.webContents
-    if (contents && !contents.isDestroyed()) contents.close()
-  }
-
-  /** 建候选视图：按「旧代际 + 1」绑定，事件在提交前全部作废（账本代际尚未推进）。 */
-  function createEngineAttempt(tab: Tab, engine: BrowserEngine, source: EngineSource): EngineAttempt {
-    const view = createPageView(engine)
-    const binding = tabRegistry.reserveBinding(tab.id) ?? 1
-    bind(tab, view, binding)
-    applyMuted(tab, view)
-    let cancel = () => {}
-    const cancelSignal = new Promise<'cancelled'>((resolve) => {
-      cancel = () => resolve('cancelled')
-    })
-    const attempt: EngineAttempt = {
-      token: ++engineSequence,
-      engine,
-      source,
-      view,
-      binding,
-      cancelled: false,
-      cancelSignal,
-      cancel
-    }
-    tab.engineSwitch = attempt
-    /**
-     * **候选先挂上去，再开始加载**（2026-11-27）：切换过程必须看得见。
-     *
-     * 旧实现要等 `did-finish-load` 才把候选挂进窗口，于是点击到提交之间（实测 4 s，
-     * 上限 15 s）界面一个字节都不变。挂载与「提交」本来是两件事：提交决定**最终留谁**
-     * （失败仍原样保留旧视图），挂载只决定**用户此刻看见什么**。
-     */
-    syncAttemptMount(tab)
-    publish()
-    return attempt
-  }
-
-  /**
-   * 把活动标签上在途的候选挂到窗口里（或从窗口里摘下来）。
-   *
-   * 只挂活动标签：非活动标签的候选看不见，挂上去只会挡住当前标签的页面。
-   * 摘下来之后必须把叠加层的输入目标还给已提交视图——`setActivePage()` 换的是
-   * `before-input-event` / `before-mouse-event` 的落点，不还回去 Esc 会打在一个已经
-   * 不在窗口里的候选上。
-   */
-  function syncAttemptMount(tab: Tab): void {
-    const attempt = tab.engineSwitch
-    if (!attempt || window.isDestroyed()) return
-    const mounted = window.contentView.children.includes(attempt.view)
-    const should = active === tab
-    if (should && !mounted) {
-      attempt.view.setBounds(pageBounds(tab))
-      attempt.view.setVisible(true)
-      window.contentView.addChildView(attempt.view)
-      overlays.setActivePage(attempt.view.webContents)
-      return
-    }
-    if (!should && mounted) {
-      window.contentView.removeChildView(attempt.view)
-      const restore = active?.view
-      if (restore) overlays.setActivePage(restore.webContents)
-    }
-  }
-
-  /**
-   * 卸载未提交的候选（取消/失败/关闭/移交都走这里）：旧视图从来没被销毁，摘掉候选
-   * 就等于「什么都没变」。焦点只在候选自己拿着时才还回去——`navigateTab()` 也会取消
-   * 切换，那时焦点该留在地址栏，不能被这里抢回页面。
-   */
-  function detachAttemptView(tab: Tab, attempt: EngineAttempt): void {
-    const contents = attempt.view.webContents
-    const hadFocus = !contents.isDestroyed() && contents.isFocused()
-    if (window.contentView.children.includes(attempt.view)) window.contentView.removeChildView(attempt.view)
-    if (active !== tab || !tab.view) return
-    overlays.setActivePage(tab.view.webContents)
-    if (hadFocus && !overlays.panelVisible()) focusContents(tab.view.webContents)
-  }
-
-  /**
-   * 等候选视图**真实的加载结果**：`did-finish-load` 才算成功。
-   * `did-fail-load`（非 -3）、渲染进程崩溃、销毁或超时都按失败返回。
-   */
-  function createLoadWaiter(contents: WebContents): {
-    promise: Promise<'loaded' | 'failed'>
-    cancel: () => void
-  } {
-    let done = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let settle: (outcome: 'loaded' | 'failed') => void = () => {}
-    const cleanup = () => {
-      if (timer) clearTimeout(timer)
-      try {
-        contents.removeListener('did-finish-load', onFinish)
-        contents.removeListener('did-fail-load', onFail)
-        contents.removeListener('render-process-gone', onGone)
-        contents.removeListener('destroyed', onDestroyed)
-      } catch {
-        // 已销毁的 emitter 不再接受监听器操作。
-      }
-    }
-    const finish = (outcome: 'loaded' | 'failed') => {
-      if (done) return
-      done = true
-      cleanup()
-      settle(outcome)
-    }
-    const onFinish = () => finish('loaded')
-    // -3 = ERR_ABORTED：被后续导航取代，交给后续事件判断。
-    const onFail = (_event: Electron.Event, code: number, _description: string, _url: string, isMainFrame: boolean) => {
-      if (isMainFrame && code !== -3) finish('failed')
-    }
-    const onGone = () => finish('failed')
-    const onDestroyed = () => finish('failed')
-    const promise = new Promise<'loaded' | 'failed'>((resolve) => {
-      settle = resolve
-    })
-    contents.on('did-finish-load', onFinish)
-    contents.on('did-fail-load', onFail)
-    contents.on('render-process-gone', onGone)
-    contents.once('destroyed', onDestroyed)
-    timer = setTimeout(() => finish('failed'), ENGINE_PREPARE_TIMEOUT_MS)
-    timer.unref?.()
-    return { promise, cancel: () => finish('failed') }
-  }
-
-  /** 候选“加载完成”之外再确认确实落在可承载的页面地址上（避免把空白/错误页当成功）。 */
-  function candidateAddressReady(contents: WebContents): boolean {
-    return isWebAddress(safe(() => contents.getURL(), ''))
-  }
-
-  /** 冒烟一次性开关：读走即删除，避免影响后续切换。 */
-  function takeEngineFault(name: string): boolean {
-    if (process.env[name] !== '1') return false
-    delete process.env[name]
-    return true
-  }
-
-  /**
-   * 准备候选视图。成功只认“导航真实完成”（did-finish-load）：
-   * - 有导航栈 → `restore()` 后等加载完成；
-   * - `restore()` 失败 → 用当前地址重开，成功则返回 `degraded`（已提交但历史降级）；
-   * - 没有可恢复地址的空白页 → 视图本身即准备完成。
-   */
-  async function prepareEngineCandidate(
-    attempt: EngineAttempt,
-    entries: NavigationEntry[],
-    index: number,
-    fallbackUrl: string
-  ): Promise<EnginePrepareOutcome> {
-    const contents = attempt.view.webContents
-    const delay = Number(process.env.BAO_ENGINE_SWITCH_PREPARE_DELAY_MS ?? 0)
-    if (Number.isFinite(delay) && delay > 0) await new Promise((done) => setTimeout(done, delay))
-    if (attempt.cancelled) return { status: 'failed', reason: 'cancelled' }
-
-    // 注入：让候选真实加载一个不可达地址，验证失败分支只清理候选、旧视图保持可用。
-    if (takeEngineFault('BAO_ENGINE_SWITCH_FAIL')) {
-      const waiter = createLoadWaiter(contents)
-      void contents.loadURL('http://127.0.0.1:1/').catch(() => {})
-      const outcome = await Promise.race([waiter.promise, attempt.cancelSignal])
-      waiter.cancel()
-      return outcome === 'loaded' ? { status: 'prepared' } : { status: 'failed', reason: 'load' }
-    }
-
-    let restoreFailed = takeEngineFault('BAO_ENGINE_SWITCH_RESTORE_FAIL')
-    if (!restoreFailed && entries.length > 0) {
-      const waiter = createLoadWaiter(contents)
-      /**
-       * `restore()` 自己可能一直不返回（审计 P2：Electron 39 没有给恢复独立的截止时间）。
-       * 所以**先把调用挂上**，再和「加载完成 / 取消 / 15 s 超时」赛跑：超时后即使 `restore()`
-       * 仍然挂着，切换也会结束并清掉候选，不会永久占着 `engineSwitch`（那会连带卡住休眠门禁
-       * 和后续切换）。
-       */
-      const restoreCall = contents.navigationHistory.restore({ entries, index }).then(
-        () => 'ok' as const,
-        (error: unknown) => {
-          // restore() 会异步拉起导航；失败时旧页面仍在，改用当前地址重开。
-          console.error('引擎切换：导航栈恢复调用失败，尝试按当前地址重新打开。', error)
-          return 'error' as const
-        }
-      )
-      const first = await Promise.race([restoreCall, waiter.promise, attempt.cancelSignal])
-      if (first === 'cancelled') {
-        waiter.cancel()
-        return { status: 'failed', reason: 'cancelled' }
-      }
-      if (first === 'failed') {
-        waiter.cancel()
-        return { status: 'failed', reason: 'restore-load' }
-      }
-      if (first === 'error') {
-        waiter.cancel()
-        restoreFailed = true
-      } else {
-        // 'ok'（restore 已返回）或 'loaded'（加载先完成）：都还要等加载真正结束。
-        const outcome = await Promise.race([waiter.promise, attempt.cancelSignal])
-        waiter.cancel()
-        if (outcome === 'cancelled') return { status: 'failed', reason: 'cancelled' }
-        if (outcome !== 'loaded') return { status: 'failed', reason: 'restore-load' }
-        return candidateAddressReady(contents)
-          ? { status: 'prepared' }
-          : { status: 'failed', reason: 'restore-load' }
-      }
-    }
-
-    if (attempt.cancelled) return { status: 'failed', reason: 'cancelled' }
-    if (!fallbackUrl) {
-      return restoreFailed ? { status: 'failed', reason: 'no-fallback' } : { status: 'prepared' }
-    }
-    const waiter = createLoadWaiter(contents)
-    void contents.loadURL(fallbackUrl).catch(() => {})
-    const outcome = await Promise.race([waiter.promise, attempt.cancelSignal])
-    waiter.cancel()
-    if (outcome === 'loaded' && candidateAddressReady(contents)) {
-      return restoreFailed ? { status: 'degraded', url: fallbackUrl } : { status: 'prepared' }
-    }
-    return { status: 'failed', reason: restoreFailed ? 'fallback-load' : 'load' }
-  }
-
-  /** 提交候选：此刻才切视图、推进绑定代际、更新引擎并关闭旧视图。 */
-  function commitEngineAttempt(tab: Tab, attempt: EngineAttempt, degradedUrl?: string): void {
-    const previous = tab.view
-    const view = attempt.view
-    tab.engineSwitch = undefined
-    // 提交预留代际：账本先推进（并发出 engine-committed 事件），镜像无条件跟上。
-    // 注意 `commitReserved` 返回 true 才是正常路径——写成 `if (!commit) 同步镜像` 会让
-    // 镜像永远停在旧代际，`live()` 从此恒为假，页面事件全部被忽略（2026-11-26 实测）。
-    tabRegistry.commitReserved(tab.id, attempt.binding, 'engine-committed')
-    tab.view = view
-    tab.engine = attempt.engine
-    tab.manualOverride = attempt.source === 'manual'
-    tab.error = ''
-    tab.failedUrl = undefined
-    tab.notice = degradedUrl
-      ? { id: nextNoticeId++, message: `已切换引擎，但导航历史未能恢复，已重新打开 ${degradedUrl}` }
-      : undefined
-    // 准备期间用户可能改过静音：提交时再对齐一次。
-    applyMuted(tab, view)
-    if (active === tab) {
-      window.contentView.addChildView(view)
-      overlays.setActivePage(view.webContents)
-      layout()
-    }
-    if (previous && window.contentView.children.includes(previous)) window.contentView.removeChildView(previous)
-    closeView(previous)
-    if (active === tab && !overlays.panelVisible()) focusContents(view.webContents)
-    publish()
-  }
-
-  /**
    * 恢复导航栈。`restore()` 只能还原 URL 与滚动/表单状态，POST 体等无法还原 ——
    * 失败时退回最后一个已知地址并给出可理解的恢复动作（架构 §3 引擎）。
    */
@@ -2805,7 +1782,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     } catch (error) {
       if (tab.view !== view || view.webContents.isDestroyed()) return
       const fallback = entries[index]?.url || entries.at(-1)?.url
-      tab.notice = { id: nextNoticeId++, message: failure }
+      tab.notice = { id: nextNoticeId(), message: failure }
       if (fallback) load(tab, fallback)
       tab.host?.notify(tab)
       console.error('无法恢复导航栈。', error)
@@ -3534,14 +2511,6 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   /**
-   * 外壳动作的上下文。UI 适配层的职责就是这一行（架构 §5 规则 2）：
-   * 把「当前活动标签」翻译成显式 `tabId`，并把操作者标成 `human-ui`。
-   */
-  function uiContext(): ActionContext {
-    return { actor: 'human-ui', profileId: DEFAULT_PROFILE_ID }
-  }
-
-  /**
    * 统一能力入口（A1-c）：**校验 → 记录 → 分发**。
    *
    * 执行仍然走本控制器已有的函数（`setKeepAwake` / `closeTab` / `navigateTab` …）：动作实现
@@ -3613,29 +2582,14 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
   async function run(event: IpcMainInvokeEvent, command: BrowserCommand): Promise<BrowserResult> {
     if (closing) return fail('window-closed')
-    const sender = overlays.sender(event)
-    if (!sender) return fail('forbidden-sender')
-    if (!command || typeof command !== 'object' || typeof command.type !== 'string') {
-      return fail('invalid-command')
-    }
-    if (sender !== 'shell' && command.type !== 'snapshot') {
-      const engineAction = command.type === 'set-engine' || command.type === 'remember-engine' || command.type === 'forget-engine'
-      // 齿轮飞窗（quick）只允许「写设置」和「打开设置页」；引擎面板只允许引擎操作，
-      // 外加「打开设置页」（插件缺失时点 Flash 档要跳到设置页的导入入口）。
-      // 收藏夹面板与快捷设置共用同一个飞窗文档（同一个 `quick` 角色）：它额外能收藏/删除/打开收藏，
-      // 以及「打开收藏夹管理页」（面板里只做浏览，整理在管理页里做）。
-      const settingsAction = command.type === 'set-setting' || command.type === 'open-settings' ||
-        command.type === 'open-favorites'
-      // 收藏夹/编辑气泡与快捷设置共用同一个飞窗文档（同一个 `quick` 角色）：
-      // 它们额外能改写、新建文件夹、删除、打开收藏（**收藏当前页**是外壳的事，不在这一档里）。
-      const bookmarkAction = command.type === 'update-bookmark' || command.type === 'remove-bookmark' ||
-        command.type === 'open-bookmark' || command.type === 'create-bookmark-folder' ||
-        command.type === 'set-bookmarks-expanded'
-      const fromPanel = sender === 'panel' && overlays.panelVisible() &&
-        (engineAction || command.type === 'open-settings')
-      const fromQuick = sender === 'quick' && overlays.quickVisible() && (settingsAction || bookmarkAction)
-      if (!fromPanel && !fromQuick) return fail('forbidden-sender')
-    }
+    const rejection = authorizeShellCommand(overlays.sender(event), command, overlays)
+    if (rejection) return fail(rejection)
+    const invocation = toCapabilityInvocation(command, {
+      findTab: (id) => tabs.find((tab) => tab.id === id),
+      activeTab, bindingOf, navigationOf, plugins
+    })
+    if (typeof invocation === 'string') return fail(invocation)
+    if (invocation) return runCapability(invocation)
 
     switch (command.type) {
       case 'snapshot':
@@ -3650,53 +2604,12 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       case 'open-favorites':
         openFavoritesTab()
         break
-      case 'select':
-      case 'close': {
-        const tab = tabs.find(({ id }) => id === command.id)
-        if (!tab) return fail('unknown-tab')
-        // A1-c：标签动作统一走能力入口（校验 → 记录 → 分发）。
-        return runCapability({
-          context: uiContext(),
-          action: { name: command.type === 'select' ? 'tab.activate' : 'tab.close' },
-          target: { tabId: tab.id }
-        })
-      }
-      case 'duplicate':
-      case 'pin':
-      case 'mute':
       case 'tab-menu': {
         const tab = tabs.find(({ id }) => id === command.id)
         if (!tab) return fail('unknown-tab')
-        /**
-         * 右键菜单：**弹出**菜单是纯外壳交互（不改变浏览器状态），但菜单项**必须**走能力层。
-         *
-         * 2026-11-28 审计 P2：以前这里把整条 `tab-menu` 都判成"不进能力层"，于是菜单项回调
-         * 直接调 `reloadTab`/`closeTab`/…，策略与审计日志对这条用户路径完全失效。
-         * 现在 `showTabMenu()` 里的每一项都经 `dispatchTabAction()` → `runCapability`。
-         */
-        if (command.type === 'tab-menu') {
-          showTabMenu(tab)
-          break
-        }
-        return runCapability({
-          context: uiContext(),
-          action: command.type === 'duplicate'
-            ? { name: 'tab.duplicate' }
-            : command.type === 'pin'
-              ? { name: 'tab.pin', value: !tab.pinned }
-              : { name: 'tab.mute', value: !tab.muted },
-          target: { tabId: tab.id }
-        })
-      }
-      case 'keep-awake': {
-        const tab = tabs.find(({ id }) => id === command.id)
-        if (!tab) return fail('unknown-tab')
-        // A1-c：外壳不再直接改租约表，而是走统一能力入口（校验 + 记录 + 分发）。
-        return runCapability({
-          context: { actor: 'human-ui', profileId: DEFAULT_PROFILE_ID },
-          action: { name: 'tab.keepAwake', value: command.value },
-          target: { tabId: tab.id, expectedBindingId: bindingOf(tab), expectedNavigationId: navigationOf(tab) }
-        })
+        // 弹出菜单是外壳交互，菜单项由 showTabMenu() 经 dispatchTabAction() 进入能力层。
+        showTabMenu(tab)
+        break
       }
       // 崩溃恢复的两个回答（只有外壳能发，sender 校验在前面已经收窄）。
       case 'restore-session':
@@ -3707,13 +2620,6 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         if (!crashSession) return fail('no-session')
         dismissCrashSession()
         break
-      case 'drag-detach':
-        // 这次手势的授权点：和 tearoff 一样过能力层（身份 + 策略），后面三个相位是内部同步。
-        return runCapability({
-          context: uiContext(),
-          action: { name: 'tab.dragDetach', screenX: command.screenX, screenY: command.screenY },
-          target: { tabId: command.id }
-        })
       case 'drag-move':
         // 每帧一次相位同步，不进能力层：否则一次拖动会灌进上百条审计记录。
         return runDragFollow(controller, {
@@ -3732,33 +2638,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         })
       case 'drag-cancel':
         return runDragFollow(controller, { phase: 'cancel', id: command.id, screenX: 0, screenY: 0 })
-      case 'tearoff':
-        // 拖出是显式动作（ADR-0004 §3b：不需要 save→ack），但同样要过能力层的身份与策略校验。
-        return runCapability({
-          context: uiContext(),
-          action: {
-            name: 'tab.tearoff',
-            screenX: command.screenX,
-            screenY: command.screenY,
-            zone: command.zone
-          },
-          target: { tabId: command.id }
-        })
       case 'undo-close':
         return undoClose()
-      case 'set-engine': {
-        const tab = activeTab()
-        if (!tab) return fail('unknown-tab')
-        // 内部页没有引擎：静默换视图会让设置页变成网页容器。
-        if (tab.internal) return fail('invalid-command')
-        if (command.engine !== 'ppapi' && command.engine !== 'ruffle') return fail('invalid-command')
-        if (command.engine === 'ppapi' && !plugins) return fail('engine-unavailable')
-        return runCapability({
-          context: uiContext(),
-          action: { name: 'tab.setEngine', engine: command.engine },
-          target: { tabId: tab.id }
-        })
-      }
       case 'remember-engine':
       case 'forget-engine': {
         const tab = activeTab()
@@ -3779,15 +2660,6 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         if (outcome === 'save-failed') return fail('settings-save-failed')
         refreshAllWindows()
         break
-      }
-      case 'move': {
-        const tab = tabs.find(({ id }) => id === command.id)
-        if (!tab) return fail('unknown-tab')
-        return runCapability({
-          context: uiContext(),
-          action: { name: 'tab.move', index: command.index },
-          target: { tabId: tab.id }
-        })
       }
       /**
        * 收藏当前页（地址栏星标，Chromium 的 `BookmarkCurrentTab`）。
@@ -3888,15 +2760,6 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         publishBookmarks()
         break
       }
-      case 'navigate': {
-        const tab = activeTab()
-        if (!tab) return fail('unknown-tab')
-        return runCapability({
-          context: uiContext(),
-          action: { name: 'tab.navigate', address: command.address },
-          target: { tabId: tab.id }
-        })
-      }
       case 'back': {
         const tab = activeTab()
         if (!tab) return fail('unknown-tab')
@@ -3933,15 +2796,6 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         if (!tab.view) return fail('unknown-tab')
         tab.view.webContents.navigationHistory.goForward()
         break
-      }
-      case 'reload': {
-        const tab = activeTab()
-        if (!tab) return fail('unknown-tab')
-        return runCapability({
-          context: uiContext(),
-          action: { name: 'tab.reload' },
-          target: { tabId: tab.id }
-        })
       }
       default:
         return fail('invalid-command')
@@ -4034,288 +2888,6 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     publish()
   }
 
-  /** 设置变化后推给本窗口的内部页：设置页拿设置快照，新标签页拿 NTP 快照，管理页拿收藏夹快照。 */
-  function broadcastSettings(): void {
-    const settingsSnapshot = internalSnapshot()
-    const ntpSnapshot = ntpState()
-    // 主题也在管理页的快照里：系统主题一变它就得重绘，所以一起推（同一个 snapshot 实例）。
-    const bookmarksSnapshot = favoritesSnapshot()
-    for (const tab of tabs) {
-      const contents = tab.view?.webContents
-      if (!contents || contents.isDestroyed()) continue
-      if (tab.internal === 'settings') contents.send(settingsChannels.changed, settingsSnapshot)
-      else if (tab.internal === 'newtab') contents.send(ntpChannels.changed, ntpSnapshot)
-      else if (tab.internal === 'favorites') contents.send(favoritesChannels.changed, bookmarksSnapshot)
-    }
-  }
-
-  function ownsContents(contentsId: number): boolean {
-    return tabs.some((tab) => tab.view?.webContents.id === contentsId)
-  }
-
-  /**
-   * 内部设置页的可信判定（三条件同时成立）：
-   * ① 是本窗口亲自创建的内部页标签视图；② 是主帧；③ 文档 URL ∈ `bao://settings/*`。
-   *
-   * 普通页面三条都过不了：它不在标签的 `internal` 集合里，也已被 `guardContents`
-   * 的 allow 拦在 `bao://` 之外；`registerPageView` / `overlays.sender` 两条既有特权
-   * 通道对它同样是关闭的。
-   */
-  function internalSender(event: IpcMainInvokeEvent): boolean {
-    if (closing) return false
-    const tab = tabs.find((item) => item.internal === 'settings' && item.view?.webContents.id === event.sender.id)
-    if (!tab) return false
-    const frame = event.senderFrame
-    if (!frame || frame !== event.sender.mainFrame) return false
-    return isSettingsUrl(frame.url)
-  }
-
-  /**
-   * 新标签页的可信判定（与设置页同构的三条件）：
-   * ① 是本窗口亲自创建的新标签页视图；② 是主帧；③ 文档 URL ∈ `bao://newtab/*`。
-   */
-  function ntpSender(event: IpcMainInvokeEvent): boolean {
-    if (closing) return false
-    const tab = tabs.find((item) => item.internal === 'newtab' && item.view?.webContents.id === event.sender.id)
-    if (!tab) return false
-    const frame = event.senderFrame
-    if (!frame || frame !== event.sender.mainFrame) return false
-    return isNewTabUrl(frame.url)
-  }
-
-  /**
-   * 收藏夹管理页的可信判定（与设置页同构的三条件）：
-   * ① 是本窗口亲自创建的**管理页**视图；② 是主帧；③ 文档 URL ∈ `bao://favorites/*`。
-   *
-   * 它是唯一能改收藏夹的内部页，所以这条判定同时是「谁能改收藏」的边界：
-   * 网页拿不到这个通道，NTP 与设置页也拿不到（它们的 `tab.internal` 不是 `favorites`）。
-   */
-  function favoritesSender(event: IpcMainInvokeEvent): boolean {
-    if (closing) return false
-    const tab = tabs.find((item) => item.internal === 'favorites' && item.view?.webContents.id === event.sender.id)
-    if (!tab) return false
-    const frame = event.senderFrame
-    if (!frame || frame !== event.sender.mainFrame) return false
-    return isFavoritesUrl(frame.url)
-  }
-
-  function historySender(event: IpcMainInvokeEvent): boolean {
-    if (closing) return false
-    const frame = event.senderFrame
-    if (!frame || frame !== event.sender.mainFrame) return false
-    if (event.sender.id === window.webContents.id) return sameDocument(frame.url, shellUrl)
-    if (overlays.sender(event) === 'quick') return true
-    const tab = tabs.find((item) => item.internal === 'history' && item.view?.webContents.id === event.sender.id)
-    return Boolean(tab && isHistoryUrl(frame.url))
-  }
-
-  function openHistoryVisit(id: number): boolean {
-    const url = historyUrlData(id)
-    if (!url || !/^https?:\/\//i.test(url)) return false
-    openUrlInNewTab(url)
-    return true
-  }
-
-  /**
-   * 管理页的写命令（唯一的收藏夹写入口，除了外壳/飞窗那几条）。
-   *
-   * 校验分两层，与外壳那套一致：
-   * 1. **形状**：命令类型与字段类型（页面只能传 id 与字符串，传不了任意对象）；
-   * 2. **内容**：id 必须在库里、父节点必须是文件夹——后者由存储层判（`addBookmark` /
-   *    `moveBookmark` 的规则一处实现），这里不重写一遍。
-   */
-  function runFavorites(command: FavoritesCommand): FavoritesCommandResult | Promise<FavoritesCommandResult> {
-    if (!command || typeof command !== 'object' || typeof command.type !== 'string') {
-      return { ok: false, code: 'invalid-command' }
-    }
-    const id = typeof (command as { id?: unknown }).id === 'string' ? (command as { id: string }).id : ''
-    const title = typeof (command as { title?: unknown }).title === 'string' ? (command as { title: string }).title : ''
-    switch (command.type) {
-      /**
-       * 双击打开：**新前台标签页**（`command_manager.ts:556-558`）。
-       *
-       * 地址取自库里（`bookmarkNodes()`），页面传不了 URL；打开后管理页留在原标签，
-       * 用户可以继续整理——这正是 Chromium 的行为。
-       */
-      case 'open': {
-        if (!id) return { ok: false, code: 'invalid-command' }
-        const node = bookmarkNodes().find((entry) => entry.id === id && entry.kind === 'url')
-        if (!node?.url) return { ok: false, code: 'bookmark-missing' }
-        openUrlInNewTab(node.url)
-        return { ok: true, snapshot: favoritesSnapshot() }
-      }
-      case 'create-folder': {
-        if (!title.trim()) return { ok: false, code: 'invalid-command' }
-        const parentId = typeof (command as { parentId?: unknown }).parentId === 'string'
-          ? (command as { parentId: string }).parentId
-          : BOOKMARK_BAR_ROOT
-        const createdId = createBookmarkFolderData({ title, parentId })
-        if (!createdId) return { ok: false, code: 'bookmark-save-failed' }
-        publishBookmarks()
-        return { ok: true, snapshot: favoritesSnapshot(), createdId }
-      }
-      case 'rename': {
-        if (!id) return { ok: false, code: 'invalid-command' }
-        if (!title.trim()) return { ok: false, code: 'invalid-command' }
-        if (!updateBookmarkData(id, { title })) return { ok: false, code: 'bookmark-save-failed' }
-        publishBookmarks()
-        return { ok: true, snapshot: favoritesSnapshot() }
-      }
-      case 'remove': {
-        if (!id) return { ok: false, code: 'invalid-command' }
-        if (!removeBookmarkData(id)) return { ok: false, code: 'bookmark-save-failed' }
-        publishBookmarks()
-        return { ok: true, snapshot: favoritesSnapshot() }
-      }
-      /**
-       * 拖动排序 / 换文件夹。
-       *
-       * 存储层先做 `checkPlacement()`（环、永久根、目标不是文件夹），失败给 `placement`——
-       * 这与"写盘失败"是两句不同的话，界面各自提示。界面不乐观更新：拖进自己的子孙这种
-       * 操作必须**当场拒绝**，先画再回滚会让人以为自己拖成功了。
-       */
-      case 'move': {
-        if (!id) return { ok: false, code: 'invalid-command' }
-        const parentId = typeof (command as { parentId?: unknown }).parentId === 'string'
-          ? (command as { parentId: string }).parentId
-          : ''
-        const index = Number((command as { index?: unknown }).index)
-        if (!parentId || !Number.isFinite(index)) return { ok: false, code: 'invalid-command' }
-        const outcome = moveBookmarkData(id, parentId, Math.trunc(index))
-        if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
-        if (outcome === 'placement') return { ok: false, code: 'bookmark-placement' }
-        publishBookmarks()
-        return { ok: true, snapshot: favoritesSnapshot() }
-      }
-      /**
-       * 导入：**主进程开选择框**（`import-file`）或页面拖放交上文本（`import-html`）。
-       *
-       * 为什么主进程开框：`<input type=file>` 的"文件类型"标签由系统按 HTML 友好名拼出来，
-       * 而这台机器的 `HKCR\htmlfile\FriendlyTypeName` 是条被顶替的 IE 资源串，对话框里会显示成
-       * 「此网站已被禁止使用动态传感器和光传感器。(*.shtml;*.html;…)」（2026-11-27 实测截图）。
-       * 自己给过滤器名（"书签文件"）就绕开了系统那条名字。
-       *
-       * 上限 8 MB 是防御：一份几万条的书签导出也就几百 KB，超过这个量级的"书签文件"
-       * 不会是用户想导入的东西，而 IPC 载荷不该无界。
-       */
-      case 'import-file': {
-        return dialog.showOpenDialog(window, {
-          title: '导入收藏夹',
-          buttonLabel: '导入',
-          properties: ['openFile'],
-          filters: [
-            { name: '书签文件（HTML）', extensions: ['html', 'htm'] },
-            { name: '所有文件', extensions: ['*'] }
-          ]
-        }).then((choice) => {
-          if (choice.canceled || choice.filePaths.length === 0) {
-            return { ok: true, snapshot: favoritesSnapshot(), cancelled: true }
-          }
-          let html: string
-          try {
-            // 按字节读再解码：Windows 上的导出偶尔是带 BOM 的 UTF-16，直接 `utf8` 会读到乱码。
-            html = decodeBookmarkFile(readFileSync(choice.filePaths[0]))
-          } catch (error) {
-            console.error('[favorites] 读取书签文件失败。', error)
-            return { ok: false, code: 'invalid-command', reason: 'unreadable' }
-          }
-          return applyImportedHtml(html)
-        }, () => ({ ok: false, code: 'invalid-command', reason: 'unreadable' }))
-      }
-      case 'import-html': {
-        const html = typeof (command as { html?: unknown }).html === 'string'
-          ? (command as { html: string }).html
-          : ''
-        return applyImportedHtml(html)
-      }
-      /** 展开状态：与外壳那条命令写的是同一份数据（`meta` 表）。 */
-      case 'set-expanded': {
-        const ids = (command as { ids?: unknown }).ids
-        setBookmarksExpanded(Array.isArray(ids) ? ids : [])
-        publishBookmarks()
-        return { ok: true, snapshot: favoritesSnapshot() }
-      }
-      default:
-        return { ok: false, code: 'invalid-command' }
-    }
-  }
-
-  /** 导入的共同尾巴：校验 → 解析合并 → 广播 → 报数（两条命令共用）。 */
-  function applyImportedHtml(html: string): FavoritesCommandResult {
-    if (!html.trim()) return { ok: false, code: 'invalid-command', reason: 'empty' }
-    if (html.length > 8 * 1024 * 1024) return { ok: false, code: 'invalid-command' }
-    const outcome = importBookmarksData(html)
-    if (!outcome.ok) {
-      if (outcome.reason === 'unavailable') return { ok: false, code: 'storage-unavailable' }
-      return { ok: false, code: 'invalid-command', reason: outcome.reason }
-    }
-    publishBookmarks()
-    return {
-      ok: true,
-      snapshot: favoritesSnapshot(),
-      imported: {
-        folders: outcome.folders,
-        urls: outcome.urls,
-        skipped: outcome.skipped,
-        toolbarFolder: outcome.toolbarFolder
-      }
-    }
-  }
-
-  /** 新标签页读到的状态：设置子集 + 解析后的主题 + 插件可用性。 */
-  function ntpState(): NtpSnapshot {
-    const settings = currentSettings()
-    return {
-      theme: currentTheme(),
-      settings: {
-        themeMode: settings.themeMode,
-        defaultEngine: settings.defaultEngine,
-        locale: settings.locale
-      },
-      flash: plugins,
-      flashHint: plugins ? undefined : options.flashHint,
-      storage: storageStatus()
-    }
-  }
-
-  /**
-   * 新标签页的窄命令。
-   *
-   * 两个动作都会让发送方文档消失（设置页覆盖 NTP，或 NTP 换成页面视图），所以先返回
-   * IPC 结果、再用 `setImmediate` 执行——否则回复会打在已销毁的帧上。
-   */
-  function runNtp(event: IpcMainInvokeEvent, command: NtpCommand): NtpCommandResult {
-    const tab = tabs.find((item) => item.internal === 'newtab' && item.view?.webContents.id === event.sender.id)
-    if (!tab || !isNewTabUrl(safe(() => tab.view?.webContents.getURL() ?? '', ''))) {
-      return { ok: false, code: 'forbidden-sender' }
-    }
-    if (!command || typeof command !== 'object' || typeof command.type !== 'string') {
-      return { ok: false, code: 'invalid-command' }
-    }
-    if (command.type === 'open-settings') {
-      setImmediate(() => { if (!closing) openSettingsTab() })
-      return { ok: true }
-    }
-    if (command.type === 'navigate') {
-      const url = resolveNavigation(
-        typeof command.address === 'string' ? command.address : '',
-        currentSettings().searchEngine
-      )
-      if (!url) return { ok: false, code: 'invalid-address' }
-      setImmediate(() => { if (!closing && tabs.includes(tab)) navigateTab(tab, url) })
-      return { ok: true }
-    }
-    if (command.type === 'set-theme') {
-      const outcome = setSetting('theme.mode', (command as { mode?: unknown }).mode)
-      if (outcome === 'invalid') return { ok: false, code: 'invalid-setting' }
-      if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
-      if (outcome === 'save-failed') return { ok: false, code: 'settings-save-failed' }
-      refreshAllWindows()
-      return { ok: true }
-    }
-    return { ok: false, code: 'invalid-command' }
-  }
-
   /**
    * 系统主题变化（`themeSource: 'system'` 时由操作系统触发）：
    * 外壳/叠加层重绘 + 内部页也要拿到新的解析主题，否则设置页会停在上一个亮/暗。
@@ -4381,19 +2953,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     clearInterval(mainLagTimer)
     stopHeartbeat()
     closing = true
-    /**
-     * 拖动中源窗口消失：跟随窗口**留下**（Chromium 同语义，没有"原位"可回），但会话必须清掉
-     * 并取消置顶（2026-11-28 审计 P1）。留着会同时坏三件事：一个永远置顶、无法结束的孤儿窗口；
-     * `dragFollow` 永久非空，之后所有合法拖出都被 `invalid-command` 拒掉；别的窗口事件还能
-     * 操作这个僵尸会话。
-     *
-     * 建窗还在飞的那一段不在这里处理——`runDragFollow` 在 `await` 之后会看到
-     * `source.isAlive() === false` 并就地收尾（见那里的注释）。
-     */
-    if (dragFollow?.source === controller) {
-      const session = stopDragFollow()
-      traceDragFollow(`source window closed during follow tab=${session?.tabId ?? '-'}; follow window keeps the tab`)
-    }
+    onSourceClosed(controller)
     controllers.delete(shellContentsId)
     overlays.dispose()
     nativeTheme.off('updated', onNativeThemeUpdated)
@@ -4409,11 +2969,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     }
     tabs.length = 0
     active = undefined
-    // 会话固化：还有别的窗口时，本窗口应从会话里消失；退出过程中或最后一个窗口时保留
-    // （Windows 上关掉最后一个窗口就是退出，保留它下次才能恢复）。
-    sessionWindows.set(shellContentsId, finalSession)
-    if (!sessionQuitting && sessionWindows.size > 1) sessionWindows.delete(shellContentsId)
-    writeSessionNow()
+    recordClosedSessionWindow(shellContentsId, finalSession)
   })
 
   controllers.set(shellContentsId, controller)
@@ -4581,741 +3137,6 @@ function placeWindow(options: BrowserWindowOptions): { x?: number; y?: number; w
     y: Math.min(Math.max(options.y - 16, workArea.y), workArea.y + workArea.height - fitted.height)
   }
 }
-
-/**
- * 目标窗没建成、且无处可回挂时的确定性清理。
- *
- * 只关 WebContents、释放租约并断开宿主，不写撤销栈：标签的页面已经不可用/没有窗口
- * 可承载，留一条「撤销关闭」只会恢复出空白。任何一步都不依赖源窗口仍然存在。
- */
-function discardDetachedTab(tab: Tab): void {
-  // 标签已没有窗口可承载：账本先注销（它不会再被任何窗口列出），代际推进只剩
-  // 「作废在飞事件」的意义，所以仍然保留。
-  tabRegistry.close(tab.id)
-  tab.host = undefined
-  activityLeases.releaseTab(tab.id)
-  const view = tab.view
-  tab.view = undefined
-  tab.discarded = true
-  // 页面可能已经被外部销毁（此时 `view.webContents` 取不到）：只关还活着的那一个。
-  const contents = view?.webContents
-  if (contents && !contents.isDestroyed()) contents.close()
-}
-
-/**
- * 把标签拖出窗口（架构 §3「拖出窗口」、审计 §3 跨窗口移交）。
- *
- * 同一 WebContents 换宿主，页面状态与插件内存态保留。目标窗口初始化是异步的，等待期间
- * 源窗口可能被排序、改固定甚至关闭，所以失败分支必须显式区分：
- * - 源窗口还能接收标签 → 按**当前**固定分组回挂；
- * - 源窗口已关闭 / 页面已失效 → 清理 WebContents 与租约，绝不回挂到已销毁窗口。
- */
-async function tearOffTab(
-  source: WindowController,
-  command: Extract<BrowserCommand, { type: 'tearoff' }>
-): Promise<BrowserResult> {
-  if (!source.isAlive()) return fail('window-closed')
-  /**
-   * 最后一个标签不给拖出（产品决定，2026-11-28）。
-   *
-   * Chromium 允许：它会连源窗口一起关掉。但那等于"一次误拖搬走整扇窗口"，与"拖标签"的
-   * 预期不符；要新窗口走窗口动作（文件菜单/新窗口命令），不要把窗口的最后一块内容变成
-   * 拖拽的副作用。
-   */
-  if (source.tabCount() <= 1) return fail('tearoff-last-tab')
-  const size = source.transferSize()
-  /**
-   * 落点分区由外壳给（见 `TabDropZone`）：标签栏要排序、外壳要取消，这两种都不该开新窗。
-   *
-   * 以前只看"释放点在不在窗口矩形内"就静默返回 `ok`：最大化时窗口铺满工作区，
-   * 于是"拖到页面上想拖出"永远被吞掉，界面表现为"松手复原"。
-   */
-  if (command.zone === 'tabs' || command.zone === 'chrome') return fail('tearoff-zone')
-  if (!command.zone) {
-    // 没有分区信息的调用方（脚本/测试）：沿用旧判据，落在本窗口内就不处理。
-    const frame = source.bounds()
-    const inside = command.screenX >= frame.x && command.screenX < frame.x + frame.width &&
-      command.screenY >= frame.y && command.screenY < frame.y + frame.height
-    if (inside) return { ok: true, state: source.snapshot() }
-  }
-
-  const detached = source.detachTab(command.id)
-  if (!detached) return fail('unknown-tab')
-  const tab = detached.tab
-
-  try {
-    await createBrowserWindow({
-      shellUrl: source.shellUrl,
-      flash: source.flash,
-      adopt: tab,
-      adoptIndex: detached.index,
-      // 窗口矩形是整数 DIP：小数会被截断，150% 缩放下与物理像素取整方向可能相反。
-      x: Math.round(command.screenX),
-      y: Math.round(command.screenY),
-      width: size.width,
-      height: size.height
-    })
-  } catch (error) {
-    // 显式失败分支：先判断源窗口此刻还能不能接回这个标签。
-    if (!source.isAlive()) {
-      discardDetachedTab(tab)
-      console.error('跨窗口移动失败，原窗口已关闭，标签已清理。', error)
-      return fail('tearoff-source-closed')
-    }
-    /**
-     * 休眠标签**本来就没有视图**：这不是"页面丢了"，而是"要重建"。按失效处理会直接丢掉
-     * 用户的标签（连同租约与会话），2026-11-26 审计就是这条。回挂时不要唤醒它。
-     */
-    if (tab.discarded && !tab.view) {
-      source.adoptTab(tab, detached.index, { wake: false })
-      console.error('跨窗口移动失败，标签处于休眠态，按元数据退回原窗口。', error)
-      return fail('tearoff-failed')
-    }
-    // `view.webContents` 在页面被外部销毁后可能已经取不到：一律按「页面已失效」处理。
-    const contents = tab.view?.webContents
-    if (!contents || contents.isDestroyed()) {
-      discardDetachedTab(tab)
-      console.error('跨窗口移动失败，被移交页面已失效，标签已清理。', error)
-      return fail('tearoff-page-lost')
-    }
-    // 回挂按源窗口**当前**的分组落位（adoptTab 内部夹取），不使用旧索引硬插。
-    source.adoptTab(tab, detached.index)
-    console.error('跨窗口移动失败，标签已退回原窗口。', error)
-    return fail('tearoff-failed')
-  }
-
-  // 成功路径同样要防「源窗口在等待期间已经关闭」：`closeWindow()` 对已销毁窗口是空操作。
-  if (source.isAlive() && source.isEmpty()) source.closeWindow()
-  return { ok: true, state: source.snapshot() }
-}
-
-/**
- * 拖动期"跟随窗口"（Chromium 的 detach 语义，`tab_drag_controller.cc:1492`
- * `DetachIntoNewBrowserAndRunMoveLoop`）。
- *
- * 时序：外壳的拖动反馈发现落点分区离开标签栏带（`content`/`outside`）→
- * `drag-follow:detach` 把标签摘到一个新窗口 → 之后每次 `pointermove` 上报 `move`，
- * 窗口跟着指针走 → 松手 `drop`（落在标签栏带就回挂源窗口，否则窗口就地留下）或 `cancel`。
- *
- * 为什么由渲染层上报位置、而不是主进程 16ms 轮询 `screen.getCursorScreenPoint()`：
- * 指针捕获本来就在源窗口的外壳上，`pointermove` 是现成的；轮询要多一个定时器，
- * 而且在合成事件（冒烟）里会跑到真实光标的位置上去，测试就不确定了。
- *
- * 与 Chromium 的差异：Chromium 用系统级 move loop 拖窗口，Electron 没有这个 API，
- * 只能"渲染层报点 + `setBounds`"。抗抖按老项目的三条经验来：尺寸在建窗时钉死、
- * 坐标一律取整、位置没变就不下发（三条都在 `moveTo` 里）。
- */
-interface DragFollowSession {
-  follow: WindowController
-  source: WindowController
-  tabId: number
-  /** 取消时要回到源窗口的原位置。 */
-  sourceIndex: number
-  /**
-   * 摘出去之前它是不是源窗口的活动标签。
-   *
-   * 回挂不能一律把它选上：Chromium 里拖出的是后台标签时，原位回来的它仍然在后台，
-   * 活动标签还是原来那个。`detachTab` 在摘掉活动标签时会顺手选一个邻居，所以这件事
-   * 必须在这里记下来，回挂时再还原。
-   */
-  wasActive: boolean
-  /** 指针在跟随窗口里的锚点（贴着它的标签栏，像"手里捏着"）。 */
-  offsetX: number
-  offsetY: number
-}
-
-const DRAG_FOLLOW_OFFSET = { x: 160, y: 20 }
-
-/**
- * 拖动期跟随的诊断日志（`BAO_TEAROFF_TRACE=1`）。
- *
- * 这条链路只有在真机上用**系统级**输入才跑得出来（合成指针事件不会让窗口跟着指针走），
- * 而它出问题时几乎无法从外部观测：窗口在动、标签在换宿主、外壳可能已经重载过一遍。
- * 把相位写出来，事后才能对齐"什么时候摘的、跟随窗口建没建起来、什么时候回的"。
- */
-function traceDragFollow(line: string): void {
-  if (!process.env.BAO_TEAROFF_TRACE) return
-  console.log(`[drag-follow] ${Date.now()} ${line}`)
-}
-
-let dragFollow: DragFollowSession | undefined
-/**
- * `detach` 正在建窗（`createBrowserWindow` 是异步的），此时松手可能先到。
- *
- * 渲染层一次 `pointermove` 触发 detach、紧接一次 `pointerup` 触发 drop，是真实会发生的
- * 快拖。不接住的话：drop 找不到会话 → 空操作，随后建好的跟随窗口没人收尾，变成
- * 一个"永远跟着光标、无法结束"的孤儿窗口。
- *
- * 记的是**这次手势的归属**而不是一个裸布尔：建窗期间先到的 move/drop/cancel 也必须校验来源，
- * 否则别的窗口一次 `pointercancel` 就能把这次拖出取消掉（2026-11-28 审计 P1）。
- */
-let dragFollowStarting: { source: WindowController; tabId: number } | undefined
-/** 建窗期间先到的收尾意图：`'cancel'` 或落点分区。 */
-let dragFollowPending: TabDropZone | 'cancel' | undefined
-/**
- * 建窗期间最后报来的一次指针位置。
- *
- * 建跟随窗口要几百毫秒（外壳文档加载；并发跑冒烟时更久），这段时间渲染层还在不停上报
- * `move`。丢掉它们，窗口就会先出现在"摘出那一刻"的锚点上、等下一次 move 才被拽过去——
- * 一次可见的跳；要是用户恰好停在那儿不动，它就**永远**差着那一截。
- */
-let dragFollowPendingMove: { screenX: number; screenY: number } | undefined
-
-/** 取走建窗期间攒下的最后一次指针位置（取走即清空）。 */
-function takePendingMove(): { screenX: number; screenY: number } | undefined {
-  const pending = dragFollowPendingMove
-  dragFollowPendingMove = undefined
-  return pending
-}
-
-function stopDragFollow(): DragFollowSession | undefined {
-  const session = dragFollow
-  if (!session) return undefined
-  dragFollow = undefined
-  session.follow.setTopmost(false)
-  return session
-}
-
-/**
- * 标签回源窗口原位并关掉跟随窗口（取消 / 拖回标签栏）。
- *
- * 源窗口已经不在（用户拖到一半把它关掉了）时**就地把标签留在跟随窗口**：没有"原位"可回，
- * 而把它当成"没人要"清掉等于替用户删标签。
- */
-function revertDragFollow(session: DragFollowSession): void {
-  traceDragFollow(`revert tab=${session.tabId} sourceAlive=${session.source.isAlive()}`)
-  // 源窗口已经没了：没有"原位"可回，就地把标签留在跟随窗口里。
-  if (!session.source.isAlive()) return
-  const detached = session.follow.isAlive() ? session.follow.detachTab(session.tabId) : undefined
-  if (detached) {
-    // 按源窗口**当前**的分组落位：拖动期间可能有别的标签被固定/关闭。
-    session.source.adoptTab(detached.tab, session.sourceIndex, { activate: session.wasActive })
-  }
-  session.follow.closeWindow()
-}
-
-/**
- * 结束跟随：`'cancel'` 或落在标签栏带/壳层上 → 标签回源窗口原位；
- * 其余 → 窗口就地落定（只关掉置顶）。
- *
- * 落定时若源窗口已经被摘空（拖出的是它的最后一个标签），按合同把源窗口关掉：Chromium
- * 的浏览器窗口不会以"零标签"的形态留在桌面上（见
- * `docs/reports/2026-11-22-m1-shell-increment.md` §3「拖出最后一个标签时原窗口关闭」）。
- * **松手之前不关**——否则"拖出去又拖回来"就没有原位可回了（`tearOffTab` 那条同步路径
- * 没有回挂的可能，所以它可以立刻关）。
- */
-function finishDragFollow(cancel: 'cancel' | undefined, zone: TabDropZone | undefined): void {
-  dragFollowPendingMove = undefined
-  const session = stopDragFollow()
-  if (!session) {
-    traceDragFollow(`finish without session cancel=${cancel ?? '-'} zone=${zone ?? '-'}`)
-    return
-  }
-  traceDragFollow(`finish tab=${session.tabId} cancel=${cancel ?? '-'} zone=${zone ?? '-'}`)
-  if (cancel === 'cancel' || zone === 'tabs' || zone === 'chrome') {
-    revertDragFollow(session)
-    return
-  }
-  // 拖出的是源窗口的最后一个标签：窗口不留"零标签"形态，就地关掉。
-  if (session.source.isAlive() && session.source.isEmpty()) {
-    traceDragFollow(`close empty source of tab=${session.tabId}`)
-    session.source.closeWindow()
-  }
-}
-
-async function runDragFollow(
-  source: WindowController,
-  command: {
-    phase: 'detach' | 'move' | 'drop' | 'cancel'
-    id: number
-    screenX: number
-    screenY: number
-    zone?: TabDropZone
-  }
-): Promise<BrowserResult> {
-  /**
-   * 所有相位都回**发起窗口**的状态。
-   *
-   * 手势发生在源窗口的外壳上，它拿到返回值就会当成自己的投影套用（外壳 `store.run`）；
-   * 回跟随窗口的快照等于把另一个窗口的标签表塞进源窗口的标签栏（两个窗口各有一份独立
-   * 的 `revision`，谁大谁生效）。
-   */
-  const reply = (): BrowserResult => ({ ok: true, state: source.snapshot() })
-  if (command.phase === 'detach') {
-    // 只允许一个会话：重复 detach 说明渲染层状态机坏了，直接拒绝而不是再建一个窗口。
-    if (dragFollow || dragFollowStarting) {
-      traceDragFollow(`detach rejected id=${command.id} (session already ${dragFollow ? 'live' : 'starting'})`)
-      return fail('invalid-command')
-    }
-    // 同一个手势里另一个标签可能刚被关掉：到这一刻窗口只剩它，就不要再摘出去。
-    if (source.tabCount() <= 1) {
-      traceDragFollow(`detach refused tab=${command.id} (last tab in window)`)
-      return fail('tearoff-last-tab')
-    }
-    dragFollowStarting = { source, tabId: command.id }
-    dragFollowPending = undefined
-    dragFollowPendingMove = undefined
-    const wasActive = source.snapshot().activeId === command.id
-    const detached = source.detachTab(command.id)
-    if (!detached) {
-      dragFollowStarting = undefined
-      traceDragFollow(`detach unknown tab=${command.id}`)
-      return fail('unknown-tab')
-    }
-    traceDragFollow(`detach tab=${command.id} at=${command.screenX},${command.screenY} wasActive=${wasActive}`)
-    const size = source.transferSize()
-    /**
-     * 建窗成功没有？catch 必须能区分两种失败（2026-11-28 审计 P1）：
-     *
-     * - `follow === undefined`：**建窗失败**，标签没地方去 → 按 `tearOffTab` 已有的三分支回挂/清理；
-     * - `follow !== undefined`：**建窗成功但收尾失败**（`setTopmost`/`moveTo` 撞上刚被销毁的窗口）。
-     *   此时标签**已经在跟随窗口里**（`createBrowserWindow` 的 adopt 已完成），再回挂会让同一个
-     *   `Tab` 同时属于两个控制器，而跟随窗口关闭时已经注销过账本 → 源窗口出现僵尸标签。
-     */
-    let follow: WindowController | undefined
-    try {
-      follow = await createBrowserWindow({
-        shellUrl: source.shellUrl,
-        flash: source.flash,
-        adopt: detached.tab,
-        adoptIndex: 0,
-        // 跟随窗口从出现到松手每一帧都在跟手：坐标原样落，只夹尺寸（见 `placeWindow`）。
-        anchored: true,
-        x: Math.round(command.screenX - DRAG_FOLLOW_OFFSET.x),
-        y: Math.round(command.screenY - DRAG_FOLLOW_OFFSET.y),
-        width: size.width,
-        height: size.height
-      })
-      // 拖动期间必须压在最上层：源窗口的 focusActive 会把它盖住（老项目的教训）。
-      follow.setTopmost(true)
-      traceDragFollow(`follow ready tab=${detached.tab.id} bounds=${JSON.stringify(follow.bounds())}`)
-      /**
-       * 建窗期间源窗口没了：**不装会话**，跟随窗口就地成为这个标签的新家
-       * （与 `finishDragFollow` 的落定语义一致）。装会话等于把一个已销毁的源窗口记进
-       * 手势归属里，后面的 move/drop 只会白跑，窗口还会一直置顶（2026-11-28 审计 P1）。
-       */
-      if (!source.isAlive()) {
-        dragFollowStarting = undefined
-        dragFollowPending = undefined
-        dragFollowPendingMove = undefined
-        follow.setTopmost(false)
-        traceDragFollow(`source gone while starting tab=${detached.tab.id}; follow window keeps the tab`)
-        return reply()
-      }
-      // 建窗期间攒下的指针位置：先让窗口落到"此刻的指针"，再交给主循环跟手。
-      const pendingMove = takePendingMove()
-      if (pendingMove) {
-        follow.moveTo(pendingMove.screenX - DRAG_FOLLOW_OFFSET.x, pendingMove.screenY - DRAG_FOLLOW_OFFSET.y)
-      }
-      dragFollow = {
-        follow,
-        source,
-        tabId: detached.tab.id,
-        sourceIndex: detached.index,
-        wasActive,
-        offsetX: DRAG_FOLLOW_OFFSET.x,
-        offsetY: DRAG_FOLLOW_OFFSET.y
-      }
-      dragFollowStarting = undefined
-      // 建窗期间就松手了：立刻把这次收尾补上，别留一个没人管的窗口。
-      if (dragFollowPending !== undefined) {
-        const pending = dragFollowPending
-        dragFollowPending = undefined
-        finishDragFollow(pending === 'cancel' ? 'cancel' : undefined, pending === 'cancel' ? undefined : pending)
-      }
-      return reply()
-    } catch (error) {
-      dragFollowStarting = undefined
-      dragFollowPending = undefined
-      dragFollowPendingMove = undefined
-      /**
-       * 建窗已成功、只是收尾失败：标签已经在跟随窗口里，就把它**就地留下**（等价于落定）。
-       * 此时会话可能还没装上（`dragFollow` 仍为空），`stopDragFollow()` 是空操作也没关系。
-       */
-      if (follow) {
-        stopDragFollow()
-        traceDragFollow(`dispose after adopt tab=${detached.tab.id} sourceAlive=${source.isAlive()}`)
-        console.error('拖动期收尾失败，标签已留在跟随窗口。', error)
-        return reply()
-      }
-      /**
-       * 建窗失败。这里必须和 `tearOffTab`（`tearoff` 同步路径）用**同一套**三分支：
-       * 源窗口还能收就回挂；收不了就显式销毁，绝不"跳过回挂"了事——那条路径会同时漏掉
-       * WebContents、租约与账本条目，用户看到的是「拖出去，标签没了」。
-       */
-      if (!source.isAlive()) {
-        discardDetachedTab(detached.tab)
-        console.error('拖动期建跟随窗口失败，原窗口已关闭，标签已清理。', error)
-        return fail('tearoff-source-closed')
-      }
-      if (detached.tab.discarded && !detached.tab.view) {
-        source.adoptTab(detached.tab, detached.index, { wake: false })
-        console.error('拖动期建跟随窗口失败，标签处于休眠态，按元数据退回原窗口。', error)
-        return fail('tearoff-failed')
-      }
-      const lostContents = detached.tab.view?.webContents
-      if (!lostContents || lostContents.isDestroyed()) {
-        discardDetachedTab(detached.tab)
-        console.error('拖动期建跟随窗口失败，被移交页面已失效，标签已清理。', error)
-        return fail('tearoff-page-lost')
-      }
-      source.adoptTab(detached.tab, detached.index)
-      console.error('拖动期建跟随窗口失败，标签已退回原窗口。', error)
-      return fail('tearoff-failed')
-    }
-  }
-
-  /**
-   * 会话归属校验（2026-11-28 审计 P1）。
-   *
-   * `dragFollow` 是**进程级**状态，而 move/drop/cancel 来自各窗口自己的渲染层。不校验的话，
-   * 窗口 B 的一次 `pointermove` 会移动窗口 A 的跟随窗口，一次 `pointercancel` 会把 A 的会话
-   * 直接结束掉（还会把标签回挂到 A）。按 `(source, tabId)` 认领，对不上的**静默忽略**：
-   * 这不是错误，只是别人的手势。
-   */
-  const session = dragFollow
-  if (session && (session.source !== source || session.tabId !== command.id)) {
-    traceDragFollow(`${command.phase} ignored tab=${command.id} (session belongs to tab=${session.tabId})`)
-    return reply()
-  }
-  if (!session) {
-    /*
-     * 建窗还没完成：把"这一刻的状态"记下来，建好后立刻补上。
-     * - `move`：只留最后一次坐标（窗口建好要落在当前指针位置上，见 `dragFollowPendingMove`）；
-     * - `drop` / `cancel`：留收尾意图（快拖时松手会先于建窗到达）。
-     *
-     * 同样要校验手势归属：建窗期间别的窗口的 drop/cancel 不该改动这次拖出。
-     */
-    if (dragFollowStarting) {
-      if (dragFollowStarting.source !== source || dragFollowStarting.tabId !== command.id) {
-        traceDragFollow(`${command.phase} ignored while starting tab=${command.id} (starting tab=${dragFollowStarting.tabId})`)
-        return reply()
-      }
-      if (command.phase === 'move') {
-        dragFollowPendingMove = { screenX: command.screenX, screenY: command.screenY }
-      } else {
-        traceDragFollow(`pending ${command.phase} zone=${command.zone ?? '-'} while starting`)
-        dragFollowPending = command.phase === 'cancel' ? 'cancel' : (command.zone ?? 'outside')
-      }
-    } else if (command.phase !== 'move') {
-      traceDragFollow(`${command.phase} without session tab=${command.id}`)
-    }
-    return reply()
-  }
-
-  if (command.phase === 'move') {
-    session.follow.moveTo(command.screenX - session.offsetX, command.screenY - session.offsetY)
-    return reply()
-  }
-
-  finishDragFollow(command.phase === 'cancel' ? 'cancel' : undefined, command.zone)
-  return reply()
-}
-
-
-/**
- * 冒烟专用故障注入，只作用于**跨窗口接管**（`options.adopt`）：
- *
- * - `BAO_TEAROFF_INIT_DELAY_MS`：把目标窗口初始化拖长，给「等待期间源窗口排序 / 改固定 /
- *   关闭」留出确定的时间窗，避免测试靠猜时序；
- * - `BAO_TEAROFF_INIT_FAIL=1`：初始化直接失败（一次性消费，避免影响后续窗口）。
- *
- * 不用真实故障或超时来碰运气；生产环境不设置这两个变量时行为完全不变。
- */
-async function injectAdoptFault(options: BrowserWindowOptions): Promise<void> {
-  if (!options.adopt) return
-  const delay = Number(process.env.BAO_TEAROFF_INIT_DELAY_MS ?? 0)
-  if (Number.isFinite(delay) && delay > 0) await new Promise((done) => setTimeout(done, delay))
-  if (process.env.BAO_TEAROFF_INIT_FAIL === '1') {
-    delete process.env.BAO_TEAROFF_INIT_FAIL
-    throw new Error('注入：目标窗口初始化失败')
-  }
-}
-
-let registered = false
-
-/** 设置是进程级的：一处改动后所有窗口都要重绘（主题/标题栏 overlay/默认引擎）。 */
-function refreshAllWindows(): void {
-  for (const controller of controllers.values()) {
-    controller.refreshSettings()
-    controller.broadcastSettings()
-    /**
-     * 设置可能改变**外壳高度**（收藏夹横条就是第一例）：每个窗口都要重排页面视图。
-     *
-     * 不能只靠 `refreshSettings()`——那条路径只推内部页；外壳的投影要等下一次
-     * `publish()`，横条就会"画出来了、页面还压在下面"。
-     */
-    controller.refreshProjection()
-  }
-}
-
-function controllerFor(event: IpcMainInvokeEvent): WindowController | undefined {
-  const shell = controllers.get(event.sender.id)
-  if (shell) return shell
-  for (const controller of controllers.values()) {
-    if (controller.overlays.sender(event)) return controller
-    // 内部设置页（WebContentsView）：按"本窗口的标签表"认领，拖出窗口后仍然成立。
-    if (controller.ownsContents(event.sender.id)) return controller
-  }
-}
-
-/** 全局只注册一次命令通道，按发送者窗口路由；窗口关闭不注销该通道。 */
-export function registerBrowserIpc(): void {
-  if (registered) return
-  registered = true
-  /**
-   * 心跳回执：按**发送者 WebContents** 路由回它所属的窗口。
-   *
-   * 只有外壳文档带这个 preload（页面视图与共享浮层 guest 都没有），所以不需要额外的来源校验；
-   * 序号配对在 `HeartbeatMonitor` 里做，孤儿回执直接丢弃。
-   */
-  ipcMain.on(heartbeatChannels.pong, (event, seq: unknown) => {
-    if (typeof seq !== 'number') return
-    controllers.get(event.sender.id)?.heartbeatPong(seq)
-  })
-  /**
-   * 外壳首帧信号（preload 两次 rAF 后发出）。
-   *
-   * 与 pong 同一条来源假设：只有外壳文档带这个 preload。它只让本窗口的心跳结束冷启动期，
-   * 重复到达（崩溃自愈重载）是无害的。
-   */
-  ipcMain.on(heartbeatChannels.ready, (event) => {
-    controllers.get(event.sender.id)?.heartbeatReady()
-  })
-  ipcMain.handle(browserChannels.command, (event, command: unknown) => {
-    const controller = controllerFor(event)
-    if (!controller) return fail('forbidden-sender')
-    return controller.run(event, command as BrowserCommand)
-  })
-  ipcMain.handle(overlayChannels.command, (event, command: unknown) =>
-    controllerFor(event)?.overlays.command(event, command) ?? false)
-
-  /**
-   * 内部设置页的窄通道（架构 §4 数据 + §3 IPC）。
-   *
-   * 和 `browser:command` 分开注册是刻意的：这个通道**只**接受内部页主帧，
-   * 外壳/叠加层/页面都拿不到它；反过来内部页也拿不到 `baoBrowser`。
-   */
-  ipcMain.handle(settingsChannels.read, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return undefined
-    return controller.internalSnapshot()
-  })
-  ipcMain.handle(settingsChannels.write, (event, payload: unknown) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) {
-      return { ok: false, code: 'forbidden-sender' }
-    }
-    const record = (payload ?? {}) as { key?: unknown; value?: unknown }
-    const outcome = setSetting(record.key, record.value)
-    if (outcome === 'invalid') return { ok: false, code: 'invalid-setting' }
-    if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
-    if (outcome === 'save-failed') return { ok: false, code: 'settings-save-failed' }
-    refreshAllWindows()
-    return { ok: true, snapshot: controller.internalSnapshot() }
-  })
-
-  /**
-   * 清除已保存的会话（设置页「数据」分区的分类清理）。
-   *
-   * 与设置写通道同构：只有本窗口的内部设置页主帧能调。返回 `false` 表示存储不可用
-   * 或写入失败（页面据此提示），不影响已打开的标签。
-   */
-  ipcMain.handle(settingsChannels.sessionClear, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return false
-    return clearStoredSession()
-  })
-
-  /**
-   * 清除全部收藏夹内容（分类清理的「收藏」档）。
-   *
-   * 收藏夹是**进程级**数据：清完要让每个窗口重新投影（星标/横条/面板），
-   * 并让每个窗口里的管理页收到一次新快照——否则界面会停在"还有收藏"的那一代数据上。
-   */
-  ipcMain.handle(settingsChannels.bookmarksClear, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return false
-    if (!clearBookmarksData()) return false
-    for (const item of controllers.values()) item.refreshBookmarks()
-    return true
-  })
-
-  ipcMain.handle(settingsChannels.historyClear, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return false
-    return clearHistoryData()
-  })
-
-  /**
-   * 设置页里的「管理收藏夹」入口（外观 → 收藏夹栏那张卡）。
-   *
-   * `setImmediate`：动作会让**发送方文档**所在的标签被顶掉（单例页切走），
-   * 先回 IPC 结果再切，否则回复会打在已经不在前台的帧上（与 NTP 的 `open-settings` 同一手法）。
-   */
-  ipcMain.handle(settingsChannels.openFavorites, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return false
-    setImmediate(() => { if (controller.isAlive()) controller.openFavoritesPage() })
-    return true
-  })
-
-  ipcMain.handle(settingsChannels.openHistory, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return false
-    setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage() })
-    return true
-  })
-
-  /**
-   * 清除全部站点引擎规则（「数据」分区的第二档）。
-   *
-   * 与会话清理不同，这里不动标签：已打开的标签保持当前引擎，只把"来源"重新算成默认。
-   * 清完要让每个窗口重新投影一次，否则引擎胶囊会停在"站点已记住 Ruffle"上。
-   */
-  ipcMain.handle(settingsChannels.engineRulesClear, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return false
-    if (!clearEngineRulesData()) return false
-    refreshAllWindows()
-    for (const item of controllers.values()) item.refreshProjection()
-    return true
-  })
-
-  /**
-   * 忘记**一个站点**的引擎规则（设置页列表里的单行删除）。
-   *
-   * 发送者校验与「全部清除」同一条（`internalSender`：本窗口标签表 ∧ 主帧 ∧ `bao://settings`），
-   * 页面只能传 host 字符串，不能指定引擎或任意键——非空、长度上限之外一律拒绝。
-   * 语义与全部清除一致：只删规则表，已打开的标签不重载。
-   */
-  ipcMain.handle(settingsChannels.engineRuleForget, (event, host: unknown) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return false
-    if (typeof host !== 'string' || host.length === 0 || host.length > 253) return false
-    if (!engineRules.forget(host)) return false
-    refreshAllWindows()
-    for (const item of controllers.values()) item.refreshProjection()
-    return true
-  })
-
-  /**
-   * 新标签页的窄通道（`bao://newtab`）。
-   *
-   * 与设置页同构：只接受本窗口新标签页的主帧；设置页、外壳与网页都拿不到这个通道。
-   */
-  ipcMain.handle(ntpChannels.read, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.ntpSender(event)) return undefined
-    return controller.ntpSnapshot()
-  })
-  ipcMain.handle(ntpChannels.command, (event, command: unknown) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.ntpSender(event)) return { ok: false, code: 'forbidden-sender' }
-    return controller.runNtp(event, command as NtpCommand)
-  })
-
-  /**
-   * 收藏夹管理页的窄通道（`bao://favorites`）。
-   *
-   * 与设置页/新标签页同构：只接受本窗口管理页的主帧。`read` 不给快照以外的东西，
-   * `command` 只认那几种类型；两者的拒绝都是 `forbidden-sender`，页面据此显示一句通用文案。
-   */
-  ipcMain.handle(favoritesChannels.read, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.favoritesSender(event)) return undefined
-    return controller.favoritesSnapshot()
-  })
-  ipcMain.handle(favoritesChannels.command, (event, command: unknown) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.favoritesSender(event)) return { ok: false, code: 'forbidden-sender' }
-    return controller.runFavorites(command as FavoritesCommand)
-  })
-
-  // 历史记录：外壳飞窗与 `bao://history` 共用同一套受控数据合同。
-  ipcMain.handle(historyChannels.query, (event, input: unknown) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.historySender(event)) {
-      return { entries: [], reachedBeginning: true, storage: 'unavailable' }
-    }
-    const record = input && typeof input === 'object' ? input as HistoryQuery : {}
-    return queryHistoryData({
-      search: typeof record.search === 'string' ? record.search : undefined,
-      limit: typeof record.limit === 'number' ? record.limit : undefined,
-      before: typeof record.before === 'number' ? record.before : undefined,
-      beforeId: typeof record.beforeId === 'number' ? record.beforeId : undefined
-    })
-  })
-  ipcMain.handle(historyChannels.remove, (event, input: unknown) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.historySender(event) || !Array.isArray(input)) return false
-    return removeHistoryVisitsData(input.filter((id): id is number => typeof id === 'number'))
-  })
-  ipcMain.handle(historyChannels.clear, (event) => {
-    const controller = controllerFor(event)
-    return Boolean(controller?.historySender(event) && clearHistoryData())
-  })
-  ipcMain.handle(historyChannels.open, (event, id: unknown) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.historySender(event) || typeof id !== 'number') return false
-    return controller.openHistoryVisit(id)
-  })
-  ipcMain.handle(historyChannels.openPage, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.historySender(event)) return false
-    setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage() })
-    return true
-  })
-
-  /**
-   * Flash 插件状态 / 导入 / 定位（BYOP）。
-   *
-   * 只有内部设置页能调；对话框与调用哪个路径都由主进程决定（页面拿不到任意文件路径）。
-   * 导入只把文件复制到 `<userData>/flash/`，插件注册发生在下一次启动，所以结果里带
-   * `restartRequired`。「打开所在文件夹」只接受主进程自己解析出来的路径。
-   */
-  // 叠加层耗时度量（临时）：只有外壳能读，用来决定「悬停预热」是否值得。
-  ipcMain.handle(overlayChannels.metrics, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || controller.overlays.sender(event) !== 'shell') return undefined
-    return controller.overlays.metrics()
-  })
-  ipcMain.handle(overlayChannels.metricsReset, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || controller.overlays.sender(event) !== 'shell') return false
-    return controller.overlays.resetMetrics()
-  })
-  ipcMain.handle(settingsChannels.flashStatus, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return undefined
-    return flashStatus()
-  })
-  ipcMain.handle(settingsChannels.flashReveal, (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return false
-    // 路径只来自主进程解析结果：页面传什么都不采信。
-    const status = flashStatus()
-    if (!status.found) return false
-    shell.showItemInFolder(status.path)
-    return true
-  })
-  ipcMain.handle(settingsChannels.flashImport, async (event) => {
-    const controller = controllerFor(event)
-    if (!controller || !controller.internalSender(event)) return { ok: false, code: 'forbidden-sender' }
-    const owner = BrowserWindow.fromWebContents(event.sender)
-    const options: Electron.OpenDialogOptions = {
-      title: '选择 Flash 插件',
-      properties: ['openFile'],
-      filters: process.platform === 'win32'
-        ? [{ name: 'Flash 插件', extensions: ['dll'] }]
-        : [{ name: 'Flash 插件', extensions: ['so', 'dylib'] }]
-    }
-    const picked = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options)
-    if (picked.canceled || !picked.filePaths[0]) return { ok: false, code: 'cancelled' }
-    return importFlashPlugin(picked.filePaths[0], flashLoadedPath())
-  })
-}
-
 /**
  * 冒烟诊断钩子（仅未打包）：
  * - `__baoActivityLeases`：租约表，验证跨窗口移交/引擎切换清理后不留下租约；
@@ -5343,11 +3164,5 @@ if (!app.isPackaged) {
    * 断言的是两件从外面看不见的事：**源窗口关闭后会话有没有被清掉**（否则孤儿窗口会一直置顶、
    * 后续拖出被永久拒绝），以及**当前会话属于哪个标签**（别的手势不得操作它）。
    */
-  globals.__baoTearoffDiagnostics = () => (dragFollow === undefined
-    ? null
-    : {
-        tabId: dragFollow.tabId,
-        sourceAlive: dragFollow.source.isAlive(),
-        starting: dragFollowStarting !== undefined
-      })
+  globals.__baoTearoffDiagnostics = diagnostics
 }
