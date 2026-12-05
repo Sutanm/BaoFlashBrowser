@@ -145,14 +145,26 @@ gh issue create --repo electron/electron `
 
 ---
 
-## 顺带：我们自己这边还有一处要跟进
+## 顺带：门禁已改成真负样本（2026-12-04 完成）
 
-`app/tests/smoke/devtools-dock-scroll.test.cjs` 的 fixture 目前**在官方 Electron 上也通过**
-（因为它的页面里没有"被 Blink 记住"的元素）。也就是说它现在只证明"我们的补丁没引入回归"，
+原先 `app/tests/smoke/devtools-dock-scroll.test.cjs` 的 fixture **在官方 Electron 上也通过**
+（页面里没有"被 Blink 记住"的元素，焦点也不在外壳上），只证明"我们的补丁没引入回归"，
 不能证明"upstream 有 bug"。
 
-把 `repro.js` 里那个 `focus() → blur() → scrollTo(0,0)` 的手法搬进 fixture，
-它就能变成**真负样本**：官方内核下必红。这条我建议做——花不了多少时间，但能让门禁名副其实。
+**已修**：把 `repro.js` 的三条前置搬进了 fixture + 用例：
+
+1. 页面加 `#target`（`left:1150px`，落在窄视口 545 之外）；
+2. 页面脚本 `el.focus(); el.blur(); scrollTo(0,0)` 让 Blink 记住它但不持有焦点；
+3. 用例在按 F12 前先 `win.webContents.focus()` 把焦点移到外壳，并**断言焦点确实不在页面里**。
+
+负样本验证（2026-12-04，同一份 fixture 抽出来单跑）：
+
+| 内核 | 停靠后视口 | 关闭后 scrollX | 判定 |
+|---|---|---|---|
+| stock 45.5.0 | 1100 → 545 | **445** | NEGATIVE-OK |
+| stock 156（`out/Testing`） | 1100 → 545 | **445** | NEGATIVE-OK |
+
+⇒ 现在这条用例在**未打 0012 的内核上必红**，门禁名副其实。
 
 ## 后续更新记录
 

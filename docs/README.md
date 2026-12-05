@@ -39,10 +39,10 @@
 | 版本可行性 138 → 150 | [`specs/2026-11-15-forward-version-feasibility.md`](specs/2026-11-15-forward-version-feasibility.md) §1.7 | 依据 | 结论未变（144+ 阻断） |
 | **内核 156 / Electron 45 升级（在研）** | [移植系列索引](reports/port/README.md) + [**156 进游戏记录**](reports/port/2026-12-04-156-flash-ingame.md) | **临近收尾（未替换）** | 142 仍是**默认内核**（[`kernel/README.md`](kernel/README.md) §0 未变）。156 已能进真实游戏（4399 两个游戏），但**尚未成为产品内核**；当前在做的是非 DCHECK 构建的性能验证。切换时要同时改 §0、`runtime-manifest.json`、ADR |
 | 上游 API 原文 | [`api/web-contents.md`](api/README.md) | 参考 | Electron `webContents` 原文快照；判断「这个 API 在哪一版有、签名是什么」先查这里，再回代码核对 |
-| 技术栈 | [ADR-0002](adr/0002-next-stack-baseline.md) + [ADR-0003](adr/0003-kernel-baseline-e39-142.md) + [技术栈讨论稿](discussions/2026-11-21-bfb-next-tech-stack.md) | **现行** | ADR-0002 §2 已由 ADR-0003 推翻 |
+| 技术栈 | [ADR-0002](adr/0002-next-stack-baseline.md) + [ADR-0003](adr/0003-kernel-baseline-e39-142.md) + [**ADR-0006**](adr/0006-kernel-baseline-e45-156.md) + [技术栈讨论稿](discussions/2026-11-21-bfb-next-tech-stack.md) | **现行** | ADR-0002 §2 已由 ADR-0003 推翻；**ADR-0003 的内核基线又由 ADR-0006 取代**（E39/142 → E45/156） |
 | 测试与跑法 | [app/README.md](../app/README.md#跑测试先设环境变量再选范围) | **现行** | 环境变量、选范围、新用例要登记的两处、失败先看什么 |
 | 实测结果 | [`reports/`](reports) + [`evidence/`](evidence) | 证据 | 只增不改 |
-| **补丁合理性（哪些该删）** | [同行调研裁决](reports/2026-12-02-peer-survey-verdict.md) + [**问题与解决方案**](reports/2026-12-02-kernel-patch-problems-and-fixes.md) + [**老项目架构对照**](reports/2026-12-02-legacy-architecture-comparison.md) | **现行** | 12 份补丁分五类：0006 可直接删、0003 需先做应用层改造；0008 立论已被证伪、待 A/B；0004/0005/0006/0007 上游已自带；0001/0002/0009 是独有需求（非技术债）；0010–0012 由产品定义决定，**上游已明确裁定该行为是 intentional（#51159），不会修**，但可把 0010/0011 从 61 行压到 ~10 行。**0003/0006 的源头已查明是老项目 E11 的 `HIDDEN_BOUNDS` 常驻架构**（老项目无 `setVisible`，只能移出屏幕）。处置顺序与验收见「问题与解决方案」§4 |
+| **补丁合理性（哪些该删）** | [同行调研裁决](reports/2026-12-02-peer-survey-verdict.md) + [**问题与解决方案**](reports/2026-12-02-kernel-patch-problems-and-fixes.md) + [**老项目架构对照**](reports/2026-12-02-legacy-architecture-comparison.md) | **现行 · 2026-12-04 按 156 修订** | 12 份补丁分五类：0006 可直接删、0003 需先做应用层改造；0008 已 A/B 判删；0004/0005/0006/0007 上游已自带；0001/0002/0009 是独有需求（非技术债）；DevTools 那组由产品定义决定，**上游已明确裁定该行为是 intentional（#51159），不会修**。**0003/0006 的源头是老项目 E11 的 `HIDDEN_BOUNDS` 常驻架构**（老项目无 `setVisible`，只能移出屏幕）。**156 已打通 PPAPI（2026-12-04）**：WCO 覆写一字未改，156 版补丁已写好（0001 把 WCO 覆写挪进 `dock_state_.empty()`，不再需要命令行开关）；**0012 的停靠横滚在 156 上同样 3/3 复现（`scrollX` 0→430），也必须重打**；**0008 已 A/B 判删**（stock 45.5.0 在 150% 下四边 5–7px 已达标，[报告](reports/2026-12-04-patch-0008-resize-band-ab.md)）。处置顺序见「问题与解决方案」§5。**另有一条应用层债**：`browser-window.ts` 5353 行 / 117 个闭包函数 / 27 处 IPC 注册，拆分顺序与验收见 §5.4 |
 | 文档规则 | 本文 | **现行** | — |
 
 ## 3. 冲突登记
@@ -63,7 +63,7 @@
 | **C10** | 版本可行性旧结论：specs/2026-11-15-forward-version-feasibility.md 判「144+ 不建议，2–3 个月」 vs 2026-11-30 spike 实测「移植 2–2.8 周，ppapi 源码 0 处需重写」 | **已处置（2026-11-30）**：旧结论基于**静态推断**（未见 ipc_sender.h/ipc_channel_handle.h 的真实存亡细节），新结论基于**实测**（编译 242 TU + 符号仲裁 + 链接）。旧文保留作历史；现行口径看 [移植可行性结论](reports/port/2026-11-30-ppapi-port-feasibility-verdict.md) | 已在旧文顶部加注
 | **C11** | 判定「补丁是否已在上游」的方法：`git apply --check` / `-R --check` 的退出码 vs 在文件里 grep 修复本体 | **已处置（2026-11-30）**：退出码不可用。正向 1 + 反向 0 ⇒ 已应用（0004 实例）；但**反向 1 不能反证未应用**（0003 实例，上游带注释差异）。`--3way` 报 cleanly 也可能重复插入（0007 实例：`Clone` 变 2 份）。唯一充分判据 = grep 到修复本体 + cleanly 后复查符号出现次数 | 已写入 [Electron 层补丁面 §0/§3](reports/port/2026-11-30-electron-layer-patch-surface.md) |
 | **C12** | 0008（无边框缩放带 DPI）的立论：注释称「命中点按设备像素到达」 vs 三版源码实测「`ClientToDIPPoint()` 在 `DesktopWindowTreeHostWin::GetNonClientComponent` 就已经转了 DIP」 | **未决**：源码证据压倒注释，但实测带宽（150%：改前 4 px / 改后 7 px）又只有 DIP 模型预测的一半，说明还缺一层。**结论：0008 是否必要待 stock v45 行为 A/B**，不许按「它 apply 干净」就默认必要 | Prompt 4 之前先跑 Prompt 2.5 |
-| **C13** | 内核口径：产品文档写「当前内核 E39.8.10 / Chromium 142.0.7444.265」，而 156 / Electron 45 已能进游戏 | **未切换，以 142 为默认**：`kernel/README.md` §0 是唯一权威数值，156 只存在于 [移植系列](reports/port/README.md)。**在 156 通过非 DCHECK 性能验收并完成切换动作前，任何文档不得把 156 写成"当前内核"** | 切换时一次性改 §0 + `runtime-manifest.json` + 新增 ADR + 本文 §2 |
+| **C13** | 内核口径：产品文档写「当前内核 E39.8.10 / Chromium 142.0.7444.265」，而 156 / Electron 45 已能进游戏 | **已处置（2026-12-05）：156 已成为默认内核**。非 DCHECK 性能验收已通过（`out/Rel` 比 dcheck 版快 3.56×，见 [156 构建配置](reports/2026-12-05-156-build-config.md)）；`kernel/README.md` §0、`runtime-manifest.json`、`app/.runtime/win-x64` 三处已同步切换，记录见 [内核迁移报告](reports/2026-12-05-kernel-migration-156.md)。**唯一权威数值看 kernel §0** | ADR 待补；142 系报告归档待做 |
 | **C14** | 156 的四篇移植报告在 `port-archive` 与 `docs/reports/port/` **各存一份** | **已处置（2026-12-04）：两份都留，但关系可校验**。编辑源是 `port-archive`；镜像顶部有 `<!-- mirror-sync -->` 说明块，校验时被剥掉后正文必须逐字节相同（`docs/scripts/check-mirrors.ps1`，当前 5/5 OK）。理由见 [移植系列索引 §3](reports/port/README.md) | 完成 |
 
 ## 4. 状态词表
@@ -107,7 +107,8 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 - [x] **移植系列收拢 + 上游基线入仓**（2026-12-04）：33 篇 142→156/v45 报告收进 [`reports/port/`](reports/port/README.md)；Electron 45.5.0 上游基线 9 个文件进 [`kernel/electron-layer/`](kernel/electron-layer/README.md)（原来是仓库根目录一个游离的 `shell/`）。
 - [x] **文档校验脚本入仓**（2026-12-04）：[`check-links.ps1`](scripts/check-links.ps1)（841 条相对链接 0 断）+ [`check-mirrors.ps1`](scripts/check-mirrors.ps1)（5 对跨仓库镜像正文一致）。
 - [x] **上游 API 快照入 `api/`**（2026-12-04）：`webContents` 原文 + 豁免规则说明。
-- [ ] **156 切换为默认内核后的文档动作**：改 [`kernel/README.md`](kernel/README.md) §0、`runtime-manifest.json`、新增 ADR、回填本文 §2 与 [C13](#3-冲突登记)；同时把 142 系报告按归档判据迁进 `archive/`。**前置条件：156 通过非 DCHECK 性能验收**。
+- [x] **156 切换为默认内核**（2026-12-05）：§0 / `runtime-manifest.json` / `app/.runtime/win-x64` 三处已改，见 [迁移报告](reports/2026-12-05-kernel-migration-156.md)。
+  - [ ] 剩余的收尾：**新增 ADR**（为什么换 156、`dxil.dll` 为何移除）；**142 系报告按归档判据迁进 `archive/`**。
 - [ ] **`app/README.md` 拆分**：它同时承担目录说明、测试规范、启动命令、增量范围、打包约定与 BYOP 六件事，已 230+ 行；等 M2 收尾后按主题拆成 `app/docs/`。
 
 **结论类未决项不在本页处理。** 当前只剩 C3 的具体 Adapter 依赖选择，需在实现 A5 前完成依赖与许可审计。
@@ -128,7 +129,8 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | --- | --- |
 | [`adr/0001-next-branch-strategy.md`](adr/0001-next-branch-strategy.md) | 独立 `next` 分支策略（已接受） |
 | [`adr/0002-next-stack-baseline.md`](adr/0002-next-stack-baseline.md) | 技术栈基线（部分收口，§2 已被推翻） |
-| [`adr/0003-kernel-baseline-e39-142.md`](adr/0003-kernel-baseline-e39-142.md) | 内核基线更正为 E39 / Chromium 142（推翻 ADR-0002 §2） |
+| [`adr/0003-kernel-baseline-e39-142.md`](adr/0003-kernel-baseline-e39-142.md) | 内核基线更正为 E39 / Chromium 142（推翻 ADR-0002 §2）；**其基线部分已由 ADR-0006 取代** |
+| [`adr/0006-kernel-baseline-e45-156.md`](adr/0006-kernel-baseline-e45-156.md) | **内核基线切换为 E45 / Chromium 156**（取代 ADR-0003 的基线部分；`dxil.dll` 移除理由） |
 | [`adr/0004-liveness-over-memory-reclaim.md`](adr/0004-liveness-over-memory-reclaim.md) | 休眠/回收优先级：游戏连续性 > 自动化可重复性 > 内存回收 |
 | [`adr/0005-devtools-right-dock-kernel-patch.md`](adr/0005-devtools-right-dock-kernel-patch.md) | DevTools 右侧停靠走内核补丁；为什么不用浮窗；白边误判的留档 |
 
@@ -162,7 +164,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | [`discussions/2026-11-26-next-to-legacy-design-feedback.md`](discussions/2026-11-26-next-to-legacy-design-feedback.md) | 反向移植：14 项可搬回老项目的设计 + 7 项不适用 |
 | [`specs/2026-11-15-forward-version-feasibility.md`](specs/2026-11-15-forward-version-feasibility.md) | 版本梯度可行性（138 → 150），§1.7 结论未变 |
 
-### 7.5 报告（`reports/` 47 篇 + [`reports/port/`](reports/port/README.md) 33 篇）
+### 7.5 报告（`reports/` 48 篇 + [`reports/port/`](reports/port/README.md) 33 篇）
 
 `reports/` 根目录只放**产品功能与缺陷**报告；142→156 / v45 的移植与构建工作线整体在
 [`reports/port/`](reports/port/README.md)，其内部再分「可行性 / spike / 构建前置 / 补丁面 / 落地」五组。

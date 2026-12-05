@@ -2,20 +2,106 @@
 
 自编译内核（[142 真机报告 §10.16](../reports/2026-11-21-142-flash-runtime.md)）的补丁序列记录。这里只登记**已验证**的补丁，每条都附构建标识与复现步骤。
 
+> **2026-12-05 内核已切换到 156。** 147 行的 142 时代记录整体移入
+> [§9 142 谱系存档](#9-142-谱系存档2026-12-05-归档)，本文 §0–§8 讲现在的 156。
+
 ## 0. 当前运行时（唯一权威数值）
 
 装机运行时是 `app/.runtime/win-x64/electron.exe`，与 [`app/scripts/runtime-manifest.json`](../../app/scripts/runtime-manifest.json) 逐项对齐（`npm run runtime:check` 校验）：
 
 | 项 | 当前值 |
 | --- | --- |
-| 内核 tag | `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right+rtl-left+page-scroll` |
-| 大小 / SHA-256 | 232,042,496 B / `4F10510524F6476B8F01B3CB49101170B8B61D8CC7C4C2B84E7C975F283A55AA` |
-| 已进入二进制的补丁 | 0001、0002、0003、0004、0006、0007、0008、0009、0010、0011、0012（逐条见下文） |
-| 未采用 | 0005（E39 不触发，原文留档） |
-| 插件 | `pepflashplayer64.dll` 29.0.0.171，SHA-256 `85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F` |
+| 内核 | **Chromium 156.0.8078.109 / Electron 45.5.0** |
+| 内核 tag | `bao-v156-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll` |
+| 大小 / SHA-256 | 278,523,392 B / `5C7C45795C4C537574C9D154156CC38F828C90D8700E309F4FFEDEA51BF70BEF` |
+| 基线提交 | `432a0b2661`（stock 45.5.0，`D:\electron-build-156\cr\src\electron`） |
+| 已进入二进制的补丁 | **0001-156**、**0002-156**（逐条见 §1、§2） |
+| 未采用 | 142 谱系的 12 份，见 §9 |
+| 插件 | `pepflashplayer64.dll` 29.0.0.171，SHA-256 `85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F`（BYOP，与内核版本无关） |
 
 > 本页正文里出现的其余 SHA-256 是**历史构建**的标识（每条补丁落地时那一刻的产物），保留用于追溯；
 > 判断"现在装的是哪个"只看本节与 `runtime-manifest.json`。
+
+### 0.1 142 → 156 换内核做了什么（2026-12-05）
+
+1. **PPAPI 重新移植**（约 60 个文件，见 [`reports/port/`](../reports/port/README.md)）——不是 apply 142 的三份 .patch。
+2. **DevTools 两补丁重写**为 156 版（§1/§2），比 142 时代少一份、且不再需要命令行开关。
+3. **`dxil.dll` 从白名单移除**：156 不产出它，`dxcompiler.dll`（Dawn 自编译）经 `dumpbin /DEPENDENTS` 确认不依赖它。理由写在 [`runtime-layout.json`](../../app/scripts/runtime-layout.json) 的 `2026-12-05 dxil.dll 移除说明`。
+4. **0008 判删**：A/B 实测 stock 45.5.0 在 150% 下四边可抓 5–7px 已达标（[报告](../reports/2026-12-04-patch-0008-resize-band-ab.md)）。
+
+## 1. 0001-156：显式停靠侧压倒 WCO 覆写
+
+| 项 | 值 |
+|---|---|
+| 补丁 | [`0001-156-devtools-explicit-dock-side-wins.patch`](0001-156-devtools-explicit-dock-side-wins.patch) |
+| 目标 | `shell/browser/ui/inspectable_web_contents.cc` |
+| 规模 | 1 文件 / +28 −11（含注释） |
+| 内容 | 把 `IsWindowControlsOverlayEnabled()` 那段"强制 `right`/RTL `left` → `undocked`"**挪进 `if (dock_state_.empty())` 内部** |
+
+**为什么这样写**：上游 [electron#35754](https://github.com/electron/electron/pull/35754)（2022）原本的做法就是
+"显式 `mode` 优先"，后来重构把 WCO 覆写搬进了 `ShowDevTools()`，该信息丢失，逃逸口失效。
+挪进 `dock_state_.empty()` 之后：显式 `mode` 直接生效，**不再需要 `--bao-devtools-dock-right`**，
+且 RTL `left` 保护结构上只作用于"推断分支"，不可能再被一起跳过。
+
+**验证**（stock 156 + 本补丁）：
+
+| 组 | 配置 | 打开 DevTools 后页面视口 |
+|---|---|---|
+| A | WCO 开 + `mode:'right'` | 1100 → **545**（已停靠） |
+| B | 不开 WCO | 1100 → 545 |
+
+**回退**：`git -C .../electron apply -R <patch>`。
+
+## 2. 0002-156：关闭停靠 DevTools 不再横滚页面
+
+| 项 | 值 |
+|---|---|
+| 补丁 | [`0002-156-devtools-dock-keeps-page-scroll.patch`](0002-156-devtools-dock-keeps-page-scroll.patch) |
+| 目标 | `inspectable_web_contents.cc` / `inspectable_web_contents_view.cc` / `.h` |
+| 规模 | 3 文件 / +41 −2 |
+| 内容 | ①`SetIsDocked` 过渡期标记 `in_dock_transition_`；②`Layout()` 过渡期不动页面矩形；③`CloseDevTools()` 隐藏 DevTools 视图时阻止焦点移交给页面；④去掉 `InspectableWebContents::CloseDevTools()` 里无条件的 `web_contents_->Focus()` |
+
+对应上游 [electron#56086](https://github.com/electron/electron/issues/56086)（仍 open）。
+根因是两条叠加：过渡期把页面撑回整窗宽一帧 + 焦点移交给页面触发 Blink 恢复上次聚焦元素。
+
+**验证**（官方 `repro.js`，来自 [issue 材料](../reports/electron-issue-dock-scroll/repro.js)）：
+
+```
+未打补丁：scrollXAfter=430  REPRODUCED ×3
+打补丁后：scrollXAfter=0    OK ×3
+```
+
+**回归门禁**：[`app/tests/smoke/devtools-dock-scroll.test.cjs`](../../app/tests/smoke/devtools-dock-scroll.test.cjs)
+已改成**真负样本**（2026-12-04）——在官方内核上必红。
+
+## 3. 复跑验证
+
+```powershell
+pwsh -File app/scripts/verify-156-devtools.ps1
+```
+
+会同时验 0001（视口是否被挤窄）与 0002（`scrollX` 是否为 0），任一不达 exit 1。
+脚本已在**未打补丁**的 stock 156 上验证过会如实报 FAIL。
+
+---
+
+# 以下为 142 谱系存档
+
+## 9. 142 谱系存档（2026-12-05 归档）
+
+以下内容描述的是 **142 / Electron 39.8.10** 时代的内核，已不再是当前运行时。
+保留作追溯与"为什么某些做法被放弃"的依据。
+
+### 9.0 142 运行时（历史，唯一权威已迁移）
+
+| 项 | 当时的值 |
+| --- | --- |
+| 内核 tag | `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right+rtl-left+page-scroll` |
+| 大小 / SHA-256 | 232,042,496 B / `4F10510524F6476B8F01B3CB49101170B8B61D8CC7C4C2B84E7C975F283A55AA` |
+| 已进入二进制的补丁 | 0001、0002、0003、0004、0006、0007、0008、0009、0010、0011、0012 |
+| 未采用 | 0005（E39 不触发，原文留档） |
+
+运行时整份备份在 `app/.runtime/win-x64-142-20261205-1247/`。
 
 ### 0.1 内核树 HEAD 与二进制的偏差（2026-11-30 补记）
 
