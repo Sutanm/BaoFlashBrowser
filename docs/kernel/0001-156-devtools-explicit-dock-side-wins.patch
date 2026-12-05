@@ -1,0 +1,89 @@
+From: BaoFlashBrowser <dev@baoflash.local>
+Subject: [PATCH] fix(devtools): an explicit dock side wins over the WCO undock guard
+
+Electron rewrites an explicitly requested right-side DevTools dock to
+"undocked" whenever the Window Controls Overlay (WCO) is enabled, so a user who
+docked DevTools on the right can never keep that choice: the saved preference is
+rewritten on every open. This is the behaviour reported in electron#51159 (which
+maintainers closed as intentional).
+
+electron#35754 originally fixed exactly this by parsing an explicit `mode`
+*after* the WCO block, so the user's request won. A later refactor moved the WCO
+block into InspectableWebContents::ShowDevTools(), where the "was `mode`
+explicit?" information no longer exists -- hence the regression.
+
+Fix: only apply the WCO undock heuristic when dock_state_ was *inferred* (from
+the saved preference or Electron's own "right" default), i.e. inside the
+`if (dock_state_.empty())` branch. An explicit mode has already been written to
+dock_state_ by SetDockState() before this function runs.
+
+The RTL "left" protection stays inside the inferred branch on purpose: window
+controls sit at the PHYSICAL top-right corner, so an RTL UI docking DevTools on
+the left would put the panel underneath them regardless of who asked for it.
+
+Scope note: this does NOT fix the separate "closing docked DevTools scrolls the
+inspected page horizontally" bug (electron#56086). That one lives in
+CloseDevTools() (focus hand-off + the hidden-DevTools layout pass) and needs its
+own patch -- see 0002.
+
+Verified on stock Electron 45.5.0 / Chromium 156.0.8078.109:
+  WCO + mode:'right'  before: viewport 1100 -> 1100 (undocked)
+                      after : viewport 1100 ->  545 (docked right)
+
+---diff --git a/shell/browser/ui/inspectable_web_contents.cc b/shell/browser/ui/inspectable_web_contents.cc
+index 225482034f..ea775270f0 100644
+--- a/shell/browser/ui/inspectable_web_contents.cc
++++ b/shell/browser/ui/inspectable_web_contents.cc
+@@ -475,24 +475,41 @@ void InspectableWebContents::ShowDevTools(bool activate) {
+       } else {
+         dock_state_ = "right";
+       }
+-    }
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+-    auto* api_web_contents = api::WebContents::From(GetWebContents());
+-    if (api_web_contents) {
+-      auto* win =
+-          static_cast<NativeWindowViews*>(api_web_contents->owner_window());
+       // When WCO is enabled, undock the devtools if the current dock
+       // position overlaps with the position of window controls to avoid
+       // broken layout.
+-      if (win && win->IsWindowControlsOverlayEnabled()) {
+-        if (IsAppRTL() && dock_state_ == "left") {
+-          dock_state_ = "undocked";
+-        } else if (dock_state_ == "right") {
+-          dock_state_ = "undocked";
++      //
++      // BaoFlashBrowser: this guard only applies when the dock side was
++      // *inferred* (from the saved preference above, or from Electron's own
++      // "right" default). An explicit `openDevTools({mode})` has already
++      // written dock_state_ via SetDockState() before we get here, and the user
++      // asking for a side is a stronger signal than the overlap heuristic.
++      //
++      // Upstream behaved this way after electron#35754, which reordered the WCO
++      // check so an explicit `mode` won. A later refactor moved the guard into
++      // this function and silently undid that fix: an explicitly right-docked
++      // DevTools became impossible on WCO windows, and the saved dock side
++      // could never be restored.
++      //
++      // The RTL "left" protection stays inside this branch on purpose: window
++      // controls sit at the PHYSICAL top-right corner, so an RTL UI docking
++      // DevTools on the left would put the panel underneath them regardless of
++      // who asked for it.
++      auto* api_web_contents = api::WebContents::From(GetWebContents());
++      if (api_web_contents) {
++        auto* win =
++            static_cast<NativeWindowViews*>(api_web_contents->owner_window());
++        if (win && win->IsWindowControlsOverlayEnabled()) {
++          if (IsAppRTL() && dock_state_ == "left") {
++            dock_state_ = "undocked";
++          } else if (dock_state_ == "right") {
++            dock_state_ = "undocked";
++          }
+         }
+       }
+-    }
+ #endif
++    }
+   }
+ 
+   if (!external_devtools_web_contents_) {  // no external devtools

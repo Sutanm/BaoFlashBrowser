@@ -6,7 +6,6 @@
     "chrome_200_percent.pak",
     "d3dcompiler_47.dll",
     "dxcompiler.dll",
-    "dxil.dll",
     "ffmpeg.dll",
     "icudtl.dat",
     "libEGL.dll",
@@ -28,6 +27,7 @@
     "pepflashplayer64.dll"
   ],
   "备注": "pepflashplayer64.dll 是 BYOP 素材：internal 包要求它存在，public 包（BYOP）按 profileExclude 剔除。",
+  "2026-12-05 dxil.dll 移除说明": "156（Chromium 156 / Electron 45.5.0）不再产出 dxil.dll。原因：142 用的 dxc 子仓是 `third_party/dawn/third_party/dxc`，156 换成了 `third_party/directx-shader-compiler`；142 的 dxil.dll（Microsoft「DirectX Compiler - Out Of Band」1.8.2502.11）本来就是手工放进 out/Rel 的，两棵树里都搜不到它的构建规则。156 的 dxcompiler.dll（Dawn 自编译 v1.9.2609.0）经 dumpbin /DEPENDENTS 确认**不 import dxil.dll**，因此不需要。若后续 Stage3D/GPU 加速出现异常需要恢复它，把这一行加回并注明来源。",
   "globs": [
     "locales/*.pak",
     "locales/*.pak.info"

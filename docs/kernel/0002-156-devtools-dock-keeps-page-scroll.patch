@@ -1,0 +1,132 @@
+From: BaoFlashBrowser <dev@baoflash.local>
+Subject: [PATCH] fix(devtools): closing docked DevTools must not scroll the page
+
+Closing side-docked DevTools horizontally scrolls the inspected page and leaves
+it scrolled (electron#56086). Two independent kernel behaviours stack up:
+
+  A. SetIsDocked() is close-then-show. The intermediate CloseDevTools() runs a
+     layout pass while the DevTools view is already hidden, so Layout() takes the
+     "DevTools hidden" branch and stretches the inspected page back to the full
+     container width for a frame (measured 545 -> 1100 -> 545).
+  B. Hiding the focused DevTools view makes views advance focus to the next
+     focusable view -- the inspected page. Blink then restores focus to the last
+     focused element and scrolls it into view.
+
+On a page wider than the narrowed viewport that declares
+`html { overflow-x: hidden }` the two together park the page sideways with no
+scrollbar to get back. Removing either one alone is not enough in practice, so
+this patch does both, plus drops the unconditional focus hand-off in
+InspectableWebContents::CloseDevTools() (the embedder restores focus
+deliberately, and it knows whether the window is in the foreground).
+
+Measured on stock Electron 45.5.0 / Chromium 156.0.8078.109 with the self-
+contained reproduction from electron#56086:
+  before: scrollX before=0 docked=0 after=430   (REPRODUCED x3)
+  after : scrollX before=0 docked=0 after=0
+
+Note: this is the Chromium-156 port of the same fix we carried as patch 0012 on
+Chromium 142. The 142 line needed no changes beyond rebasing here -- the three
+targeted functions are structurally the same, except that 45 already has a
+re-entrancy guard (is_showing_devtools_ / close_devtools_pending_) and uses
+FlushPendingRootLayout() instead of DeprecatedLayoutImmediately().
+
+---diff --git a/shell/browser/ui/inspectable_web_contents.cc b/shell/browser/ui/inspectable_web_contents.cc
+index 225482034f..777b858f6b 100644
+--- a/shell/browser/ui/inspectable_web_contents.cc
++++ b/shell/browser/ui/inspectable_web_contents.cc
+@@ -525,8 +525,14 @@ void InspectableWebContents::CloseDevTools() {
+       view_->CloseDevTools();
+       managed_devtools_web_contents_.reset();
+     }
+-    if (!is_guest())
+-      web_contents_->Focus();
++    // BaoFlashBrowser: do NOT hand the focus back to the inspected page here.
++    // This runs while the DevTools view is being torn down; focus then lands on
++    // the page, Blink restores the previously focused element and scrolls it
++    // into view -- parking the page sideways on sites that declare
++    // `html { overflow-x: hidden }`. The focus is dropped again right after
++    // this call anyway, so the hand-off gains nothing. Focus is restored
++    // deliberately by the embedder, which also knows whether the window is in
++    // the foreground.
+   }
+ }
+ 
+diff --git a/shell/browser/ui/inspectable_web_contents_view.cc b/shell/browser/ui/inspectable_web_contents_view.cc
+index 8583273200..684b5e9f11 100644
+--- a/shell/browser/ui/inspectable_web_contents_view.cc
++++ b/shell/browser/ui/inspectable_web_contents_view.cc
+@@ -203,9 +203,19 @@ void InspectableWebContentsView::CloseDevTools() {
+     devtools_window_delegate_ = nullptr;
+     devtools_window_.reset();
+   } else {
++    // BaoFlashBrowser: hiding a focused view makes views move the focus to the
++    // next focusable view -- the inspected page. Blink then restores focus to
++    // the last focused element and scrolls it into view; when the page is wider
++    // than the (narrowed) viewport and declares `html { overflow-x: hidden }`,
++    // that scroll parks the page sideways and the user cannot scroll back.
++    // Block the hand-off; the embedder restores focus deliberately afterwards.
++    if (contents_web_view_)
++      contents_web_view_->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+     devtools_web_view_->SetVisible(false);
+     devtools_web_view_->SetWebContents(nullptr);
+     FlushPendingRootLayout(this);
++    if (contents_web_view_ && !in_dock_transition_)
++      contents_web_view_->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+   }
+ }
+ 
+@@ -223,6 +233,14 @@ bool InspectableWebContentsView::IsDevToolsViewFocused() {
+ }
+ 
+ void InspectableWebContentsView::SetIsDocked(bool docked, bool activate) {
++  // BaoFlashBrowser: changing the dock side is close-then-show, and the
++  // intermediate CloseDevTools() + layout pass below takes the "DevTools
++  // hidden" branch of Layout(), which stretches the inspected page back to the
++  // full window width for a frame (measured 545 -> 1100 -> 545). That bogus
++  // resize is what makes the page scroll sideways. Mark the transition and let
++  // Layout() leave the page rect alone until the new dock state is applied.
++  const bool was_transitioning = in_dock_transition_;
++  in_dock_transition_ = true;
+   CloseDevTools();
+ 
+   if (!docked) {
+@@ -250,6 +268,9 @@ void InspectableWebContentsView::SetIsDocked(bool docked, bool activate) {
+   }
+ 
+   ShowDevTools(activate);
++  in_dock_transition_ = was_transitioning;
++  if (contents_web_view_)
++    contents_web_view_->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+ }
+ 
+ void InspectableWebContentsView::SetContentsResizingStrategy(
+@@ -308,6 +329,12 @@ void InspectableWebContentsView::OnBoundsChanged(
+ 
+ void InspectableWebContentsView::Layout(PassKey) {
+   if (!devtools_web_view_->GetVisible()) {
++    // BaoFlashBrowser: during a dock-side change do not re-stretch the page to
++    // the full container width (see SetIsDocked).
++    if (in_dock_transition_) {
++      LayoutSuperclass<View>(this);
++      return;
++    }
+     SetContentsViewBounds(GetContentsBounds());
+     // Propagate layout call to all children, for example browser views.
+     LayoutSuperclass<View>(this);
+diff --git a/shell/browser/ui/inspectable_web_contents_view.h b/shell/browser/ui/inspectable_web_contents_view.h
+index 00de6afca3..6bfe033c81 100644
+--- a/shell/browser/ui/inspectable_web_contents_view.h
++++ b/shell/browser/ui/inspectable_web_contents_view.h
+@@ -103,6 +103,12 @@ class InspectableWebContentsView : public views::View {
+ 
+   DevToolsContentsResizingStrategy strategy_;
+   bool devtools_visible_ = false;
++  // BaoFlashBrowser: true while a dock-side change is in flight. Changing the
++  // dock side is implemented as close-then-show (see SetIsDocked), and the
++  // intermediate CloseDevTools() runs a layout pass while the DevTools view is
++  // already hidden. That pass would stretch the inspected page back to the full
++  // window width for a frame, which is what makes the page scroll sideways.
++  bool in_dock_transition_ = false;
+   raw_ptr<views::WidgetDelegate> devtools_window_delegate_ = nullptr;
+   std::u16string title_;
+   base::RepeatingClosure bounds_changed_callback_;
