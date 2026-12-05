@@ -816,17 +816,30 @@ interface WindowDrag {
 
 let windowDrag: WindowDrag | undefined
 
+/**
+ * 开始整窗拖动。
+ *
+ * **必须同步拿到原点**：`pointerdown` 之后紧跟的 `pointermove` 会立刻查 `windowDrag`，
+ * 且测试/快速拖动会在同一帧里连发多个 move。异步（`invoke`）要等一个 IPC 往返，
+ * 那段时间里的 move 全部落空——实测窗口纹丝不动。
+ *
+ * 原点也不能用 `window.screenX`：142 上它等于 `getBounds().x`，**156 起不等**
+ * （无边框窗口的 `screenX` 报客户区原点，本机 150% 下差 7 px）。
+ * 用 screenX 当原点会让每帧下发的目标位置整体偏 7 px，用户体感是"窗口跟不上指针"。
+ * 所以走同步 IPC 问主进程要 `getBounds()` 原点。
+ */
 function startWindowDrag(event: PointerEvent): void {
+  const origin = window.baoWindowControl.dragStartSync()
+  if (!origin) return // 最大化/全屏：不接管
   windowDrag = {
     pointerId: event.pointerId,
     startScreenX: event.screenX,
     startScreenY: event.screenY,
-    // 窗口原点在按下那一刻取一次；此后每帧都用它加位移（窗口一动 screenX 就变了）。
-    originX: window.screenX,
-    originY: window.screenY,
+    // 起点之后每帧都用「主进程给的原点 + 指针位移」（窗口一动 screenX 就变了）。
+    originX: origin.x,
+    originY: origin.y,
     moved: false
   }
-  void window.baoWindowControl.dragStart()
 }
 
 /** 整窗拖动的一帧；没有会话时返回 false，把事件让给标签拖动。 */

@@ -341,8 +341,19 @@ export interface BrowserBridge {
  */
 export interface WindowControlBridge {
   toggleMaximize(): Promise<boolean>
-  /** 开始整窗拖动；主进程记下按下那一刻的矩形（移动期只挪不改）。 */
-  dragStart(): Promise<boolean>
+  /**
+   * 开始整窗拖动；主进程记下按下那一刻的矩形（移动期只挪不改）。
+   *
+   * **同步**返回窗口原点（`getBounds()` 语义），因为 `pointerdown` 之后紧跟的
+   * `pointermove` 立刻要用它——异步 IPC 的往返会让这段时间的 move 落空（窗口不动）。
+   *
+   * **不要用 `window.screenX` 代替**：156 起无边框窗口的 `screenX` 报的是客户区原点，
+   * 与本函数返回的窗口矩形原点不等（本机 150% 下差 7 px），拿它当基准会让每帧
+   * 下发的目标位置整体偏移，用户体感是"窗口跟不上指针"。
+   *
+   * 最大化/全屏时不接管，返回 `false`。
+   */
+  dragStartSync(): { x: number; y: number } | false
   /** 拖到屏幕坐标（整数 DIP，绝对位置）。 */
   dragTo(point: { x: number; y: number }): Promise<boolean>
   dragEnd(): Promise<boolean>

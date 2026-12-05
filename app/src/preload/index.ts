@@ -57,7 +57,11 @@ const versions: RuntimeVersions = {
 const windowControl: WindowControlBridge = {
   toggleMaximize: () => ipcRenderer.invoke('bao:window-control', 'toggle-maximize'),
   // 单标签时按住标签 = 拖整扇窗口（Chromium 的 TabStrip 语义），由主进程逐帧 setBounds。
-  dragStart: () => ipcRenderer.invoke('bao:window-control', 'drag-start'),
+  //
+  // `dragStartSync` 走**同步** IPC：`pointerdown` 之后紧跟的 `pointermove` 立刻要用原点，
+  // 异步 `invoke` 的一个往返会让这段时间的 move 全部落空（实测窗口不动）。
+  // 开销可忽略——每次整窗拖动只调用一次。
+  dragStartSync: () => ipcRenderer.sendSync('bao:window-control-sync', 'drag-start'),
   dragTo: (point) => ipcRenderer.invoke('bao:window-control', 'drag-to', point),
   dragEnd: () => ipcRenderer.invoke('bao:window-control', 'drag-end')
 }

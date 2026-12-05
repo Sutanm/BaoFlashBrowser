@@ -38,10 +38,15 @@ Menu.setApplicationMenu(null)
 /**
  * 允许 DevTools 停靠在右侧（我们自绘窗口控件，不与它抢位置）。
  *
- * 未打补丁的内核**不认识这个开关**，会当普通参数忽略；打上
- * [`docs/kernel/0010-devtools-dock-right-wco.patch`](../../docs/kernel/0010-devtools-dock-right-wco.patch)
- * 后，Electron 不再把 `right` 强制改成 `undocked`。因此这里无条件加上：换内核时不用改代码，
- * 只需把 `kernel-features.ts` 的 `KERNEL_DOCKS_DEVTOOLS_RIGHT` 同步改成 `true`。
+ * **156 起这个开关已不再需要**：142 时代的内核补丁 0010 用
+ * `--bao-devtools-dock-right` 门控"跳过 WCO 强制取消停靠"，那时的写法只能把开关加在
+ * WCO 判断的外层。156 版补丁
+ * [`0001-156-devtools-explicit-dock-side-wins`](../../docs/kernel/0001-156-devtools-explicit-dock-side-wins.patch)
+ * 改成了把整个 WCO 覆写挪进 `if (dock_state_.empty())`——只有"用户没显式指定停靠侧"时
+ * 才套用这个启发式，所以显式 `openDevTools({mode:'right'})` 天然生效，不需要任何开关。
+ *
+ * 保留这一行是为了**过渡期兼容**：万一回退到 142 内核，它仍然必需；未打补丁的内核
+ * 会把未知开关当普通参数忽略，不会报错。等 156 稳定、142 运行时不再保留时可以删掉。
  */
 app.commandLine.appendSwitch('bao-devtools-dock-right')
 

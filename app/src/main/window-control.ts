@@ -58,6 +58,10 @@ export function registerWindowControlIpc(): void {
       case 'close':
         window.close()
         return true
+      /*
+       * `drag-start` 只保留同步通道（`bao:window-control-sync`），见文件末尾的注释。
+       * 保留这个 case 作为兜底：外壳若仍走异步路径，行为与同步版一致，只是原点要自己算。
+       */
       case 'drag-start': {
         /*
          * 最大化时不接管：`setBounds` 对最大化窗口没有意义，而"把最大化窗口拖回去"要还原
@@ -69,7 +73,7 @@ export function registerWindowControlIpc(): void {
         dragSessions.set(window.id, { width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y })
         // 窗口被销毁时把会话一起收掉，别让这张表跟着死窗口长。
         window.once('closed', () => { dragSessions.delete(window.id) })
-        return true
+        return { x: bounds.x, y: bounds.y }
       }
       case 'drag-to': {
         const session = dragSessions.get(window.id)
@@ -78,10 +82,19 @@ export function registerWindowControlIpc(): void {
         const x = Math.round(Number(point?.x))
         const y = Math.round(Number(point?.y))
         if (!Number.isFinite(x) || !Number.isFinite(y)) return false
-        if (x === session.x && y === session.y) return true
-        session.x = x
-        session.y = y
-        window.setBounds({ x, y, width: session.width, height: session.height })
+        /*
+         * 直接用外壳给的绝对坐标。
+         *
+         * 前提是**两边坐标系一致**：外壳的 origin 必须来自 `drag-start` 回传的
+         * `getBounds()` 原点，而不是 `window.screenX`（156 起两者差 7 px，
+         * 见 `drag-start` 的注释）。只要外壳照做，这里就是精确的。
+         */
+        const nextX = x
+        const nextY = y
+        if (nextX === session.x && nextY === session.y) return true
+        session.x = nextX
+        session.y = nextY
+        window.setBounds({ x: nextX, y: nextY, width: session.width, height: session.height })
         return true
       }
       case 'drag-end':
@@ -90,5 +103,32 @@ export function registerWindowControlIpc(): void {
       default:
         return false
     }
+  })
+
+  /**
+   * `drag-start` 的**同步**版本：返回窗口原点，供外壳作为拖动的坐标系基准。
+   *
+   * 为什么必须同步：`pointerdown` 之后紧跟的 `pointermove` 立刻要用原点，
+   * 而 `ipcRenderer.invoke` 的一次往返期间到达的 move 会全部落空——实测窗口纹丝不动
+   * （测试里连发三个 move 在同一帧内完成）。每次整窗拖动只调一次，开销可忽略。
+   *
+   * 为什么必须由主进程给：外壳的 `window.screenX` 在 156 上不等于 `getBounds().x`
+   * （无边框窗口的 screenX 报客户区原点，150% 下差 7 px）。用 screenX 当基准会让
+   * 每帧下发的绝对位置整体偏 7 px——用户看到的是"窗口跟不上指针"。
+   */
+  ipcMain.on('bao:window-control-sync', (event, action: unknown) => {
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!window || window.isDestroyed() || action !== 'drag-start') {
+      event.returnValue = false
+      return
+    }
+    if (window.isMaximized() || window.isFullScreen()) {
+      event.returnValue = false
+      return
+    }
+    const bounds = window.getBounds()
+    dragSessions.set(window.id, { width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y })
+    window.once('closed', () => { dragSessions.delete(window.id) })
+    event.returnValue = { x: bounds.x, y: bounds.y }
   })
 }
