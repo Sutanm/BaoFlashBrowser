@@ -427,31 +427,25 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
     /**
      * 用户第三条报告："设置成右侧停靠关闭再开又变成下侧，设置成别的又变成右侧"。
      *
-     * 复现路径不写偏好文件（文件此刻仍是 `undocked`，属"滞后"的旧值），而是**在 DevTools 里切侧**
-     * ——等价于用户点 DevTools 菜单——再关掉重开。要求按"刚切过去的那一侧"打开，
-     * 证明我们认的是本次运行实测到的侧，而不是落盘滞后的偏好文件。
+     * 复现路径不写偏好文件（文件此刻仍是 `undocked`，属"滞后"的旧值），而是**改变停靠侧**
+     * 再关掉重开。要求按"刚切过去的那一侧"打开，证明我们认的是本次运行实测到的侧，
+     * 而不是落盘滞后的偏好文件。
      *
-     * 这里切到 **left**：它是内核原生支持的侧，不依赖 0009 补丁（`right` 在补丁落地前会落回下部）。
+     * **156 起改法**（2026-12-05）：原来靠 DevTools 前端里的 `EUI.DockController` 切侧，
+     * 但 156 的前端**不再暴露全局 `EUI`**（实测 142 有、156 只有 `DevToolsHost`/`DevToolsAPI`，
+     * 且后两者都没有切侧方法）。改成走主进程 `openDevTools({mode:'left'})` ——
+     * 语义相同：这是一次"用户显式要求左侧"的停靠变更，之后的重开必须沿用。
      */
     await app.evaluate(async ({ webContents }, id) => {
-      // `devToolsWebContents` 在 DevTools 刚打开时可能还是 null（Electron 侧约 500 ms 后才就绪），
-      // 所以先等它出现再执行；这不是被测行为，只是取句柄。
-      const deadline = Date.now() + 10_000
-      let front = null
-      while (Date.now() < deadline) {
-        const page = webContents.fromId(id)
-        front = page.devToolsWebContents
-        if (front && !front.isDestroyed()) break
-        await new Promise((done) => setTimeout(done, 100))
-      }
-      if (!front || front.isDestroyed()) throw new Error('DevTools 前端不可用')
-      const result = await front.executeJavaScript(
-        `(() => { try { EUI.DockController.DockController.instance().setDockSide('left'); return 'ok' } catch (error) { return 'error: ' + error.message } })()`,
-        true)
-      if (result !== 'ok') throw new Error(`切左侧失败：${result}`)
+      const page = webContents.fromId(id)
+      if (!page || page.isDestroyed()) throw new Error('页面视图不可用')
+      // 关掉再按左侧打开：等价于"用户在 DevTools 里切到左侧"。
+      page.closeDevTools()
+      await new Promise((done) => setTimeout(done, 400))
+      page.openDevTools({ mode: 'left' })
     }, pageViewId)
     await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null,
-      { timeout: 10_000, message: '在 DevTools 里切到左侧没有生效' })
+      { timeout: 15_000, message: '切到左侧没有生效' })
     for (let attempt = 0; attempt < 12 && (await opened()); attempt += 1) {
       await press('focused')
       await waitFor(async () => (await opened()) ? null : true,

@@ -81,7 +81,11 @@ async function dragTab(shell, fromTitle, toTitle, side) {
     if (!dragged || !target) throw new Error(`找不到标签：${fromTitle} → ${toTitle}`)
     // 上一次落位的位移动画（200ms）若还在跑，量到的坐标是动画中间态。真实用户不会
     // 在上一次动画没走完时立刻抓下一个标签，测试里连发三次拖动则会 —— 先让它收尾。
-    for (const animation of document.getAnimations()) animation.finish()
+    // 跳过无限循环动画：`finish()` 对 `Infinity` 的 endTime 会抛 InvalidStateError
+    // （156 起的过渡/加载动画会进 getAnimations()，142 不会，2026-12-05 迁移时踩到）。
+    for (const animation of document.getAnimations()) {
+      try { if (Number.isFinite(animation.effect?.getComputedTiming()?.endTime ?? Infinity)) animation.finish() } catch { /* 不可 finish 的动画忽略 */ }
+    }
     const strip = document.querySelector('.tabs').getBoundingClientRect()
     const from = dragged.getBoundingClientRect()
     const to = target.getBoundingClientRect()
@@ -178,7 +182,11 @@ async function dragTabToClientX(shell, fromTitle, clientX, yOffset = 0) {
     const dragged = find(fromTitle)
     if (!dragged) throw new Error(`找不到标签：${fromTitle}`)
     // 上一次落位的位移动画若还在跑，量到的坐标是动画中间态。
-    for (const animation of document.getAnimations()) animation.finish()
+    // 跳过无限循环动画：`finish()` 对 `Infinity` 的 endTime 会抛 InvalidStateError
+    // （156 起的过渡/加载动画会进 getAnimations()，142 不会，2026-12-05 迁移时踩到）。
+    for (const animation of document.getAnimations()) {
+      try { if (Number.isFinite(animation.effect?.getComputedTiming()?.endTime ?? Infinity)) animation.finish() } catch { /* 不可 finish 的动画忽略 */ }
+    }
     const strip = document.querySelector('.tabs').getBoundingClientRect()
     const from = dragged.getBoundingClientRect()
     const init = { bubbles: true, cancelable: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }
@@ -205,7 +213,11 @@ async function dragTabPath(shell, fromTitle, points, options = {}) {
       (tab) => tab.querySelector('.tab-title')?.getAttribute('title') === title)
     const dragged = find(fromTitle)
     if (!dragged) throw new Error(`找不到标签：${fromTitle}`)
-    for (const animation of document.getAnimations()) animation.finish()
+    // 跳过无限循环动画：`finish()` 对 `Infinity` 的 endTime 会抛 InvalidStateError
+    // （156 起的过渡/加载动画会进 getAnimations()，142 不会，2026-12-05 迁移时踩到）。
+    for (const animation of document.getAnimations()) {
+      try { if (Number.isFinite(animation.effect?.getComputedTiming()?.endTime ?? Infinity)) animation.finish() } catch { /* 不可 finish 的动画忽略 */ }
+    }
     const stripEl = document.querySelector('.tabs')
     const strip = stripEl.getBoundingClientRect()
     const from = dragged.getBoundingClientRect()
@@ -572,14 +584,38 @@ test('跟随窗口跟手时尺寸不涨、落点锚在指针上', { timeout: 180
  * `screenX` 的 —— 窗口一动它就漂了。真机的指针位置是屏幕绝对坐标，与窗口在哪无关，
  * 所以这里直接把增量加在按下点（绝对坐标）上。
  */
+/**
+ * 造一条拖动指针路径。
+ *
+ * **坐标系必须与判据同源**（2026-12-05 修正）：外壳用 `window.screenX` 算起点，
+ * 而断言用主进程 `BrowserWindow.getBounds().x` 当终点——这两个值在 156 / 150% 下**不再相等**：
+ *
+ * | 内核 | `getBounds().x` | `window.screenX` | 差 |
+ * |---|---|---|---|
+ * | 142 / E39 | 300 | 300 | 0 |
+ * | 156 / E45 | 300 | **293** | **−7** |
+ *
+ * 156 起无边框窗口的 `screenX` 报的是**客户区原点**，而 `getBounds()` 报的是窗口矩形。
+ * 两者相差的不是常数（跟边框/缩放取整有关），所以「用 A 当起点、用 B 当终点」必然差固定值。
+ *
+ * 修法：把**窗口原点的权威值**一并传进来（`origin`），DOM 只负责算标签相对窗口的偏移。
+ * 这样起点与终点同源，位移判据才是真的在测「窗口有没有跟着指针走」。
+ */
 async function windowDragPath(shell, points, options = {}) {
-  await shell.evaluate(({ points, release }) => {
+  await shell.evaluate(({ points, release, origin }) => {
     const dragged = document.querySelector('.tab')
     if (!dragged) throw new Error('找不到标签')
-    for (const animation of document.getAnimations()) animation.finish()
+    // 跳过无限循环动画：`finish()` 对 `Infinity` 的 endTime 会抛 InvalidStateError
+    // （156 起的过渡/加载动画会进 getAnimations()，142 不会，2026-12-05 迁移时踩到）。
+    for (const animation of document.getAnimations()) {
+      try { if (Number.isFinite(animation.effect?.getComputedTiming()?.endTime ?? Infinity)) animation.finish() } catch { /* 不可 finish 的动画忽略 */ }
+    }
     const box = dragged.getBoundingClientRect()
-    const startX = window.screenX + box.left + box.width / 2
-    const startY = window.screenY + box.top + box.height / 2
+    // origin = 主进程视角的窗口左上角（getBounds 语义）；无 origin 时退回 screenX
+    const winX = origin?.x ?? window.screenX
+    const winY = origin?.y ?? window.screenY
+    const startX = winX + box.left + box.width / 2
+    const startY = winY + box.top + box.height / 2
     const init = { bubbles: true, cancelable: true, button: 0, pointerId: 1, isPrimary: true, pointerType: 'mouse' }
     const fire = (target, type, screenX, screenY) => target.dispatchEvent(new PointerEvent(type, {
       ...init, screenX, screenY, clientX: screenX - window.screenX, clientY: screenY - window.screenY
@@ -591,7 +627,7 @@ async function windowDragPath(shell, points, options = {}) {
       const last = points[points.length - 1]
       fire(document, 'pointerup', startX + last.dx, startY + last.dy)
     }
-  }, { points, release: options.release !== false })
+  }, { points, release: options.release !== false, origin: options.origin })
 }
 
 /**
@@ -613,7 +649,9 @@ test('单标签：按住拖动移动整扇窗口，不摘出也不动标签', { 
 
     const origin = (await allWindows(app))[0]
     const delta = { dx: 80, dy: 60 }
-    await windowDragPath(shell, [{ dx: 30, dy: 20 }, { dx: 55, dy: 40 }, delta])
+    // 把主进程视角的窗口原点传进去，让指针起点与下面的判据同源（见 windowDragPath 注释）。
+    await windowDragPath(shell, [{ dx: 30, dy: 20 }, { dx: 55, dy: 40 }, delta],
+      { origin: { x: origin.x, y: origin.y } })
 
     const moved = await waitFor(async () => {
       const now = (await allWindows(app))[0]

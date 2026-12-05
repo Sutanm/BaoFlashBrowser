@@ -21,6 +21,18 @@ const { launchAppAt, startFixtureServer, waitFor } = require('./helpers.cjs')
  *
  * fixture 照着触发条件搭：`overflow-x:hidden` + 定宽主列 + 一个 1872px 宽元素（4399 实测宽度）。
  */
+/**
+ * 页面必须同时满足三条前置，否则这条用例是**假阴性**（官方 Electron 上也会通过）：
+ *
+ * 1. 停靠发生时**焦点在页面外**（外壳/工具栏）——由用例在打开 DevTools 前 `win.webContents.focus()` 保证；
+ * 2. 页面里有一个"Blink 记得、但当前没有焦点"的元素 —— 用 `el.focus(); el.blur()` 造出来
+ *    （`blur()` 后 `activeElement` 回到 `<body>`，但 Blink 内部仍保留 `previouslyFocusedElement`）；
+ * 3. 该元素落在**被挤窄后的视口之外**，且页面声明 `html{overflow-x:hidden}`。
+ *
+ * 这三条抄自提给上游的复现脚本 [`docs/reports/electron-issue-dock-scroll/repro.js`]，
+ * 2026-12-04 实测：没这三条时官方 45.5.0 也"通过"（假阴性）；补上之后官方 45.5.0 与
+ * stock 156 都是 `scrollX` 0→430 必红。**不要为了让它变绿而删掉 `#target` 或那段 script。**
+ */
 const WIDE_PAGE = `<!doctype html><meta charset="utf-8"><title>wide</title>
 <style>
   html, body { margin: 0; padding: 0; overflow-x: hidden; }
@@ -29,12 +41,26 @@ const WIDE_PAGE = `<!doctype html><meta charset="utf-8"><title>wide</title>
   .wrap { width: 1000px; margin: 40px auto 0; }
   .wide { width: 1872px; height: 60px; background: #0a7; }
   .row { width: 1000px; height: 30px; border-bottom: 1px solid #ccc; background: #fff; }
+  /* 条件 3：这个元素在窄视口（545）之外，Blink 恢复焦点时只能靠横向滚动把它滚进视野。 */
+  #target { position: absolute; left: 1150px; top: 200px; width: 380px; height: 60px; background: #06c; }
 </style>
 <div class="fixed-top"></div>
 <div class="wrap">
   <div class="wide"></div>
   ${'<div class="row">row</div>'.repeat(24)}
-</div>`
+</div>
+<a id="target" href="#" tabindex="0">remembered element</a>
+<script>
+  // 条件 2：让 Blink 记住 #target，但把当前焦点与滚动位置都还原干净。
+  // focus() 自己会 scrollIntoView，所以后面必须 blur() + scrollTo(0,0)。
+  (function arm() {
+    const el = document.getElementById('target')
+    if (!el) return
+    el.focus()
+    el.blur()
+    window.scrollTo(0, 0)
+  })()
+</script>`
 
 test('DevTools：侧停靠时页面不被横向滚走（0012 回归门禁）', {
   timeout: 180_000,
@@ -89,7 +115,25 @@ test('DevTools：侧停靠时页面不被横向滚走（0012 回归门禁）', {
 
     await handle.evaluate((window) => window.setBounds({ width: 1100, height: 760 }))
     await new Promise((done) => setTimeout(done, 800))
+
+    // 条件 1：停靠发生时焦点必须在**页面外**（外壳/工具栏），否则隐藏 DevTools 视图时
+    // 没有焦点可以交给页面，Blink 也就不会去恢复 previouslyFocusedElement —— 用例会假通过。
+    // 用户在真实浏览器里按 F12 时，焦点本来就在工具栏/地址栏这一侧。
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.isFocused()) ?? BrowserWindow.getAllWindows()[0]
+      if (!win) return
+      win.webContents.focus()
+    })
+    await new Promise((done) => setTimeout(done, 400))
+    const focusOutsidePage = await app.evaluate(({ webContents }, target) => {
+      const contents = webContents.fromId(target)
+      return Boolean(contents && contents.isFocused())
+    }, viewId)
+    assert.equal(focusOutsidePage, false,
+      '前置条件不成立：焦点仍在页面里（条件 1 未满足，这条用例会假通过）')
+
     const before = await metrics(viewId)
+    assert.ok(before.x === 0, `前置条件不成立：基线 scrollX=${before.x} 不是 0`)
     // 前置条件：页面必须比视口宽，否则这条用例什么都测不到。
     assert.ok(before.widest > before.w + 200,
       `前置条件不成立：最宽元素 ${before.widest} 没有明显超过视口 ${before.w}`)

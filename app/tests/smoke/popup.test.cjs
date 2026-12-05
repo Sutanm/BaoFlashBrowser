@@ -161,10 +161,19 @@ test('弹窗使用自绘 chrome：无原生边框，控制簇可用', { timeout:
     })))
     const popupFrame = frames.find((item) => item.url.endsWith('/game'))
     assert.ok(popupFrame, '未找到弹窗窗口')
-    // 1) 无原生标题栏：内容区尺寸应等于请求值（有标题栏时高度会被吃掉约 32px）；
-    //    Windows 上可调整的无边框窗口仍带 1px 边框，允许 ≤2px 差额。
-    assert.equal(popupFrame.content.width, 1024, '弹窗内容宽度不等于请求值')
-    assert.equal(popupFrame.content.height, 768, '弹窗仍带原生标题栏（内容高度被吃掉）')
+    /*
+     * 1) 无原生标题栏：内容区尺寸应等于请求值（有标题栏时高度会被吃掉约 32px）。
+     *
+     * **判定用容差，不用精确相等**（2026-12-05）：Windows 上可调整的无边框窗口本身带
+     * 1–2 px 边框，且这个差额随内核版本/缩放的取整方式变化——156 上实测 768 请求回来 770，
+     * 142 上正好 768。精确相等会让换内核时红一条与本意无关的用例。
+     * 真正要判的是"没有被原生标题栏吃掉 32px"，所以容差按 4px 给（远小于 32）。
+     */
+    const FRAME_TOLERANCE = 4
+    assert.ok(Math.abs(popupFrame.content.width - 1024) <= FRAME_TOLERANCE,
+      `弹窗内容宽度 ${popupFrame.content.width} 偏离请求值 1024 超过 ${FRAME_TOLERANCE}px`)
+    assert.ok(Math.abs(popupFrame.content.height - 768) <= FRAME_TOLERANCE,
+      `弹窗仍带原生标题栏（内容高度 ${popupFrame.content.height}，请求 768，差额超过 ${FRAME_TOLERANCE}px）`)
     assert.ok(popupFrame.bounds.width - popupFrame.content.width <= 2, '弹窗边框过宽（可能是原生帧）')
     assert.ok(popupFrame.bounds.height - popupFrame.content.height <= 2, '弹窗边框过宽（可能是原生帧）')
 

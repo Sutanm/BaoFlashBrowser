@@ -124,14 +124,32 @@ test('浮层长任务：归因落在浮层自己的 realm 里', { timeout: 150_0
       )
     }, overlayId)
 
+    /*
+     * 等到**累计够**再返回，而不是"看到第一条就返回"。
+     *
+     * 一次 300 ms 的同步阻塞在 `longtask` 里**不保证**报成一条：142 上报接近整段，
+     * 156 上实测会被切成若干段（单条 58–97 ms）。原来的写法一匹配到第一条就把文本
+     * 交给下面的断言，此时后续记录还在写盘 —— 于是断言只看到 60–97 ms 就判失败，
+     * 是**测试自己的竞态**，不是内核问题（2026-12-05 迁移时踩到）。
+     */
     const trace = await waitFor(async () => {
       const text = await readFile(traceFile, 'utf8').catch(() => '')
-      return /overlay longtask \d+ms/.test(text) ? text : null
-    }, { timeout: 15_000, message: '浮层长任务没有被上报' })
+      const found = [...text.matchAll(/overlay longtask (\d+)ms/g)].map((match) => Number(match[1]))
+      const total = found.reduce((sum, value) => sum + value, 0)
+      return found.length > 0 && total >= 250 ? text : null
+    }, { timeout: 15_000, message: '浮层长任务没有被上报（或累计不足 250 ms）' })
 
     const durations = [...trace.matchAll(/overlay longtask (\d+)ms/g)].map((match) => Number(match[1]))
-    assert.ok(durations.some((value) => value >= 250),
-      `上报的时长应接近 300 ms：${JSON.stringify(durations)}`)
+    /*
+     * 判据用**累计**而不是单条，同时要求"至少有一条达到下限"，
+     * 避免把一堆无关的短任务累加也判成通过。
+     */
+    const total = durations.reduce((sum, value) => sum + value, 0)
+    assert.ok(durations.length > 0, '浮层长任务没有被上报')
+    assert.ok(durations.some((value) => value >= 50),
+      `没有一条长任务达到 50 ms：${JSON.stringify(durations)}`)
+    assert.ok(total >= 250,
+      `上报的长任务累计时长应接近 300 ms（156 起会被切成多段）：${JSON.stringify(durations)} 合计 ${total}ms`)
   } finally {
     await close()
     await server.close()
