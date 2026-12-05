@@ -97,7 +97,7 @@ async function collectDiagnostics() {
   const one = async (entry) => {
     const parts = []
     try {
-      const metrics = await entry.app.evaluate(({ app }) => {
+      const metrics = await entry.app.evaluate(({ app, BrowserWindow }) => {
         const rows = app.getAppMetrics()
         const byType = {}
         let total = 0
@@ -105,7 +105,19 @@ async function collectDiagnostics() {
           byType[row.type] = (byType[row.type] ?? 0) + 1
           total += row.memory ? row.memory.workingSetSize : 0
         }
-        return { byType, totalMB: Math.round(total / 1024) }
+        const views = BrowserWindow.getAllWindows().flatMap((window) =>
+          window.contentView.children.flatMap((view) => {
+            const contents = view.webContents
+            if (!contents || contents.isDestroyed()) return []
+            return [{
+              id: contents.id,
+              url: contents.getURL(),
+              title: contents.getTitle(),
+              loading: contents.isLoadingMainFrame(),
+              crashed: contents.isCrashed()
+            }]
+          }))
+        return { byType, totalMB: Math.round(total / 1024), views }
       })
       parts.push(`metrics=${JSON.stringify(metrics)}`)
     } catch (error) { parts.push(`metrics=<${error.message}>`) }
@@ -121,7 +133,10 @@ async function collectDiagnostics() {
             ok: r ? r.ok : null,
             tabs: state ? state.tabs.length : -1,
             active: active ? active.address : null,
+            title: active ? active.title : null,
             loading: active ? active.loading : null,
+            error: active ? active.error : null,
+            crashed: active ? active.crashed : null,
             labels: Array.from(document.querySelectorAll(".tab"), (el) => el.textContent.trim()).slice(0, 6)
           }
         }).catch((error) => ({ error: String(error.message) }))
@@ -213,11 +228,14 @@ async function launchAppAt(profilePath) {
   const shell = app.windows().find(isShellPage) ??
     await app.waitForEvent('window', { predicate: isShellPage, timeout: 10_000 })
   shell.setDefaultTimeout(10_000)
+  const entry = { app, shell, profilePath }
+  liveApps.add(entry)
   return {
     app,
     shell,
     profilePath,
     async close() {
+      liveApps.delete(entry)
       await app.close().catch(() => {})
     }
   }

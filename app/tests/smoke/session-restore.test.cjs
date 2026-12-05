@@ -26,12 +26,17 @@ const tabByTitle = (state, title) => state.tabs.find((tab) => tab.title === titl
 
 /** 打开一个新标签并导航过去，等它加载完成。 */
 async function openPage(shell, url, title) {
-  await shell.evaluate(() => window.baoBrowser.run({ type: 'add' }))
-  await shell.evaluate((address) => window.baoBrowser.run({ type: 'navigate', address }), url)
+  const added = await shell.evaluate(() => window.baoBrowser.run({ type: 'add' }))
+  assert.equal(added.ok, true, `新建标签失败：${added.code ?? added.message}`)
+  const id = added.state.activeId
+  assert.ok(id, '新建标签后应有活动标签')
+  const navigated = await shell.evaluate((address) => window.baoBrowser.run({ type: 'navigate', address }), url)
+  assert.equal(navigated.ok, true, `打开 ${url} 失败：${navigated.code ?? navigated.message}`)
+  assert.equal(navigated.state.activeId, id, '导航后活动标签应是刚新建的标签')
   return waitFor(async () => {
-    const tab = tabByTitle(await snapshot(shell), title)
-    return tab && !tab.loading ? tab : null
-  }, { message: `标签 ${title} 没有加载完` })
+    const tab = (await snapshot(shell)).tabs.find((item) => item.id === id)
+    return tab?.title === title && tab.address === url && !tab.loading ? tab : null
+  }, { message: `标签 ${id} 未完成加载，预期标题 ${title}，地址 ${url}` })
 }
 
 /**
