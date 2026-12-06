@@ -20,6 +20,8 @@ const ShellOverlay = defineAsyncComponent(() => import('./ShellOverlay.vue'))
 const QuickSettings = defineAsyncComponent(() => import('./QuickSettings.vue'))
 const HistoryPanel = defineAsyncComponent(() => import('./HistoryPanel.vue'))
 const DownloadsPanel = defineAsyncComponent(() => import('./DownloadsPanel.vue'))
+const TabSearchPanel = defineAsyncComponent(() => import('./TabSearchPanel.vue'))
+const TabGroupPanel = defineAsyncComponent(() => import('./TabGroupPanel.vue'))
 const BookmarksPanel = defineAsyncComponent(() => import('./BookmarksPanel.vue'))
 const BookmarkEditPanel = defineAsyncComponent(() => import('./BookmarkEditPanel.vue'))
 const BookmarkEditorPanel = defineAsyncComponent(() => import('./BookmarkEditorPanel.vue'))
@@ -30,6 +32,7 @@ const store = useBrowserStore()
 const kind = ref<'panel' | 'quick' | 'toast' | 'bubble'>('panel')
 /** 飞窗当前画哪一页；由主进程的 `quick-opened` 带过来（它才知道外壳最后一次请求的是哪页）。 */
 const view = ref<QuickView>('settings')
+const target = ref<string>()
 /** 崩溃恢复气泡的可恢复标签数（`bubble-opened` 带过来）。 */
 const bubbleTabs = ref(0)
 /** toast 文本存在宿主里：toast 组件是异步挂载的，事件可能先于挂载到达。 */
@@ -109,6 +112,7 @@ onMounted(() => {
       markOpening()
     } else if (event.type === 'quick-opened') {
       view.value = event.view
+      target.value = event.target
       kind.value = 'quick'
       active.value = true
       markOpening()
@@ -154,6 +158,8 @@ onBeforeUnmount(() => {
     <HistoryPanel mode="flyout" :paused="!active || view !== 'history'" />
   </div>
   <DownloadsPanel v-if="active && quickShown && view === 'downloads'" />
+  <TabSearchPanel v-if="active && quickShown && view === 'tab-search'" />
+  <TabGroupPanel v-if="active && quickShown && view === 'tab-group' && target" :key="target" :group-id="target" />
   <div v-show="quickShown && view === 'bookmark-edit'" class="overlay-slot">
     <BookmarkEditPanel :paused="!active || view !== 'bookmark-edit'" />
   </div>

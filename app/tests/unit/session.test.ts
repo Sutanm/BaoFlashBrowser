@@ -78,6 +78,19 @@ describe('sanitizeSessionTab', () => {
 })
 
 describe('sanitizeSession', () => {
+  it('恢复连续分组的元数据，忽略隔开的重复组和固定标签上的组', () => {
+    const group = { id: 'ed7190fe-8fe8-467a-a175-6c4c6138fd89', name: '项目 A', color: 'blue', collapsed: true }
+    const tabs = sanitizeSession(session([{ tabs: [
+      webTab({ group, pinned: true }),
+      webTab({ group }),
+      webTab({ group: { ...group, name: '被改坏的组名' } }),
+      webTab(),
+      webTab({ group })
+    ] }]))?.windows[0].tabs
+    expect(tabs?.map((tab) => tab.group)).toEqual([undefined, group, group, undefined, undefined])
+    expect(tabs?.[1].group).toBe(tabs?.[2].group)
+  })
+
   it('合法会话原样通过', () => {
     const value = session([{ tabs: [webTab(), webTab({ url: 'https://example.com/b', active: true })] }])
     expect(sanitizeSession(value)).toEqual(value)

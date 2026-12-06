@@ -1,4 +1,5 @@
 import type { BrowserCommand, BrowserResult, TabDropZone } from '../../shared/browser'
+import type { TabGroup } from '../../shared/tab-groups'
 import { activityLeases } from '../activity-lease'
 import { tabRegistry } from '../tab-registry'
 import { fail } from './helpers'
@@ -65,6 +66,7 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
     const detached = source.detachTab(command.id)
     if (!detached) return fail('unknown-tab')
     const tab = detached.tab
+    const originalGroup = tab.group
 
     try {
       await createBrowserWindow({
@@ -89,8 +91,9 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
        * 休眠标签**本来就没有视图**：这不是"页面丢了"，而是"要重建"。按失效处理会直接丢掉
        * 用户的标签（连同租约与会话），2026-11-26 审计就是这条。回挂时不要唤醒它。
        */
+      tab.group = originalGroup
       if (tab.discarded && !tab.view) {
-        source.adoptTab(tab, detached.index, { wake: false })
+        source.adoptTab(tab, detached.index, { wake: false, preserveGroup: true })
         console.error('跨窗口移动失败，标签处于休眠态，按元数据退回原窗口。', error)
         return fail('tearoff-failed')
       }
@@ -102,7 +105,7 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
         return fail('tearoff-page-lost')
       }
       // 回挂按源窗口**当前**的分组落位（adoptTab 内部夹取），不使用旧索引硬插。
-      source.adoptTab(tab, detached.index)
+      source.adoptTab(tab, detached.index, { preserveGroup: true })
       console.error('跨窗口移动失败，标签已退回原窗口。', error)
       return fail('tearoff-failed')
     }
@@ -134,6 +137,7 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
     tabId: number
     /** 取消时要回到源窗口的原位置。 */
     sourceIndex: number
+    originalGroup?: TabGroup
     /**
      * 摘出去之前它是不是源窗口的活动标签。
      *
@@ -212,7 +216,8 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
     const detached = session.follow.isAlive() ? session.follow.detachTab(session.tabId) : undefined
     if (detached) {
       // 按源窗口**当前**的分组落位：拖动期间可能有别的标签被固定/关闭。
-      session.source.adoptTab(detached.tab, session.sourceIndex, { activate: session.wasActive })
+      detached.tab.group = session.originalGroup
+      session.source.adoptTab(detached.tab, session.sourceIndex, { activate: session.wasActive, preserveGroup: true })
     }
     session.follow.closeWindow()
   }
@@ -287,6 +292,7 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
       }
       traceDragFollow(`detach tab=${command.id} at=${command.screenX},${command.screenY} wasActive=${wasActive}`)
       const size = source.transferSize()
+      const originalGroup = detached.tab.group
       /**
        * 建窗成功没有？catch 必须能区分两种失败（2026-11-28 审计 P1）：
        *
@@ -335,6 +341,7 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
           source,
           tabId: detached.tab.id,
           sourceIndex: detached.index,
+          originalGroup,
           wasActive,
           offsetX: DRAG_FOLLOW_OFFSET.x,
           offsetY: DRAG_FOLLOW_OFFSET.y
@@ -371,8 +378,9 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
           console.error('拖动期建跟随窗口失败，原窗口已关闭，标签已清理。', error)
           return fail('tearoff-source-closed')
         }
+        detached.tab.group = originalGroup
         if (detached.tab.discarded && !detached.tab.view) {
-          source.adoptTab(detached.tab, detached.index, { wake: false })
+          source.adoptTab(detached.tab, detached.index, { wake: false, preserveGroup: true })
           console.error('拖动期建跟随窗口失败，标签处于休眠态，按元数据退回原窗口。', error)
           return fail('tearoff-failed')
         }
@@ -382,7 +390,7 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
           console.error('拖动期建跟随窗口失败，被移交页面已失效，标签已清理。', error)
           return fail('tearoff-page-lost')
         }
-        source.adoptTab(detached.tab, detached.index)
+        source.adoptTab(detached.tab, detached.index, { preserveGroup: true })
         console.error('拖动期建跟随窗口失败，标签已退回原窗口。', error)
         return fail('tearoff-failed')
       }

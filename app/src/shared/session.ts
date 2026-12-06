@@ -1,5 +1,7 @@
 import { isBrowserEngine } from './engine'
 import type { BrowserEngine } from './engine'
+import { sanitizeTabGroup } from './tab-groups'
+import type { TabGroup } from './tab-groups'
 
 /**
  * 会话恢复的持久化合同（M2 · 会话恢复首版）。
@@ -13,8 +15,8 @@ import type { BrowserEngine } from './engine'
  * - 内部页只恢复新标签页（`bao://newtab`），设置页不落盘（随时可重新打开）；
  * - **不**恢复：滚动位置、表单内容、导航栈、窗口尺寸/位置、下载与权限状态。
  *
- * 版本号与载荷结构耦合：结构变了就升 `SESSION_VERSION`，旧载荷整份丢弃
- * （会话是"可重建的舒适度数据"，不值得为它写迁移器；设置才需要）。
+ * 不兼容的结构变更才需要提高 `SESSION_VERSION`。可选的标签组字段缺失时，
+ * 旧会话仍按原顺序恢复。
  */
 export const SESSION_VERSION = 1
 
@@ -36,6 +38,7 @@ export interface SessionTab {
   /** 用户手动切过引擎：恢复时保持手动值，而不是重新按站点规则解析。 */
   manualOverride: boolean
   pinned: boolean
+  group?: TabGroup
   muted: boolean
   /** 用户「保持活跃」：恢复时重建一条 `user` 活动租约（架构 §7）。 */
   keepAwake: boolean
@@ -86,12 +89,14 @@ export function sanitizeSessionTab(value: unknown): SessionTab | undefined {
     return undefined
   }
 
+  const group = record.pinned === true ? undefined : sanitizeTabGroup(record.group)
   return {
     url: internal ? '' : url,
     title: text(record.title),
     engine: record.engine,
     manualOverride: record.manualOverride === true,
     pinned: record.pinned === true,
+    ...(group ? { group } : {}),
     muted: record.muted === true,
     keepAwake: record.keepAwake === true,
     ...(internal ? { internal } : {}),
@@ -107,6 +112,7 @@ export function sanitizeSession(value: unknown): SessionSnapshot | undefined {
   if (!Array.isArray(record.windows)) return undefined
 
   const windows: SessionWindow[] = []
+  const seenGroups = new Set<string>()
   let budget = SESSION_MAX_TABS
   for (const rawWindow of record.windows) {
     if (windows.length >= SESSION_MAX_WINDOWS || budget <= 0) break
@@ -114,10 +120,17 @@ export function sanitizeSession(value: unknown): SessionSnapshot | undefined {
       ? (rawWindow as { tabs: unknown[] }).tabs
       : []
     const tabs: SessionTab[] = []
+    let currentGroup: TabGroup | undefined
     let activeSeen = false
     for (const rawTab of rawTabs) {
       const tab = sanitizeSessionTab(rawTab)
       if (!tab) continue
+      if (tab.group?.id !== currentGroup?.id) {
+        currentGroup = tab.group && !seenGroups.has(tab.group.id) ? tab.group : undefined
+        if (currentGroup) seenGroups.add(currentGroup.id)
+      }
+      if (currentGroup) tab.group = currentGroup
+      else delete tab.group
       // 每个窗口只保留一个活动标签：多余的标记降级为普通标签，不丢页面。
       if (tab.active) {
         if (activeSeen) delete tab.active

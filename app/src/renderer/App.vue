@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { TAB_BAR_HEIGHT, TOOLBAR_HEIGHT, BOOKMARK_BAR_HEIGHT } from '../shared/browser'
 import type { BrowserCommand, BrowserTab, TabDropZone } from '../shared/browser'
+import { TAB_GROUP_COLORS } from '../shared/tab-groups'
 import {
   BOOKMARK_BAR_ROOT, bookmarkForAddress, childrenOf, isBookmarkableAddress
 } from '../shared/bookmarks'
@@ -259,6 +260,16 @@ const gearRoot = ref<HTMLButtonElement>()
 /** 工具栏「收藏夹」按钮（Edge 那颗）：打开收藏夹树，与星标不是一回事。 */
 const bookmarksRoot = ref<HTMLButtonElement>()
 const downloadsRoot = ref<HTMLButtonElement>()
+const tabSearchRoot = ref<HTMLButtonElement>()
+const tabGroupAnchor = ref<HTMLButtonElement>()
+const TAB_GROUP_DRAG_TYPE = 'application/x-bao-tab-group'
+const groupSizes = computed(() => {
+  const counts = new Map<string, number>()
+  for (const tab of state.value?.tabs ?? []) {
+    if (tab.group) counts.set(tab.group.id, (counts.get(tab.group.id) ?? 0) + 1)
+  }
+  return counts
+})
 const historyRoot = ref<HTMLButtonElement>()
 const downloadToolbar = ref<DownloadToolbarState>(EMPTY_DOWNLOAD_TOOLBAR)
 const downloadCompletionName = ref('')
@@ -301,6 +312,8 @@ function quickAnchorFor(view: QuickView): HTMLButtonElement | undefined {
   if (view === 'bookmarks') return bookmarksRoot.value
   if (view === 'history') return historyRoot.value
   if (view === 'downloads') return downloadsRoot.value
+  if (view === 'tab-search') return tabSearchRoot.value
+  if (view === 'tab-group') return tabGroupAnchor.value
   if (view === 'bookmark-edit' || view === 'bookmark-editor') return bookmarkRoot.value
   return gearRoot.value
 }
@@ -310,6 +323,8 @@ function quickGeometry(view: QuickView): { width: number; height: number } {
   if (view === 'bookmarks') return { width: BOOKMARKS_WIDTH, height: BOOKMARKS_INITIAL_HEIGHT }
   if (view === 'history') return { width: HISTORY_WIDTH, height: HISTORY_INITIAL_HEIGHT }
   if (view === 'downloads') return { width: QUICK_WIDTH, height: 360 }
+  if (view === 'tab-search') return { width: QUICK_WIDTH, height: 400 }
+  if (view === 'tab-group') return { width: 236, height: 152 }
   if (view === 'bookmark-edit') return { width: BUBBLE_WIDTH, height: BUBBLE_INITIAL_HEIGHT }
   if (view === 'bookmark-editor') return { width: EDITOR_WIDTH, height: EDITOR_INITIAL_HEIGHT }
   return { width: QUICK_WIDTH, height: QUICK_INITIAL_HEIGHT }
@@ -347,6 +362,36 @@ async function openQuick(view: QuickView, target?: string): Promise<void> {
   quickView.value = view
   quickOpen.value = true
   if (!await window.baoOverlay.setQuick(bounds, view, target)) quickOpen.value = false
+}
+
+function editTabGroup(groupId: string, event: Event): void {
+  if (!(event.currentTarget instanceof HTMLButtonElement)) return
+  tabGroupAnchor.value = event.currentTarget
+  void openQuick('tab-group', groupId)
+}
+
+function startGroupDrag(groupId: string, event: DragEvent): void {
+  if (!event.dataTransfer) return
+  event.dataTransfer.setData(TAB_GROUP_DRAG_TYPE, groupId)
+  event.dataTransfer.effectAllowed = 'move'
+}
+
+function allowGroupDrop(event: DragEvent): void {
+  if (!event.dataTransfer?.types.includes(TAB_GROUP_DRAG_TYPE)) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'move'
+}
+
+function dropGroup(event: DragEvent): void {
+  const groupId = event.dataTransfer?.getData(TAB_GROUP_DRAG_TYPE)
+  const strip = tabStrip.value
+  if (!groupId || !strip) return
+  event.preventDefault()
+  const before = [...strip.querySelectorAll<HTMLElement>('[data-drop-tab-id]')].find((element) => {
+    const box = element.getBoundingClientRect()
+    return event.clientX < box.left + box.width / 2
+  })
+  void run({ type: 'drop-tab-group', groupId, beforeTabId: before ? Number(before.dataset.dropTabId) : undefined })
 }
 
 async function openToolbarFlyout(view: 'history' | 'downloads'): Promise<void> {
@@ -677,7 +722,7 @@ function onShellPointerDown(event: PointerEvent): void {
   // 在这里先关一次会让「点星标」变成"先关再开"，多一次往返还会闪一下。
   // 横条上的文件夹按钮同理——它是**当时**那条飞窗的锚点。
   const anchor = [bookmarkRoot.value, bookmarksRoot.value, historyRoot.value, downloadsRoot.value, engineRoot.value, gearRoot.value,
-    barFolderAnchor.value]
+    barFolderAnchor.value, tabSearchRoot.value, tabGroupAnchor.value]
     .some((element) => element?.contains(event.target as Node))
   if (anchor) return
   closeEnginePanel()
@@ -1325,7 +1370,7 @@ function onTabAuxClick(tab: BrowserTab, event: MouseEvent): void {
 
 /** 双击标签栏空白处新建标签。 */
 function onStripDoubleClick(event: MouseEvent): void {
-  if ((event.target as HTMLElement | null)?.closest('.tab')) return
+  if ((event.target as HTMLElement | null)?.closest('.tab, .tab-group-label')) return
   // 标签栏空白双击在 Chrome 里是新建标签页，这里保持；窗口最大化只走标题栏其余空白处。
   event.stopPropagation()
   void addTab()
@@ -1395,7 +1440,11 @@ function dropIndex(screenX: number, screenY: number, drag: TabDrag): number | un
   const clientX = screenX - window.screenX
   const clientY = screenY - window.screenY
   if (dropZone(clientX, clientY) !== 'tabs') return undefined
-  return insertionIndex(drag.metrics, drag.id, clampDraggedLeft(area, source.width, clientX - drag.grabOffset))
+  const visibleIndex = insertionIndex(drag.metrics, drag.id, clampDraggedLeft(area, source.width, clientX - drag.grabOffset))
+  const tabs = state.value?.tabs.filter((tab) => tab.id !== drag.id) ?? []
+  const next = drag.metrics.filter((metric) => metric.id !== drag.id)[visibleIndex]
+  const index = next ? tabs.findIndex((tab) => tab.id === next.id) : tabs.length
+  return index < 0 ? undefined : index
 }
 
 async function addTab(): Promise<void> {
@@ -1423,7 +1472,7 @@ onBeforeUnmount(() => {
 
 <template>
   <header class="shell" :style="shellStyle" :data-bookmark-bar="String(barVisible)">
-    <div class="titlebar" @dblclick="onTitlebarDoubleClick">
+    <div class="titlebar" @dblclick="onTitlebarDoubleClick" @dragover="allowGroupDrop" @drop="dropGroup">
 
       <div
         ref="tabStrip"
@@ -1433,18 +1482,38 @@ onBeforeUnmount(() => {
         @dblclick="onStripDoubleClick"
         @keydown="onTabStripKeydown"
       >
+        <template v-for="(tab, index) in state?.tabs" :key="tab.id">
+        <button
+          v-if="tab.group && tab.group.id !== state?.tabs[index - 1]?.group?.id"
+          type="button" class="tab-group-label"
+          :class="{ 'active-group': tab.group.collapsed && active?.group?.id === tab.group.id }"
+          :style="{ '--group-color': TAB_GROUP_COLORS[tab.group.color].value }"
+          :data-group-id="tab.group.id" :data-drop-tab-id="tab.id"
+          :aria-expanded="!tab.group.collapsed" :aria-label="tab.group.name || '未命名组'"
+          :title="(tab.group.name || '未命名组') + ' · 右键编辑'"
+          draggable="true"
+          @click="run({ type: 'toggle-tab-group', groupId: tab.group.id })"
+          @contextmenu.prevent="editTabGroup(tab.group.id, $event)"
+          @keydown.shift.f10.prevent="editTabGroup(tab.group.id, $event)"
+          @dragstart="startGroupDrag(tab.group.id, $event)"
+        >
+          <ShellIcon name="chevron" :class="{ expanded: !tab.group.collapsed }" />
+          <span class="tab-group-name">{{ tab.group.name || '未命名组' }}</span>
+          <span v-if="tab.group.collapsed" class="tab-group-count">{{ groupSizes.get(tab.group.id) }}</span>
+        </button>
         <div
-          v-for="(tab, index) in state?.tabs"
-          :key="tab.id"
+          v-if="!tab.group?.collapsed"
           class="tab"
           :class="{ selected: tab.id === active?.id, crashed: tab.crashed, dragging: tab.id === draggingId, pinned: tab.pinned, muted: tab.muted, sleeping: tab.discarded, awake: tab.keepAwake }"
           :data-tab-id="tab.id"
-          :style="tabDragStyle(tab)"
+          :data-drop-tab-id="tab.id"
+          :style="[tabDragStyle(tab), tab.group && { '--group-color': TAB_GROUP_COLORS[tab.group.color].value }]"
           @pointerdown="startTabDrag(tab, $event)"
           @click="selectTab(tab, $event)"
           @auxclick="onTabAuxClick(tab, $event)"
           @contextmenu.prevent="run({ type: 'tab-menu', id: tab.id })"
         >
+          <span v-if="tab.group" class="tab-group-line" aria-hidden="true"></span>
           <span v-if="index > 0" class="tab-separator" aria-hidden="true"></span>
           <!--
             图标槽（Chromium 的"标签图标"，16px）。抽成独立元素而不是留在标题按钮里，
@@ -1525,10 +1594,16 @@ onBeforeUnmount(() => {
             @click="run({ type: 'close', id: tab.id })"
           ><span class="close-glyph" aria-hidden="true"></span></button>
         </div>
+        </template>
       </div>
       <div ref="addTabSlot" class="add-tab-slot">
         <button type="button" class="icon-button add-tab" aria-label="新建标签页" @click="addTab"><span class="glyph plus" aria-hidden="true"></span></button>
       </div>
+      <button ref="tabSearchRoot" type="button" class="icon-button tab-search-button"
+        aria-label="搜索标签页" title="搜索标签页" aria-haspopup="dialog"
+        :aria-expanded="quickOpen && quickView === 'tab-search'" @click="toggleQuick('tab-search')">
+        <ShellIcon name="search" />
+      </button>
     </div>
 
     <form class="toolbar" aria-label="导航工具栏" @submit.prevent="submitAddress">
@@ -2238,6 +2313,33 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   border-block-start: var(--shell-stroke) solid transparent;
 }
 .add-tab { width: var(--new-tab-button-size); height: var(--new-tab-button-size); }
+.tab-search-button { margin-inline-start: auto; align-self: center; }
+.tab-search-button[aria-expanded='true'] { background: var(--surface-pressed); }
+.tab-group-label {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  max-width: 148px;
+  padding: 0 6px;
+  margin: 0 3px 7px;
+  height: 24px;
+  background: color-mix(in srgb, var(--group-color) 18%, var(--surface-window));
+  border: 1px solid var(--group-color);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.tab-group-label:hover, .tab-group-label.active-group { background: color-mix(in srgb, var(--group-color) 35%, var(--surface-window)); }
+.tab-group-label svg { flex: none; width: 12px; height: 12px; transform: rotate(-90deg); }
+.tab-group-label svg.expanded { transform: none; }
+.tab-group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-group-count { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.tab-group-line {
+  position: absolute; z-index: 2; pointer-events: none;
+  inset-inline: 1px; inset-block-end: 0; height: 2px; background: var(--group-color);
+}
 
 .glyph {
   position: relative;

@@ -7,6 +7,7 @@ import type { SettingsSnapshot } from '../../shared/settings'
 import type { NtpCommand, NtpCommandResult, NtpSnapshot } from '../../shared/ntp'
 import type { FavoritesCommand, FavoritesCommandResult, FavoritesSnapshot } from '../../shared/favorites'
 import type { SessionSnapshot } from '../../shared/session'
+import type { TabGroup } from '../../shared/tab-groups'
 import type { createShellOverlays } from '../shell-overlays'
 
 /**
@@ -34,6 +35,7 @@ export interface EngineAttempt {
  */
 export interface Tab {
   id: number
+  group?: TabGroup
   /** 休眠（丢弃）时为空：省掉一整个渲染进程，切回时按 lastUrl 重建。 */
   view?: WebContentsView
   // `binding` / `navigation` 代际不在标签上：由 `tabRegistry` 持有（A1-b），镜像字段已删除。
@@ -135,7 +137,7 @@ export interface WindowController extends TabHost {
   run(event: IpcMainInvokeEvent, command: BrowserCommand): BrowserResult | Promise<BrowserResult>
   readonly overlays: ReturnType<typeof createShellOverlays>
   detachTab(id: number): { tab: Tab; index: number } | undefined
-  adoptTab(tab: Tab, index?: number, options?: { wake?: boolean; activate?: boolean }): void
+  adoptTab(tab: Tab, index?: number, options?: { wake?: boolean; activate?: boolean; preserveGroup?: boolean }): void
   /** 心跳回执（主进程主动测外壳渲染线程是否还能干活）。 */
   heartbeatPong(seq: number): void
   /** 外壳报来首帧：冷启动结束，之后才按卡顿判据统计。 */

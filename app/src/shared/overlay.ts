@@ -35,7 +35,7 @@ export type OverlayKind = 'panel' | 'toast' | 'quick' | 'bubble'
  * 为解决"下拉伸进页面区会被页面视图压住"而存在的机制，横条下拉用它才是同一套做法
  * （2026-11-27 反馈）。
  */
-export const QUICK_VIEWS = ['settings', 'history', 'downloads', 'bookmarks', 'bookmark-edit', 'bookmark-editor', 'bookmark-folder'] as const
+export const QUICK_VIEWS = ['settings', 'history', 'downloads', 'bookmarks', 'bookmark-edit', 'bookmark-editor', 'bookmark-folder', 'tab-search', 'tab-group'] as const
 export type QuickView = (typeof QUICK_VIEWS)[number]
 
 export function isQuickView(value: unknown): value is QuickView {

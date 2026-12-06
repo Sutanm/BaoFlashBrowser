@@ -818,7 +818,7 @@ export function createShellOverlays(
     escape,
     setActivePage,
     panelVisible: () => flyout?.kind === 'panel' && flyout.view.getVisible() === true,
-    quickVisible: () => flyout?.kind === 'quick' && flyout.view.getVisible() === true,
+    quickVisible: (view?: QuickView) => flyout?.kind === 'quick' && (!view || flyout.quick === view) && flyout.view.getVisible() === true,
     bubbleVisible: () => flyout?.kind === 'bubble' && flyout.view.getVisible() === true,
     /**
      * 收起气泡但**不当作回答**：提示被清除（用户清了会话数据）、或窗口要关掉时用。

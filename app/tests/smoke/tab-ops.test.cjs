@@ -3,7 +3,7 @@ const { test } = require('node:test')
 const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { dirname, join } = require('node:path')
-const { launchApp, launchAppAt, startFixtureServer, waitFor } = require('./helpers.cjs')
+const { isShellPage, launchApp, launchAppAt, overlayEval, startFixtureServer, waitFor } = require('./helpers.cjs')
 
 async function run(shell, command) {
   const result = await shell.evaluate((payload) => window.baoBrowser.run(payload), command)
@@ -868,6 +868,121 @@ async function clickTabMenuItem(app, label, stashed = false) {
     return true
   }, { label, stashed })
 }
+
+test('标签搜索和分组支持折叠组内定位、跨窗移交和会话恢复', { timeout: 90_000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'bao-tab-groups-'))
+  const server = await startFixtureServer({
+    '/requirements': '<title>项目需求</title>',
+    '/test-environment': '<title>测试环境</title>',
+    '/other': '<title>其他页面</title>'
+  })
+  let running
+  try {
+    running = await launchAppAt(profile)
+    const { app, shell } = running
+    async function open(path, title, add = false) {
+      if (add) await run(shell, { type: 'add' })
+      const address = shell.getByRole('textbox', { name: '地址栏' })
+      await address.fill(server.baseUrl + path)
+      await address.press('Enter')
+      await shell.getByRole('button', { name: title, exact: true }).waitFor()
+      return (await run(shell, { type: 'snapshot' })).activeId
+    }
+    const first = await open('/requirements', '项目需求')
+    const second = await open('/test-environment', '测试环境', true)
+    const other = await open('/other', '其他页面', true)
+    await stubTabMenuPopup(app)
+    try {
+      await readTabMenu(app, shell, first)
+      assert.equal(await clickTabMenuItem(app, '添加到新组'), true)
+      await readTabMenu(app, shell, second)
+      assert.equal(await app.evaluate(() => {
+        const item = globalThis.__baoLastTabMenu.find((entry) => entry.label === '移到已有组')
+        if (!item?.submenu?.length) return false
+        item.submenu[0].click()
+        return true
+      }), true)
+    } finally {
+      await restoreTabMenuPopup(app)
+    }
+    const group = (await run(shell, { type: 'snapshot' })).tabs.find((tab) => tab.id === first).group
+    const chip = shell.locator('.tab-group-label')
+    await chip.click({ button: 'right' })
+    await waitFor(() => overlayEval(app, `(() => {
+      const form = document.querySelector('.group-card')
+      if (!form) return false
+      const field = form.querySelector('input')
+      field.value = '项目 A'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      form.querySelector('[aria-label="蓝色"]').click()
+      form.querySelector('[type="submit"]').click()
+      return true
+    })()`), { message: '右键组名未打开编辑飞窗' })
+    await shell.getByRole('button', { name: '项目 A', exact: true }).waitFor()
+    await chip.click()
+    await shell.getByRole('button', { name: '测试环境', exact: true }).waitFor({ state: 'detached' })
+    await shell.getByRole('button', { name: '搜索标签页', exact: true }).click()
+    await waitFor(() => overlayEval(app, `(() => {
+      const field = document.querySelector('.search-field input')
+      if (!field || document.activeElement !== field) return false
+      field.value = 'test-environment'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    })()`), { message: '标签搜索输入框未打开' })
+    await waitFor(() => overlayEval(app, `(() => {
+      const results = document.querySelectorAll('.search-result')
+      if (results.length !== 1 || !results[0].textContent.includes('测试环境')) return false
+      document.querySelector('.search-field input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      return true
+    })()`), { message: '搜索没找到折叠组内的标签' })
+    await waitFor(async () => (await run(shell, { type: 'snapshot' })).activeId === second)
+    await shell.getByRole('button', { name: '测试环境', exact: true }).waitFor()
+    await chip.click()
+
+    const secondWindow = app.waitForEvent('window', { predicate: isShellPage })
+    const frame = await (await app.browserWindow(shell)).evaluate((window) => window.getBounds())
+    await run(shell, { type: 'tearoff', id: other, screenX: frame.x + frame.width + 30, screenY: frame.y + 40, zone: 'outside' })
+    const destination = await secondWindow
+    // 使用组名按钮产生的格式在目标标签栏上投放，走和跨窗拖拽相同的拖放处理。
+    const data = await chip.evaluate((button) => {
+      const payload = new DataTransfer()
+      button.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: payload }))
+      return payload.getData('application/x-bao-tab-group')
+    })
+    assert.equal(data, group.id)
+    await destination.locator('.titlebar').evaluate((bar, id) => {
+      const payload = new DataTransfer()
+      payload.setData('application/x-bao-tab-group', id)
+      bar.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: payload, clientX: bar.clientWidth }))
+    }, data)
+    const moved = await waitFor(async () => {
+      const state = await run(destination, { type: 'snapshot' })
+      return state.tabs.some((tab) => tab.id === second) && state
+    }, { message: '组没有移到目标窗口' })
+    const grouped = moved.tabs.filter((tab) => tab.group?.id === group.id)
+    assert.deepEqual(grouped.map((tab) => tab.id), [first, second])
+    assert.deepEqual(grouped[0].group, { id: group.id, name: '项目 A', color: 'blue', collapsed: true })
+    await run(destination, { type: 'set-setting', key: 'session.startup', value: 'continue' })
+    await running.close()
+    running = await launchAppAt(profile)
+    const restored = await run(running.shell, { type: 'snapshot' })
+    const restoredGroup = restored.tabs.filter((tab) => tab.group?.id === group.id)
+    // 活动页在首帧到达前可能暂时显示网址，按稳定的页面地址核对成员和顺序。
+    assert.deepEqual(restoredGroup.map((tab) => tab.address), [server.baseUrl + '/requirements', server.baseUrl + '/test-environment'])
+    assert.deepEqual(restoredGroup[0].group, grouped[0].group)
+    await running.shell.locator('.tab-group-label[aria-expanded="false"]').waitFor()
+
+    const existing = restoredGroup[0]
+    const tearoff = running.app.waitForEvent('window', { predicate: isShellPage })
+    await run(running.shell, { type: 'tearoff', id: existing.id, screenX: frame.x, screenY: frame.y + 40, zone: 'content' })
+    const independent = await tearoff
+    assert.equal((await run(independent, { type: 'snapshot' })).tabs[0].group, undefined, '单个标签跨窗时应离开原组')
+  } finally {
+    await running?.close()
+    await server.close()
+    await rm(profile, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
 
 /** 把当前模板整份留个影：之后重新弹出菜单会覆盖 `__baoLastTabMenu`，快照语义要另外验。 */
 async function stashTabMenu(app) {

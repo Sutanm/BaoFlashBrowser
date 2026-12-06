@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, nativeTheme, screen, WebContentsView, webCont
 import { backgroundSmoke as background, hiddenSmoke as hidden } from './automation'
 import type { Input, IpcMainInvokeEvent, MenuItemConstructorOptions, NavigationEntry, Rectangle, WebContents } from 'electron'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { isWebAddress, placeholderTitle, resolveNavigation, sameDocument } from './address'
 import { FlashPresenceCache, detectFlashContent } from './flash-probe'
 import { browserChannels, browserFailureText, BOOKMARK_BAR_HEIGHT, TAB_BAR_HEIGHT, TOOLBAR_HEIGHT } from '../shared/browser'
@@ -40,6 +41,8 @@ import { browserCodeFor, isShellRef } from '../shared/capability'
 import type { CapabilityAction, CapabilityInvocation } from '../shared/capability'
 import { sessionTabCount } from '../shared/session'
 import type { SessionSnapshot, SessionTab, SessionWindow } from '../shared/session'
+import { isTabGroupColor, tabGroupName } from '../shared/tab-groups'
+import type { TabGroup } from '../shared/tab-groups'
 import { controllers, refreshAllWindows } from './browser-window/controllers'
 import { createEngineSwitch } from './browser-window/engine-switch'
 import { createWindowFavicons, faviconProjection } from './browser-window/favicons'
@@ -337,6 +340,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       const address = displayAddress(tab, tab.lastUrl ?? '')
       return {
         id: tab.id,
+        ...(tab.group ? { group: { ...tab.group } } : {}),
         title: tab.lastTitle || tab.initialTitle,
         address,
         canGoBack: tab.fromNewTab === true,
@@ -400,6 +404,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const pending = tab.engineSwitch
     return {
       id: tab.id,
+      ...(tab.group ? { group: { ...tab.group } } : {}),
       // 文档还没给出 <title> 时，Chromium 会把标题当成 URL——直接透出去会让标签栏
       // 闪一下 `bao://settings/`。所以「标题等于地址（忽略结尾斜杠）」或「标题本身就是
       // 内部地址」时回落到建标签时给的初始标题。2026-11-24 实测：内部设置页在页面加载
@@ -1169,6 +1174,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       initialTitle: entry.title || (entry.internal === 'newtab' ? '新标签页' : entry.url),
       manualOverride: entry.manualOverride,
       pinned: entry.pinned,
+      group: entry.group,
       muted: entry.muted,
       internal: entry.internal,
       discarded: true,
@@ -1209,7 +1215,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
     const activeIndex = entries.findIndex((entry) => entry.active)
     const chosen = (activeIndex >= 0 ? restored[activeIndex] : undefined) ?? restored[0]
-    if (chosen) select(chosen, true)
+    if (chosen) select(chosen, true, false)
     if (blank && blank !== chosen) closeTab(blank)
   }
 
@@ -1283,6 +1289,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         engine: tab.engine,
         manualOverride: tab.manualOverride,
         pinned: tab.pinned,
+        ...(tab.group ? { group: tab.group } : {}),
         muted: tab.muted,
         keepAwake: keptAwake(tab),
         ...(tab.internal === 'newtab' ? { internal: 'newtab' as const } : {}),
@@ -1794,11 +1801,12 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     tab.backgroundSince = undefined
   }
 
-  function select(tab: Tab, focus = true): void {
+  function select(tab: Tab, focus = true, expandGroup = true): void {
     // 休眠标签先唤醒：重建视图 + 重新加载，再走正常的切换流程。
     if (!tab.view) revive(tab)
     const view = tab.view
     if (!view) return
+    if (expandGroup && tab.group) tab.group.collapsed = false
     if (active !== tab) {
       const previous = active
       if (previous && previous.view && window.contentView.children.includes(previous.view)) {
@@ -1944,6 +1952,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     tabs.splice(index, 1)
     tab.pinned = pinned
     if (pinned) {
+      tab.group = undefined
       let insertAt = 0
       for (let cursor = 0; cursor < tabs.length; cursor += 1) {
         if (tabs[cursor].pinned) insertAt = cursor + 1
@@ -1987,6 +1996,91 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       })
   }
 
+  function groupMembers(id: string): Tab[] {
+    return tabs.filter((tab) => tab.group?.id === id)
+  }
+
+  function lastGroupIndex(group: TabGroup): number {
+    for (let index = tabs.length - 1; index >= 0; index--) {
+      if (tabs[index].group === group) return index
+    }
+    return -1
+  }
+
+  /** 组外标签只落在组的两侧，避免把连续的成员拆开。 */
+  function groupBoundary(index: number, memberGroup?: TabGroup): number {
+    const group = tabs[index]?.group
+    if (!group || group === memberGroup || tabs[index - 1]?.group !== group) return index
+    return lastGroupIndex(group) + 1
+  }
+
+  function assignTabGroup(tab: Tab, group?: TabGroup): void {
+    const index = tabs.indexOf(tab)
+    if (index < 0 || tab.pinned || tab.group === group) return
+    tabs.splice(index, 1)
+    const last = group ? lastGroupIndex(group) : -1
+    tab.group = group
+    tabs.splice(last < 0 ? groupBoundary(index) : last + 1, 0, tab)
+    if (group && tab === active) group.collapsed = false
+    publish()
+  }
+
+  function groupMenuItems(tab: Tab): MenuItemConstructorOptions[] {
+    if (tab.pinned) return []
+    const groups = new Set(tabs.flatMap((member) => member.group ? [member.group] : []))
+    if (tab.group) groups.delete(tab.group)
+    return [
+      {
+        label: '添加到新组',
+        click: () => assignTabGroup(tab, { id: randomUUID(), name: '', color: 'purple', collapsed: false })
+      },
+      ...(groups.size ? [{
+        label: '移到已有组',
+        submenu: Array.from(groups, (group) => ({
+          label: group.name || '未命名组',
+          click: () => {
+            if (groupMembers(group.id).length) assignTabGroup(tab, group)
+          }
+        }))
+      }] : []),
+      ...(tab.group ? [{ label: '移出分组', click: () => assignTabGroup(tab) }] : []),
+      { type: 'separator' }
+    ]
+  }
+
+  function dropTabGroup(id: string, beforeTabId?: number): boolean {
+    if (typeof id !== 'string' || (beforeTabId !== undefined && !tabs.some((tab) => tab.id === beforeTabId))) return false
+    const before = tabs.find((tab) => tab.id === beforeTabId)
+    if (before?.group?.id === id) return true
+    const local = groupMembers(id)
+    if (local.length) {
+      for (const member of local) tabs.splice(tabs.indexOf(member), 1)
+      const index = groupBoundary(Math.max(tabs.filter((tab) => tab.pinned).length, before ? tabs.indexOf(before) : tabs.length))
+      tabs.splice(index, 0, ...local)
+      publish()
+      return true
+    }
+
+    for (const other of controllers.values()) {
+      if (other === controller || !other.isAlive()) continue
+      const snapshot = other.snapshot()
+      const members = snapshot.tabs.filter((tab) => tab.group?.id === id)
+      if (!members.length) continue
+      const activateId = members.some((tab) => tab.id === snapshot.activeId) ? snapshot.activeId : members[0].id
+      let index = groupBoundary(Math.max(tabs.filter((tab) => tab.pinned).length, before ? tabs.indexOf(before) : tabs.length))
+      for (const member of members) {
+        const detached = other.detachTab(member.id)
+        if (!detached) continue
+        adoptTab(detached.tab, index++, { activate: false, preserveGroup: true })
+      }
+      const next = tabs.find((tab) => tab.id === activateId)
+      if (next) select(next, true, false)
+      if (other.isEmpty()) other.closeWindow()
+      return true
+    }
+    return false
+  }
+
   /** 标签右键菜单：原生菜单，光标位置弹出（比自绘菜单更贴合系统习惯）。 */
   function showTabMenu(tab: Tab): void {
     // 三个开关都是**勾选项**，协作约定只有一条（2026-12-06）：
@@ -2008,6 +2102,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       ? [
           { label: '重新加载', click: () => dispatchTabAction(tab, { name: 'tab.reload' }) },
           { type: 'separator' },
+          ...groupMenuItems(tab),
           { label: '关闭标签页', click: () => dispatchTabAction(tab, { name: 'tab.close' }) },
           { label: '撤销关闭的标签页', enabled: recentlyClosed.length > 0, click: () => void undoClose() }
         ]
@@ -2035,6 +2130,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
             click: () => dispatchTabAction(tab, { name: 'tab.keepAwake', value: !awake })
           },
           { type: 'separator' },
+          ...groupMenuItems(tab),
           { label: '关闭标签页', click: () => dispatchTabAction(tab, { name: 'tab.close' }) },
           { label: '撤销关闭的标签页', enabled: recentlyClosed.length > 0, click: () => void undoClose() }
         ]
@@ -2239,7 +2335,12 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const to = Math.min(Math.max(Math.trunc(index), low), high)
     if (to === from) return
     tabs.splice(from, 1)
-    tabs.splice(to, 0, tab)
+    if (tab.group) {
+      const first = tabs.findIndex((member) => member.group === tab.group)
+      const last = lastGroupIndex(tab.group)
+      if (first >= 0 && (to < first || to > last + 1)) tab.group = undefined
+    }
+    tabs.splice(groupBoundary(to, tab.group), 0, tab)
     publish()
   }
 
@@ -2336,7 +2437,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     if (wasActive) {
       active = undefined
       const next = tabs[index] ?? tabs[index - 1]
-      if (next) select(next, false)
+      if (next) select(next, false, false)
       else overlays.setActivePage(undefined)
     }
     publish()
@@ -2350,7 +2451,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    * 排序、固定或关闭过。真正落位按本窗口**当前**的固定分组夹取——固定标签只进最左
    * 前缀，未固定标签不能插到固定前缀之前。
    */
-  function adoptTab(tab: Tab, index = 0, options: { wake?: boolean; activate?: boolean } = {}): void {
+  function adoptTab(tab: Tab, index = 0, options: { wake?: boolean; activate?: boolean; preserveGroup?: boolean } = {}): void {
     // 不递增 binding：现有监听器仍然有效，只是改按新宿主分发。
     tab.host = controller
     /**
@@ -2368,7 +2469,10 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const at = tab.pinned
       ? Math.min(Math.max(requested, 0), pinnedCount)
       : Math.min(Math.max(requested, pinnedCount), tabs.length)
-    tabs.splice(at, 0, tab)
+    if (!options.preserveGroup) tab.group = undefined
+    const first = tab.group ? tabs.findIndex((member) => member.group === tab.group) : -1
+    const last = tab.group ? lastGroupIndex(tab.group) : -1
+    tabs.splice(first < 0 ? groupBoundary(at, tab.group) : Math.max(first, Math.min(at, last + 1)), 0, tab)
     // 跨窗口移交：身份与代际都不变，只换归属窗口（拖出标签不是重建页面）。
     tabRegistry.migrate(tab.id, window.id)
     /**
@@ -2384,7 +2488,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       publish()
       return
     }
-    select(tab, true)
+    select(tab, true, !options.preserveGroup)
   }
 
   /** 冒烟诊断：真实视图 id、绑定代际与未提交候选（不进入 UI 投影）。 */
@@ -2740,6 +2844,26 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         showTabMenu(tab)
         break
       }
+      case 'toggle-tab-group':
+      case 'edit-tab-group':
+      case 'ungroup-tabs': {
+        const members = groupMembers(command.groupId)
+        const group = members[0]?.group
+        if (!group) return fail('invalid-command')
+        if (command.type === 'toggle-tab-group') group.collapsed = !group.collapsed
+        else if (command.type === 'ungroup-tabs') {
+          for (const tab of members) tab.group = undefined
+        } else if (command.type === 'edit-tab-group') {
+          if (!isTabGroupColor(command.color) || typeof command.name !== 'string') return fail('invalid-command')
+          group.name = tabGroupName(command.name)
+          group.color = command.color
+        }
+        publish()
+        break
+      }
+      case 'drop-tab-group':
+        if (!dropTabGroup(command.groupId, command.beforeTabId)) return fail('invalid-command')
+        break
       // 崩溃恢复的两个回答（只有外壳能发，sender 校验在前面已经收窄）。
       case 'restore-session':
         if (!crashSession) return fail('no-session')

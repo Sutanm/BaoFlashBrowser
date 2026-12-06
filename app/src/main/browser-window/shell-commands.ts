@@ -27,6 +27,9 @@ export function authorizeShellCommand(
     command.type === 'open-bookmark' || command.type === 'create-bookmark-folder' ||
     command.type === 'set-bookmarks-expanded'
   if (sender === 'quick' && overlays.quickVisible() && (settingsAction || bookmarkAction)) return undefined
+  if (sender === 'quick' && command.type === 'select' && overlays.quickVisible('tab-search')) return undefined
+  if (sender === 'quick' && overlays.quickVisible('tab-group') &&
+      (command.type === 'edit-tab-group' || command.type === 'ungroup-tabs')) return undefined
 
   return 'forbidden-sender'
 }

@@ -2,6 +2,7 @@ import type { ShellTheme } from './shell-theme'
 import type { BookmarkNode } from './bookmarks'
 import type { BrowserEngine, EngineSource } from './engine'
 import type { Locale, SettingKey, SettingValue, Settings, ThemeMode } from './settings'
+import type { TabGroup, TabGroupColor } from './tab-groups'
 
 /**
  * 外壳三行 chrome 的固定高度（页面视图的 y 偏移由它们算出来）。
@@ -70,6 +71,9 @@ export type BrowserCommand =
   | { type: 'select' | 'close'; id: number }
   /** 标签操作（架构 §3）：复制、固定/取消固定、静音/取消静音，以及右键菜单。 */
   | { type: 'duplicate' | 'pin' | 'mute' | 'tab-menu'; id: number }
+  | { type: 'toggle-tab-group' | 'ungroup-tabs'; groupId: string }
+  | { type: 'edit-tab-group'; groupId: string; name: string; color: TabGroupColor }
+  | { type: 'drop-tab-group'; groupId: string; beforeTabId?: number }
   | { type: 'keep-awake'; id: number; value: boolean }
   | { type: 'navigate'; address: string }
   /**
@@ -226,6 +230,7 @@ export const browserFailureText: Record<BrowserFailureCode, string> = {
 }
 
 export interface BrowserTab {
+  group?: TabGroup
   id: number
   title: string
   address: string
