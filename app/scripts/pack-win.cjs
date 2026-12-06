@@ -9,14 +9,19 @@ const { compareWithManifest } = require('./runtime-versions.cjs')
 build()
 
 const root = resolve(__dirname, '..')
-const dist = join(root, 'dist')
+const PROFILE = process.argv.includes('--public') || process.env.BAO_PACK_PROFILE === 'public'
+  ? 'public'
+  : 'internal'
+const unsignedPreview = PROFILE === 'public' && process.env.BAO_ALLOW_UNSIGNED_PUBLIC === '1'
+const stagingName = unsignedPreview ? 'unsigned-public' : PROFILE
+const dist = unsignedPreview ? join(root, '.cache', 'unsigned-public-preview') : join(root, 'dist')
 mkdirSync(dist, { recursive: true })
 
 /**
- * 输出目录固定为 `dist/win-preview`。
+ * 常规产物输出到 `dist/win-preview`。未签名公开预览使用独立目录，避免覆盖正式产物。
  *
  * 之前每次用 `mkdtempSync` 生成 `win-preview-<随机>`，每条打包验证都留下 ~450MB，
- * 开发几天就攒到几 GB。固定目录 + 打包前清空，保证磁盘上最多只有一份。
+ * 开发几天就攒到几 GB。固定目录替换同类产物，避免不断累积。
  * 历史遗留的随机目录一并清掉。
  *
  * **但产物先落在暂存目录**（2026-12-05 审计 P1）：旧实现让 electron-builder 直接写发布目录，
@@ -26,19 +31,11 @@ mkdirSync(dist, { recursive: true })
  */
 const output = join(dist, 'win-preview')
 /**
- * 暂存目录：与发布目录同盘（`rename` 才是原子的），但不在 `dist/` 里——
- * `dist/` 下只要出现 `win-preview*` 就会被成品冒烟当成"可测产物"（见 `packaged.test.cjs`
- * 的 `latestPackagedExecutable()`）。留在 `.cache/` 下，半成品不可能被误认成发布物。
+ * 暂存目录：与成品目录同盘，让目录可以通过 `rename` 整体替换。
+ * 成品冒烟使用固定路径，打包过程中的文件不会进入该路径。
  */
 const stagingRoot = join(root, '.cache', 'pack-staging')
-const stagingOutput = join(stagingRoot, PROFILE_DIST_DIR_NAME())
-
-/** 打包 profile 的目录名（暂存目录按 profile 分开，两个包可以交替打而不互相踩）。 */
-function PROFILE_DIST_DIR_NAME() {
-  return (process.argv.includes('--public') || process.env.BAO_PACK_PROFILE === 'public')
-    ? 'public'
-    : 'internal'
-}
+const stagingOutput = join(stagingRoot, stagingName)
 
 function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex').toUpperCase()
@@ -52,11 +49,6 @@ function sha256(file) {
  * Ruffle 运行时。任何一项不匹配即失败——除非显式设置
  * `BAO_ALLOW_UNVERIFIED_RUNTIME=1`（内核开发者换版本时用，且必须在提交信息里写明来源）。
  */
-// profile 先算：来源校验是否要求 Adobe 插件取决于它（public 是 BYOP，不要求）。
-const PROFILE = process.argv.includes('--public') || process.env.BAO_PACK_PROFILE === 'public'
-  ? 'public'
-  : 'internal'
-
 function verifyProvenance() {
   const manifestPath = join(root, 'scripts/runtime-manifest.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
@@ -197,7 +189,7 @@ if (dirname(resolve(electronExecutable)) !== resolve(runtimeDir)) {
  * 注意：staging 路径只通过 spawnSync 的 `env` 传下去，**不能**写回 `process.env`——
  * `verifyProvenance()` 是读 `process.env.ELECTRON_EXEC_PATH` 决定校验哪个目录的。
  */
-const staging = join(root, '.cache', 'runtime-staging', PROFILE)
+const staging = join(root, '.cache', 'runtime-staging', stagingName)
 const staged = runtimeLayout.stageInto(runtimeDir, staging, PROFILE)
 const stagedMissing = runtimeLayout.missingRequired(staging, PROFILE)
 if (stagedMissing.length > 0) {
@@ -237,7 +229,6 @@ const result = spawnSync(process.execPath, [
 
 // 打包读完即弃：staging 有 400+ MB，留着没有价值，删掉免得磁盘上多一份运行时。
 rmSync(staging, { recursive: true, force: true })
-rmSync(join(root, '.cache', 'runtime-staging'), { recursive: true, force: true })
 
 if (result.error) throw result.error
 process.exitCode = result.status ?? 1
@@ -416,7 +407,7 @@ const signature = signatureStatus(packaged)
  *
  * 内部预览（`BAO_ALLOW_UNSIGNED_PUBLIC=1`）仍然放行，但会继续把这一条写进 releaseBlockers。
  */
-if (PROFILE === 'public' && signature.verified !== true && process.env.BAO_ALLOW_UNSIGNED_PUBLIC !== '1') {
+if (PROFILE === 'public' && signature.verified !== true && !unsignedPreview) {
   console.error(`[pack] 公开包未通过 Authenticode 验证（${signature.status}），拒绝产出。`)
   console.error('[pack] 提供 WIN_CSC_LINK / CSC_LINK 并确保证书链完整有效；')
   console.error('[pack] 仅供内部预览时可设置 BAO_ALLOW_UNSIGNED_PUBLIC=1（产物仍会标注 releaseBlockers）。')
@@ -514,8 +505,6 @@ function publish() {
     throw error
   }
   if (hadPrevious) rmSync(previous, { recursive: true, force: true })
-  // 暂存父目录也清掉：它只在一次失败的重试里可能有残留。
-  rmSync(stagingRoot, { recursive: true, force: true })
 }
 /**
  * 发布前的最后读数（必须在 `publish()` **之前**取）。

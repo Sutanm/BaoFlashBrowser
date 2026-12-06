@@ -181,5 +181,17 @@ npm run gate:release    # 公开发布前必须：签名 + 成品前台冒烟（
 前四项全绿即可认为开发环境就绪；**公开发布**还要求 `npm run gate:release` 全绿
 （未签名、内核版本与清单不同源、许可来源锚不符都会直接拒绝，不会留下半成品）。
 任何一项失败，先回到 §2 的运行时路径排查。
+没有发布签名证书的开发机可以验收公开包的 BYOP 行为。下面的命令在 `app/` 中执行，预览产物保存在 `.cache/unsigned-public-preview`，分发范围限内部。
+
+```powershell
+$env:BAO_ALLOW_UNSIGNED_PUBLIC = '1'
+npm run pack:win:public
+Remove-Item Env:BAO_ALLOW_UNSIGNED_PUBLIC
+# 打包成功后，显式选择该预览目录
+$env:BAO_PACKAGED_ROOT = "$PWD\.cache\unsigned-public-preview"
+npm run smoke:packaged:public -- --foreground
+Remove-Item Env:BAO_PACKAGED_ROOT
+```
+
 跑测试的完整规范（按改动选范围、新增用例要登记哪两处、失败先看什么）见
 [`app/README.md`](../../app/README.md#跑测试先设环境变量再选范围)。

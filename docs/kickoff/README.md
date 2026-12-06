@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | M0 · 可复现的运行时 | [`m0-reproducible-runtime.md`](m0-reproducible-runtime.md) | 已通过（无独立建档，依据见该文件） |
 | M1 · 浏览器薄切片 | [`m1-browser-slice.md`](m1-browser-slice.md) | **已验收**（2026-11-23） |
-| M2 · 测试版 | [`m2-beta.md`](m2-beta.md) | **实施中，尚未验收**（当前阶段） |
+| M2 · 测试版 | [`m2-beta.md`](m2-beta.md) | **本机功能验收完成，整体待发布门禁**（当前阶段） |
 | M3 · 专项能力 | [`m3-specialized-capabilities.md`](m3-specialized-capabilities.md) | 未立项（占位） |
 
 每份记录包含阶段状态、交付范围、构建或提交标识、证据链接、遗留事项和最终验收结果。**M2 已进入实施但尚未通过，M3 尚未立项**；阶段中的单个增量可以写“已交付/测试通过”，但不得据此把整个阶段写成“已通过”。

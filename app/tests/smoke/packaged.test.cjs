@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
-const { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat } = require('node:fs/promises')
-const { existsSync } = require('node:fs')
+const { copyFile, mkdir, mkdtemp, readFile, rm, rmdir } = require('node:fs/promises')
+const { constants, existsSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
 const { test } = require('node:test')
@@ -18,27 +18,13 @@ async function waitForFacts(read, message) {
   }
 }
 
-// `npm run pack:win` 输出到固定的 dist/win-preview/win-unpacked（每次覆盖），
-// 选最新的可执行文件即可；历史随机目录已由打包脚本清理。
-// `BAO_PACKAGED_ROOT` 可指向别的产物根目录，供 CI / 门禁脚本校验**本次生成的**产物。
-async function latestPackagedExecutable() {
+// 与打包脚本使用同一个固定相对路径，避免在其他 EXE 上误跑成品门禁。
+function packagedExecutable() {
   const dist = process.env.BAO_PACKAGED_ROOT
     ? resolve(process.env.BAO_PACKAGED_ROOT)
     : resolve(__dirname, '../../dist')
-  const entries = await readdir(dist, { withFileTypes: true }).catch(() => [])
-  const candidates = []
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.startsWith('win-preview')) continue
-    const unpacked = join(dist, entry.name, 'win-unpacked')
-    const files = await readdir(unpacked).catch(() => [])
-    for (const file of files) {
-      if (!file.endsWith('.exe') || file === 'elevate.exe') continue
-      const path = join(unpacked, file)
-      candidates.push({ path, mtimeMs: (await stat(path)).mtimeMs })
-    }
-  }
-  candidates.sort((left, right) => right.mtimeMs - left.mtimeMs)
-  return candidates[0]?.path
+  const executable = join(dist, 'win-preview', 'win-unpacked', 'BaoFlashBrowser Next.exe')
+  return existsSync(executable) ? executable : undefined
 }
 
 
@@ -111,7 +97,7 @@ async function assertHidden(app, shell) {
 }
 
 test('Win x64 验证包使用自编译运行时并加载 Ruffle', { timeout: 180_000 }, async (context) => {
-  const executablePath = await latestPackagedExecutable()
+  const executablePath = packagedExecutable()
   if (!executablePath) {
     // 审计 P2：成品验证不允许默认跳过，否则「打包通过」会被当成「真产物通过」。
     // 只允许显式声明本次不验成品（例如只跑应用冒烟时）。
@@ -208,7 +194,7 @@ test('Win x64 验证包使用自编译运行时并加载 Ruffle', { timeout: 180
  * 原生引擎必须生效。这条只对 public profile 有意义（internal 包自带插件，跳过）。
  */
 test('BYOP：把插件放到 <exe目录>\\flash\\ 后原生引擎生效', { timeout: 180_000, skip: nativeFlashSkip }, async (context) => {
-  const executablePath = await latestPackagedExecutable()
+  const executablePath = packagedExecutable()
   if (!executablePath) {
     assert.fail('未找到 dist/win-preview/win-unpacked：先运行 npm run pack:win:public。')
   }
@@ -225,11 +211,15 @@ test('BYOP：把插件放到 <exe目录>\\flash\\ 后原生引擎生效', { time
   delete process.env.ELECTRON_RUN_AS_NODE
   const server = await startFixtureServer()
   const dropIn = join(dirname(executablePath), 'flash')
-  await mkdir(dropIn, { recursive: true })
-  await copyFile(devPlugin, join(dropIn, 'pepflashplayer64.dll'))
+  const expected = join(dropIn, 'pepflashplayer64.dll')
   const profilePath = await mkdtemp(join(tmpdir(), 'bao-next-byop-'))
   let app
+  let createdDropIn
+  let copiedPlugin = false
   try {
+    createdDropIn = await mkdir(dropIn, { recursive: true })
+    await copyFile(devPlugin, expected, constants.COPYFILE_EXCL)
+    copiedPlugin = true
     app = await launchPackaged(executablePath, profilePath)
     const isShell = (page) => page.url().endsWith('/out/renderer/index.html')
     const shell = app.windows().find(isShell) ?? await app.waitForEvent('window', { predicate: isShell, timeout: 20_000 })
@@ -244,13 +234,15 @@ test('BYOP：把插件放到 <exe目录>\\flash\\ 后原生引擎生效', { time
     await assertPepperSandboxed(app, 'BYOP 公开包')
     // 而且必须**真的是投放目录里那一份**（审计 P2）：自动发现可能在本机找到另一个版本。
     const registered = await registeredPluginPath(app)
-    const expected = join(dropIn, 'pepflashplayer64.dll')
     assert.ok(registered.includes(expected),
       `BYOP 注册的插件不是投放目录里那份：\n  实际 ${registered || '(空)'}\n  期望包含 ${expected}`)
   } finally {
     await app?.close().catch(() => {})
-    await rm(dropIn, { recursive: true, force: true })
     await server.close()
     await rm(profilePath, { recursive: true, force: true, maxRetries: 3 })
+    if (copiedPlugin) await rm(expected, { force: true })
+    if (createdDropIn) await rmdir(dropIn).catch((error) => {
+      if (error.code !== 'ENOTEMPTY') throw error
+    })
   }
 })

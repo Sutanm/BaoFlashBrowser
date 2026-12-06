@@ -6,7 +6,7 @@
 - **Flash 移植**：PPAPI Flash 补丁已抽为独立抽象层。后续跟进新版主要核对少量 API 与行为差异，按需调整适配并复跑回归。见 [移植记录](docs/reports/port/README.md)。
 - **外壳**：Electron + Vue 3 + Pinia，无边框两行/三行 chrome，尺寸与视觉照抄 Chromium 142 的布局常量
 - **双引擎**：每标签可选原生 PPAPI Flash（BYOP，自动发现本机已有插件）或 Ruffle 0.8.0
-- **阶段**：M0 已通过 · M1 已验收 · **M2 实施中（未整体验收）** · M3 未立项
+- **阶段**：M0 已通过 · M1 已验收 · **M2 本机功能验收完成（整体待发布门禁）** · M3 未立项
 
 > **第一次进这个仓库，先读 [文档地图](docs/README.md)**——它说明哪份文档算数、冲突登记在哪、
 > 过时文档收在哪。本页只做入口，不承载结论。
@@ -83,8 +83,8 @@ BaoFlashBrowserNext/
 
 - **多语言**：设置中的「语言」可切换简体中文和英文，界面即时更新，重启后保留选择。
 
-**浏览数据清理**覆盖会话、历史、收藏夹、网页缓存和浏览器设置。余下的兼容矩阵与签名公开包验收见
-[M2 剩余范围](docs/kickoff/m2-beta.md#3-剩余范围)。
+**浏览数据清理**覆盖会话、历史、收藏夹、网页缓存和浏览器设置。兼容矩阵、签名公开包和独立复建的状态见
+[M2 收尾记录](docs/kickoff/m2-beta.md#5-收尾记录)。
 
 ## 许可与分发
 
@@ -92,7 +92,7 @@ BaoFlashBrowserNext/
   [BYOP 顺序解析](app/README.md#flash-插件byop用户自备并自动发现本机已有的那份)，
   自动发现只读、不复制、不提供下载。
 - Chromium / Electron / Ruffle 的许可与已知缺口见 [app/NOTICE.md](app/NOTICE.md) 与 [app/licenses/](app/licenses)。
-- 内部验证包（带插件）**默认拒绝签名、不得对外分发**；对外用 `npm run pack:win:public`。
+- 内部验证包（带插件）**默认拒绝签名，分发范围限内部**。公开发布候选需通过 `npm run gate:release`。
 
 ## 历史
 

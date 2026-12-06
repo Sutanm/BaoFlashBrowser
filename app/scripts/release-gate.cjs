@@ -34,6 +34,9 @@ if (process.env.BAO_ALLOW_UNSIGNED_PUBLIC === '1') {
 if (process.env.BAO_SKIP_RUNTIME_ROUNDTRIP === '1') {
   die('发布门禁不接受 BAO_SKIP_RUNTIME_ROUNDTRIP=1：运行时归档往返必须在链路里。', 2)
 }
+if (process.env.BAO_ALLOW_UNVERIFIED_RUNTIME === '1') {
+  die('发布门禁不接受 BAO_ALLOW_UNVERIFIED_RUNTIME=1：内核来源必须通过哈希校验。', 2)
+}
 if (!process.env.WIN_CSC_LINK && !process.env.CSC_LINK) {
   die('发布门禁要求提供 WIN_CSC_LINK / CSC_LINK：未签名的公开包不是可发布产物。', 2)
 }
@@ -41,6 +44,7 @@ if (!process.env.WIN_CSC_LINK && !process.env.CSC_LINK) {
 const env = { ...process.env }
 delete env.BAO_ALLOW_UNSIGNED_PUBLIC
 delete env.BAO_PACK_PROFILE
+delete env.BAO_SKIP_PACKAGED
 
 function run(description, args, extraEnv = {}) {
   console.log(`\n[gate] ${description}：node ${args.join(' ')}`)
@@ -63,6 +67,7 @@ const repoManifest = JSON.parse(readFileSync(join(root, 'scripts', 'runtime-mani
 
 const problems = []
 if (manifest.profile !== 'public') problems.push(`产物 profile 不是 public：${String(manifest.profile)}`)
+if (manifest.runtimeInput?.verified !== true) problems.push('产物使用的运行时来源未通过校验')
 if (manifest.executable?.signature?.verified !== true) {
   problems.push(`产物签名未通过验证：${String(manifest.executable?.signature?.status)}`)
 }
@@ -80,7 +85,7 @@ if (problems.length > 0) {
 }
 
 run('前台成品冒烟（同一份产物）', ['scripts/test.cjs', 'packaged', '--public', '--foreground'],
-  // `packaged.test.cjs` 从 `BAO_PACKAGED_ROOT` 找 `win-preview*/win-unpacked`；产物就在 dist 下。
+  // 成品冒烟使用与本次清单相同的固定目录。
   { BAO_PACKAGED_ROOT: join(root, 'dist') })
 
 console.log('\n[gate] 公开发布门禁通过：签名有效、内核版本同源、成品前台冒烟全绿。')

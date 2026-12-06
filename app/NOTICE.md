@@ -33,11 +33,11 @@
 4. 用 `ELECTRON_RUN_AS_NODE=1 electron.exe -p process.versions` 读产物自报的
    Electron / Chromium 版本，与清单逐项比对；
 5. 读取代码签名状态（Authenticode 真校验）；
-6. 以上全部在 `.cache/pack-staging/<profile>` 上完成，**通过后才**把产物整体换进
-   `dist/win-preview`——签名被拒不会留下未签名半成品；
+6. 以上检查在 `.cache/pack-staging/<profile>` 上完成。通过后把常规成品整体换进
+   `dist/win-preview`。未签名公开预览仅供内部验收，单独保存到 `.cache/unsigned-public-preview`；
 7. 在产物根目录写 `manifest.json`，记录组件哈希、许可与签名状态、内核 tag 以及上面的门禁清单。
 
 公开发布请走 `npm run gate:release`：它把公开打包、产物复核与同一份签名成品的前台冒烟串起来，
-并显式拒绝 `BAO_ALLOW_UNSIGNED_PUBLIC=1` 与 `BAO_SKIP_RUNTIME_ROUNDTRIP=1`。
+并拒绝允许未签名、跳过归档往返或放宽运行时来源校验的环境选项。
 
 若确认是有意的内核更新，需同步更新清单并在提交信息里写明新内核的来源与 tag。
