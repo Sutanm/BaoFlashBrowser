@@ -84,13 +84,22 @@ test('窗口销毁与重建后旧事件和旧标签身份保持隔离', { timeou
     assert.ok(rebuiltState.tabs.every((tab) => tab.address === ''), '重建窗口继承了旧窗口的地址。')
     assert.ok(rebuiltState.revision < afterClose.revision + 5, '重建窗口继承了旧窗口的事件序号。')
 
-    const revisionBefore = (await snapshot(rebuilt)).revision
     /**
      * 隐藏窗口模式下 Playwright 的 page↔BrowserWindow 映射会间歇性把两个窗口的页面句柄
      * 搞混（2026-11-23 观察到偶发 3 !== 1，前台跑法稳定通过）。跨窗口 revision 隔离这条
      * 断言留给前台覆盖，其余隔离断言在隐藏模式下照常跑。
      */
     if (process.env.BAO_SMOKE_HIDDEN !== '1') {
+      // 地址栏属于外壳，先于新标签页加载完成。等页面视图停止加载后再记录 revision，
+      // 避免把本窗口自己的 did-stop-loading 算到另一个窗口的导航上。
+      const rebuiltWindow = await app.browserWindow(rebuilt)
+      await waitFor(() => rebuiltWindow.evaluate((window) =>
+        window.contentView.children.some((child) => {
+          const contents = child.webContents
+          return contents && contents.getURL() === 'bao://newtab/' && !contents.isLoading()
+        })
+      ), { message: '重建窗口的新标签页未加载完。' })
+      const revisionBefore = (await snapshot(rebuilt)).revision
       await navigate(second, `${server.baseUrl}/two`, '第二个页面')
       assert.equal((await snapshot(rebuilt)).revision, revisionBefore, '旧窗口事件污染了重建窗口的状态。')
     }

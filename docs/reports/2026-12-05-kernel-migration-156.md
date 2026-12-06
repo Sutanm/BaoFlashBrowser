@@ -275,3 +275,17 @@ Cannot finish Animation with an infinite target effect end.
 - **没有独立复建内核**：`electron.exe` 的哈希、补丁账目与许可来源锚都是"登记值"，不是本轮
   重新编译出来的。独立复建要单开一轮。
 - 因此可以说 **156 已迁移并通过部分成品验证**，不能说 **M1 公开发布已验收**。
+
+## 11. 2026-12-06 内部开发基线收口
+
+本次内核为 **Electron 45.6.1 / Chromium 156.0.8078.129**，Chromium 提交 `b24d26ab2e72a`。运行时、构建树 EXE 与运行时清单的 SHA-256 一致，包含两份 DevTools 补丁和 Stage3D 图层重建修复。[当前内核记录](../kernel/README.md) · [Stage3D 回归](2026-12-06-7k7k-stage3d-sharedimage-refcount.md)
+
+| 验证 | 结果 |
+| --- | --- |
+| `npm run check` | 强制重建通过，417 条单测、11 条数据测试通过，38 个后台冒烟文件零失败 |
+| `npm run smoke:foreground -- --serial` | 141/141 通过，无跳过。首轮窗口隔离用例在重建窗口的新标签页加载完成前采样了 revision，补齐等待后保留原隔离断言并全量复跑 |
+| `npm run pack:win` | 内部包重建通过，许可来源和产物 EXE 版本通过校验。内部、BYOP 和 BYOP 二次归档往返通过 |
+| `npm run smoke:packaged -- --foreground` | 内部成品两项通过，覆盖自编译运行时、Ruffle、PPAPI JS 桥与插件进程沙箱。公开包专用的 BYOP 投放用例按 profile 跳过 |
+| `npm run gate:release` | 当前会话缺少 `WIN_CSC_LINK` / `CSC_LINK`，在签名预检返回 2。签名公开包验收待完成 |
+
+本机内部成品位于 `app/dist/win-preview/win-unpacked`，其清单记录了内核版本、提交和打包模式。另在 `app/dist/` 导出了同一内核的 BYOP 运行时，归档 SHA-256 为 `73AB4E7620C69D31A70CB5A25501C46A5E0F0AA21C6168D4D6BEDDB4C2182E4B`。里程碑仍按 [M2 退出条件](../kickoff/m2-beta.md#4-阶段退出条件) 验收。
