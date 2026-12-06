@@ -100,9 +100,8 @@ describe('settingsFromRows', () => {
     // （2026-11-25 从 auto 改成 always：共享进程下常驻只值 +5–6 MB），这条用例要断言的是
     // "坏值回落到默认"，不是"默认是哪一档"。
     expect(settings).toEqual({
-      overlayPrewarm: DEFAULT_SETTINGS.overlayPrewarm, tabDiscard: 'auto', sessionStartup: 'newtab',
-      themeMode: 'light', defaultEngine: 'ppapi', searchEngine: DEFAULT_SETTINGS.searchEngine,
-      bookmarkBar: DEFAULT_SETTINGS.bookmarkBar, locale: 'zh-CN'
+      ...DEFAULT_SETTINGS,
+      themeMode: 'light'
     })
   })
 
@@ -130,7 +129,9 @@ describe('settingsToRows', () => {
   it('摊成固定的行，键名与表一致', () => {
     const rows = settingsToRows({
       themeMode: 'dark', defaultEngine: 'ruffle', searchEngine: 'bing', locale: 'zh-CN',
-      overlayPrewarm: 'never', tabDiscard: 'auto', sessionStartup: 'newtab', bookmarkBar: 'always'
+      overlayPrewarm: 'never', tabDiscard: 'auto', sessionStartup: 'newtab', bookmarkBar: 'always',
+      downloadsToolbarPinned: true, historyToolbarPinned: false,
+      downloadDirectory: 'D:\\Downloads', downloadAskWhere: false, downloadCompletionNotice: true
     })
     expect(rows).toEqual([
       { key: 'overlay.prewarm', value: 'never' },
@@ -140,6 +141,11 @@ describe('settingsToRows', () => {
       { key: 'engine.default', value: 'ruffle' },
       { key: 'search.engine', value: 'bing' },
       { key: 'bookmark.bar', value: 'always' },
+      { key: 'toolbar.downloads-pinned', value: 'true' },
+      { key: 'download.directory', value: 'D:\\Downloads' },
+      { key: 'download.ask-where', value: 'false' },
+      { key: 'download.completion-notice', value: 'true' },
+      { key: 'toolbar.history-pinned', value: 'false' },
       { key: 'locale', value: 'zh-CN' }
     ])
     expect(rows.map((row) => row.key).sort()).toEqual([...SETTING_KEYS].sort())
@@ -149,7 +155,9 @@ describe('settingsToRows', () => {
     const original = {
       themeMode: 'light' as const, defaultEngine: 'ruffle' as const, locale: 'zh-CN' as const,
       searchEngine: 'google' as const, overlayPrewarm: 'always' as const, tabDiscard: 'auto' as const,
-      sessionStartup: 'continue' as const, bookmarkBar: 'never' as const
+      sessionStartup: 'continue' as const, bookmarkBar: 'never' as const,
+      downloadsToolbarPinned: false, historyToolbarPinned: true,
+      downloadDirectory: '', downloadAskWhere: true, downloadCompletionNotice: false
     }
     expect(settingsFromRows(settingsToRows(original))).toEqual(original)
   })

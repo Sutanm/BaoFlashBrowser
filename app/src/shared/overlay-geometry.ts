@@ -29,7 +29,8 @@ export const OVERLAY_GUTTER_X = 6
 /** 卡片底部的透明留白：比左右大，因为投影整体向下偏移。 */
 export const OVERLAY_GUTTER_BOTTOM = 10
 /** 引擎面板的**卡片**宽度（视图宽度 = 卡片 + 两侧 gutter）。 */
-export const ENGINE_PANEL_CARD_WIDTH = 264
+export const FLYOUT_CARD_WIDTH = 320
+export const ENGINE_PANEL_CARD_WIDTH = FLYOUT_CARD_WIDTH
 export const ENGINE_PANEL_INITIAL_HEIGHT = 208
 export const TOAST_WIDTH = 320 + 2 * OVERLAY_INSET
 export const TOAST_HEIGHT = 90 + 2 * OVERLAY_INSET

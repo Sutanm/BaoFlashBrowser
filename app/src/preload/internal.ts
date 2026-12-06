@@ -7,6 +7,7 @@ import type { NtpBridge, NtpCommandResult, NtpSnapshot } from '../shared/ntp'
 import { favoritesChannels } from '../shared/favorites'
 import type { FavoritesBridge, FavoritesCommandResult, FavoritesSnapshot } from '../shared/favorites'
 import type { HistoryBridge } from '../shared/history'
+import type { DownloadsBridge } from '../shared/downloads'
 
 // 与外壳 preload 一样保持单文件（sandboxed preload 不能 require Rollup 相对 chunk）。
 const historyChannels = {
@@ -34,6 +35,8 @@ const settings: SettingsBridge = {
   clearHistory: () => ipcRenderer.invoke(settingsChannels.historyClear),
   openFavorites: () => ipcRenderer.invoke(settingsChannels.openFavorites),
   openHistory: () => ipcRenderer.invoke(settingsChannels.openHistory),
+  chooseDownloadDirectory: () => ipcRenderer.invoke(settingsChannels.chooseDownloadDirectory),
+  openDownloads: () => ipcRenderer.invoke(settingsChannels.openDownloads),
   forgetEngineRule: (host) => ipcRenderer.invoke(settingsChannels.engineRuleForget, host),
   flashStatus: () => ipcRenderer.invoke(settingsChannels.flashStatus),
   flashImport: () => ipcRenderer.invoke(settingsChannels.flashImport),
@@ -70,13 +73,32 @@ const history: HistoryBridge = {
   remove: (visitIds) => ipcRenderer.invoke(historyChannels.remove, visitIds),
   clear: () => ipcRenderer.invoke(historyChannels.clear),
   open: (id) => ipcRenderer.invoke(historyChannels.open, id),
-  openPage: () => ipcRenderer.invoke(historyChannels.openPage)
+  openPage: (confirmClear) => ipcRenderer.invoke(historyChannels.openPage, confirmClear)
 }
 
 contextBridge.exposeInMainWorld('baoSettings', settings)
 contextBridge.exposeInMainWorld('baoNtp', ntp)
 contextBridge.exposeInMainWorld('baoFavorites', favorites)
 contextBridge.exposeInMainWorld('baoHistory', history)
+
+// preload 必须保持单文件。管理页的操作仍由主进程验证文档和宿主标签。
+if (location.protocol === 'bao:' && location.hostname === 'downloads') {
+  const downloads: DownloadsBridge = {
+    toolbar: () => ipcRenderer.invoke('downloads:toolbar'),
+    list: () => ipcRenderer.invoke('downloads:list'),
+    control: (id, action) => ipcRenderer.invoke('downloads:control', id, action),
+    reveal: (id) => ipcRenderer.invoke('downloads:reveal', id),
+    trash: (id) => ipcRenderer.invoke('downloads:trash', id),
+    openSource: (id) => ipcRenderer.invoke('downloads:open-source', id),
+    openPage: () => ipcRenderer.invoke('downloads:open-page'),
+    openSettings: () => ipcRenderer.invoke('downloads:open-settings'),
+    remove: (id) => ipcRenderer.invoke('downloads:remove', id),
+    clear: () => ipcRenderer.invoke('downloads:clear'),
+    add: (url) => ipcRenderer.invoke('downloads:add', url),
+    restart: (id) => ipcRenderer.invoke('downloads:restart', id)
+  }
+  contextBridge.exposeInMainWorld('baoDownloads', downloads)
+}
 
 // 便于测试断言"内部页拿不到外壳桥"：这里不导出任何其它东西。
 export type { FavoritesCommandResult, NtpCommandResult, SettingsWriteResult }

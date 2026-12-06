@@ -79,6 +79,11 @@ export interface Settings {
    * 但它又是新标签页上「收藏了哪些常用站」的唯一入口。三档的取值见 `shared/bookmarks.ts`。
    */
   bookmarkBar: BookmarkBarMode
+  downloadsToolbarPinned: boolean
+  downloadDirectory: string
+  downloadAskWhere: boolean
+  downloadCompletionNotice: boolean
+  historyToolbarPinned: boolean
   locale: Locale
 }
 
@@ -95,6 +100,11 @@ export const DEFAULT_SETTINGS: Settings = {
   searchEngine: DEFAULT_SEARCH_ENGINE,
   // 对齐全家桶的默认：横条只在新标签页上出现（见 `Settings.bookmarkBar`）。
   bookmarkBar: 'ntp',
+  downloadsToolbarPinned: false,
+  downloadDirectory: '',
+  downloadAskWhere: false,
+  downloadCompletionNotice: false,
+  historyToolbarPinned: false,
   locale: 'zh-CN'
 }
 
@@ -107,6 +117,11 @@ export const SETTING_COLUMNS = {
   'engine.default': 'defaultEngine',
   'search.engine': 'searchEngine',
   'bookmark.bar': 'bookmarkBar',
+  'toolbar.downloads-pinned': 'downloadsToolbarPinned',
+  'download.directory': 'downloadDirectory',
+  'download.ask-where': 'downloadAskWhere',
+  'download.completion-notice': 'downloadCompletionNotice',
+  'toolbar.history-pinned': 'historyToolbarPinned',
   locale: 'locale'
 } as const
 
@@ -122,6 +137,11 @@ export type SettingValue = {
   'engine.default': BrowserEngine
   'search.engine': SearchEngine
   'bookmark.bar': BookmarkBarMode
+  'toolbar.downloads-pinned': boolean
+  'download.directory': string
+  'download.ask-where': boolean
+  'download.completion-notice': boolean
+  'toolbar.history-pinned': boolean
   locale: Locale
 }
 
@@ -137,9 +157,7 @@ export function isLocale(value: unknown): value is Locale {
 
 export interface SanitizedSetting {
   key: SettingKey
-  value:
-    | ThemeMode | BrowserEngine | Locale | PrewarmMode | DiscardMode | SessionStartupMode | SearchEngine
-    | BookmarkBarMode
+  value: SettingValue[SettingKey]
 }
 /**
  * 校验并归一一条设置写入。返回 `undefined` 表示拒绝（未知键或非法值）。
@@ -167,6 +185,15 @@ export function sanitizeSetting(key: unknown, value: unknown): SanitizedSetting 
   if (key === 'engine.default') return isBrowserEngine(value) ? { key, value } : undefined
   if (key === 'search.engine') return isSearchEngine(value) ? { key, value } : undefined
   if (key === 'bookmark.bar') return isBookmarkBarMode(value) ? { key, value } : undefined
+  if (key === 'download.directory') {
+    return typeof value === 'string' && !/[\u0000-\u001f]/.test(value) ? { key, value } : undefined
+  }
+  if (key === 'toolbar.downloads-pinned' || key === 'toolbar.history-pinned' ||
+    key === 'download.ask-where' || key === 'download.completion-notice') {
+    if (value === true || value === 'true') return { key, value: true }
+    if (value === false || value === 'false') return { key, value: false }
+    return undefined
+  }
   if (key === 'locale') return isLocale(value) ? { key, value } : undefined
   return undefined
 }
@@ -251,6 +278,8 @@ export const bookmarkBarHint = '横条在工具栏下方占一行，列出「收
  * 「本窗口的标签表 ∧ 主帧 ∧ 文档 URL ∈ bao://settings/*」三条件判定。
  * ------------------------------------------------------------------ */
 
+export const SETTINGS_DOWNLOADS_HASH = '#downloads'
+
 export const settingsChannels = {
   read: 'settings:read',
   write: 'settings:write',
@@ -277,6 +306,8 @@ export const settingsChannels = {
   openFavorites: 'settings:open-favorites',
   /** 打开历史记录管理页（`bao://history`）。 */
   openHistory: 'settings:open-history',
+  chooseDownloadDirectory: 'settings:choose-download-directory',
+  openDownloads: 'settings:open-downloads',
   /** 忘记**某个站点**的引擎规则（设置页列表里的单行删除）。 */
   engineRuleForget: 'settings:engine-rule-forget',
   /** 读 Flash 插件状态（是否就绪 / 版本 / 是否需要重启）。 */
@@ -313,6 +344,7 @@ export type FlashImportResult =
 
 export interface SettingsSnapshot {
   settings: Settings
+  downloadDirectory?: string
   /** 解析后的亮/暗：内部页据此上色（`nativeTheme.shouldUseDarkColors` 的结果）。 */
   theme: 'light' | 'dark'
   storage: 'ready' | 'unavailable'
@@ -355,6 +387,8 @@ export type SettingsWriteResult =
 export interface SettingsBridge {
   read(): Promise<SettingsSnapshot | undefined>
   write(key: SettingKey, value: SettingValue[SettingKey]): Promise<SettingsWriteResult>
+  chooseDownloadDirectory(): Promise<SettingsWriteResult | undefined>
+  openDownloads(): Promise<boolean>
   /**
    * 清除已保存的会话（会话载荷 + 退出标记）。
    *

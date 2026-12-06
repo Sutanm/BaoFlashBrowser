@@ -12,6 +12,13 @@ import { favoritesChannels } from '../../shared/favorites'
 import type { FavoritesCommand } from '../../shared/favorites'
 import { historyChannels } from '../../shared/history'
 import type { HistoryQuery } from '../../shared/history'
+import { downloadChannels, EMPTY_DOWNLOAD_TOOLBAR } from '../../shared/downloads'
+import {
+  chooseResumableDownload, controlDownload, downloadSourcePage, downloadToolbarState, listDownloads,
+  removeDownloadRecords, restartDownload, revealDownload, trashDownloadedFile
+} from '../downloads'
+import { downloadDirectory } from '../download-location'
+import { publicDownloadUrl } from '../resumable-download'
 import { importFlashPlugin } from '../flash-plugin'
 import { flashLoadedPath, flashStatus } from '../plugins'
 import { overlayChannels } from '../../shared/overlay'
@@ -63,6 +70,55 @@ export function registerBrowserIpc(): void {
   ipcMain.handle(overlayChannels.command, (event, command: unknown) =>
     controllerFor(event)?.overlays.command(event, command) ?? false)
 
+  // 共享飞窗借外壳的桥发 IPC；独立进程的飞窗走 quick 角色。两条都校验主帧和文档来源。
+  function downloadsController(event: IpcMainInvokeEvent): WindowController | undefined {
+    const controller = controllerFor(event)
+    const role = controller?.overlays.sender(event)
+    if (role === 'shell' || role === 'quick' || controller?.downloadsSender(event)) return controller
+  }
+  ipcMain.handle(downloadChannels.list, (event) => downloadsController(event) ? listDownloads() : { entries: [], storageFailed: false })
+  ipcMain.handle(downloadChannels.toolbar, (event) => downloadsController(event) ? downloadToolbarState() : EMPTY_DOWNLOAD_TOOLBAR)
+  ipcMain.handle(downloadChannels.control, (event, id: unknown, action: unknown) =>
+    Boolean(downloadsController(event) && controlDownload(id, action)))
+  ipcMain.handle(downloadChannels.reveal, (event, id: unknown) =>
+    downloadsController(event) ? revealDownload(id) : 'unavailable')
+  ipcMain.handle(downloadChannels.trash, (event, id: unknown) =>
+    downloadsController(event) ? trashDownloadedFile(id) : 'unavailable')
+  ipcMain.handle(downloadChannels.openSource, (event, id: unknown) => {
+    const controller = downloadsController(event)
+    if (!controller?.isAlive()) return false
+    const url = downloadSourcePage(id)
+    if (!url) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openTab(url) })
+    return true
+  })
+  ipcMain.handle(downloadChannels.openPage, (event) => {
+    const controller = downloadsController(event)
+    if (!controller?.isAlive()) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openDownloadsPage() })
+    return true
+  })
+  ipcMain.handle(downloadChannels.openSettings, (event) => {
+    const controller = controllerFor(event)
+    if (!controller?.isAlive() || !controller.downloadsSender(event)) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openDownloadSettings() })
+    return true
+  })
+  ipcMain.handle(downloadChannels.remove, (event, id: unknown) =>
+    Boolean(typeof id === 'number' && downloadsController(event) && removeDownloadRecords(id)))
+  ipcMain.handle(downloadChannels.clear, (event) =>
+    Boolean(controllerFor(event)?.downloadsSender(event) && removeDownloadRecords()))
+  ipcMain.handle(downloadChannels.add, (event, address: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller?.downloadsSender(event)) return 'unavailable'
+    const url = typeof address === 'string' && address.length <= 4096 ? publicDownloadUrl(address.trim()) : undefined
+    return url ? chooseResumableDownload(controller.window, url) : 'invalid'
+  })
+  ipcMain.handle(downloadChannels.restart, (event, id: unknown) => {
+    const controller = downloadsController(event)
+    return controller?.isAlive() ? restartDownload(controller.window, id) : 'unavailable'
+  })
+
   /**
    * 内部设置页的窄通道（架构 §4 数据 + §3 IPC）。
    *
@@ -80,6 +136,7 @@ export function registerBrowserIpc(): void {
       return { ok: false, code: 'forbidden-sender' }
     }
     const record = (payload ?? {}) as { key?: unknown; value?: unknown }
+    if (record.key === 'download.directory' && record.value !== '') return { ok: false, code: 'invalid-setting' }
     const outcome = setSetting(record.key, record.value)
     if (outcome === 'invalid') return { ok: false, code: 'invalid-setting' }
     if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
@@ -138,6 +195,31 @@ export function registerBrowserIpc(): void {
     if (!controller || !controller.internalSender(event)) return false
     setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage() })
     return true
+  })
+  ipcMain.handle(settingsChannels.openDownloads, (event) => {
+    const controller = controllerFor(event)
+    if (!controller?.internalSender(event)) return false
+    setImmediate(() => { if (controller.isAlive()) controller.openDownloadsPage() })
+    return true
+  })
+  ipcMain.handle(settingsChannels.chooseDownloadDirectory, async (event) => {
+    const controller = controllerFor(event)
+    if (!controller?.internalSender(event)) return { ok: false, code: 'forbidden-sender' }
+    try {
+      const chosen = await dialog.showOpenDialog(controller.window, {
+        title: '选择下载目录', defaultPath: downloadDirectory(),
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (chosen.canceled || !chosen.filePaths[0] || !controller.isAlive()) return undefined
+      const outcome = setSetting('download.directory', chosen.filePaths[0])
+      if (outcome === 'invalid') return { ok: false, code: 'invalid-setting' }
+      if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
+      if (outcome === 'save-failed') return { ok: false, code: 'settings-save-failed' }
+      refreshAllWindows()
+      return { ok: true, snapshot: controller.internalSnapshot() }
+    } catch {
+      return { ok: false, code: 'settings-save-failed' }
+    }
   })
 
   /**
@@ -233,10 +315,11 @@ export function registerBrowserIpc(): void {
     if (!controller || !controller.historySender(event) || typeof id !== 'number') return false
     return controller.openHistoryVisit(id)
   })
-  ipcMain.handle(historyChannels.openPage, (event) => {
+  ipcMain.handle(historyChannels.openPage, (event, confirmClear: unknown) => {
     const controller = controllerFor(event)
     if (!controller || !controller.historySender(event)) return false
-    setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage() })
+    if (confirmClear !== undefined && typeof confirmClear !== 'boolean') return false
+    setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage(confirmClear) })
     return true
   })
 

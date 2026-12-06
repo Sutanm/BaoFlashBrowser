@@ -1,4 +1,4 @@
-import type { Input, IpcMainInvokeEvent, Rectangle, WebContentsView } from 'electron'
+import type { BrowserWindow, Input, IpcMainInvokeEvent, Rectangle, WebContentsView } from 'electron'
 import type { BrowserCommand, BrowserResult, BrowserState, BrowserTab } from '../../shared/browser'
 import type { BrowserEngine, EngineSource } from '../../shared/engine'
 import type { HeartbeatStats } from '../heartbeat'
@@ -128,6 +128,7 @@ interface TabHost {
 }
 
 export interface WindowController extends TabHost {
+  readonly window: BrowserWindow
   readonly shellUrl: string
   readonly flash: boolean
   snapshot(): BrowserState
@@ -169,7 +170,10 @@ export interface WindowController extends TabHost {
   /** 设置页里的「管理收藏夹」入口：打开/切到 `bao://favorites` 单例页。 */
   openFavoritesPage(): void
   /** 打开/切到 `bao://history` 单例页。 */
-  openHistoryPage(): void
+  openHistoryPage(confirmClear?: boolean): void
+  openDownloadsPage(): void
+  openDownloadSettings(): void
+  downloadsSender(event: IpcMainInvokeEvent): boolean
   /** 内部页读到的设置快照（含解析后的亮/暗）。 */
   internalSnapshot(): SettingsSnapshot
   /** 新标签页的可信判定：本窗口标签 ∧ 主帧 ∧ 文档 URL ∈ bao://newtab/*。 */

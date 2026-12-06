@@ -132,7 +132,7 @@ describe('flyoutBounds（齿轮飞窗初始位置）', () => {
 describe('panelBounds（引擎面板初始位置）', () => {
   const anchor = { anchorRight: 1092, anchorBottom: 78, viewportWidth: 1100 }
 
-  it('与飞窗同一条锚定规则，只是卡片更窄', () => {
+  it('与快捷设置共用卡片宽度和锚定规则', () => {
     const bounds = panelBounds(anchor, 208)
     expect(bounds.x + bounds.width - OVERLAY_GUTTER_X).toBe(anchor.anchorRight)
     expect(bounds.y).toBe(anchor.anchorBottom)

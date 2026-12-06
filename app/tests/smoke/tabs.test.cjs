@@ -67,6 +67,81 @@ test('标签排序、关闭按钮可见性与鼠标手势', { timeout: 180_000 }
 })
 
 /**
+ * 标签的焦点环（2026-12-06，用户报告"打开 DevTools 后标签页多了两条浅紫色竖条"）。
+ *
+ * 现象的本质是**两条被裁掉一半的焦点环**：鼠标点过标签后，焦点留在 `.tab-title` 这颗按钮上；
+ * 开关 DevTools 时外壳会经历一次 `focusout`/`focusin`，`:focus-visible` 因此变真，
+ * 而环画在撑满标签高度的按钮上、`outline-offset: 1px` 越过 `overflow-x: auto` 的标签栏
+ * 上下边界，左右两条竖边被裁掉，只剩首尾两截。
+ *
+ * 两条判据，缺一不可：
+ * 1. **鼠标点标签不夺焦点**（对齐 Chromium 的 `Tab::SetFocusBehavior(ACCESSIBLE_ONLY)`，
+ *    `tab.cc:295`）：点完 `document.activeElement` 不该落在 `.tab` 里；
+ * 2. **键盘聚焦时环画在 `.tab` 上、向内收**：这样它完整落在滚动口内，不会被裁成竖条。
+ *
+ * 第 1 条用真实 pointer 序列（Playwright 的 click 就是），第 2 条用键盘 Tab。
+ * 注意不能用 `element.focus()` 造焦点：程序化聚焦在"尚无用户交互"时会匹配
+ * `:focus-visible`，判据就退化成"只要有环就红"（见 docs/reports/2026-11-24-focus-ring-research.md §3）。
+ */
+test('标签焦点环：鼠标点标签不夺焦点，键盘聚焦时环完整不被裁切', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/': page('焦点环测试页') })
+  const { app, shell, close } = await launchApp()
+  try {
+    await navigate(shell, server.baseUrl, '焦点环测试页')
+
+    // ① 鼠标点标签：焦点**不能**落进标签（否则 DevTools 开关一次就把环画出来）。
+    await shell.locator('.tab.selected .tab-title').click()
+    const afterClick = await shell.evaluate(() => {
+      const tab = document.querySelector('.tab.selected')
+      return {
+        insideTab: Boolean(document.activeElement?.closest('.tab')),
+        titleFocusVisible: tab?.querySelector('.tab-title')?.matches(':focus-visible') ?? null,
+        tabOutline: getComputedStyle(tab).outlineStyle
+      }
+    })
+    assert.equal(afterClick.insideTab, false,
+      '鼠标点标签把焦点交给了标签按钮（Chromium 的标签只在无障碍模式下接受焦点）')
+    assert.equal(afterClick.titleFocusVisible, false, '鼠标点标签后标签标题匹配了 :focus-visible')
+    assert.equal(afterClick.tabOutline, 'none', `鼠标点标签后标签上出现了焦点环：${JSON.stringify(afterClick)}`)
+
+    // ② 键盘 Tab 到标签标题：环必须存在，并且画在 `.tab` 上、向内收（不会被滚动口裁掉）。
+    //    先把焦点交回外壳（点标题栏空白 → `body`），再从标签栏方向 Tab 回去。
+    await shell.mouse.click(600, 25)
+    let tabbed
+    for (let attempt = 0; attempt < 8 && !tabbed; attempt += 1) {
+      await shell.keyboard.press('Tab')
+      const state = await shell.evaluate(() => {
+        const strip = document.querySelector('.tabs').getBoundingClientRect()
+        const tab = document.querySelector('.tab.selected')
+        const title = tab?.querySelector('.tab-title')
+        const style = getComputedStyle(tab)
+        const rect = tab.getBoundingClientRect()
+        return {
+          focused: document.activeElement === title,
+          focusVisible: Boolean(title?.matches(':focus-visible')),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineOffset: style.outlineOffset,
+          // 环的纵向范围必须落在标签栏的滚动口里，否则左右竖边会被裁掉。
+          fitsInsideStrip: rect.top >= strip.top && rect.bottom <= strip.bottom
+        }
+      })
+      if (state.focusVisible) tabbed = state
+    }
+    assert.ok(tabbed, '键盘 Tab 到标签后没有焦点环（a11y 回退）')
+    assert.equal(tabbed.outlineStyle, 'solid', `标签的键盘焦点环没有画出来：${JSON.stringify(tabbed)}`)
+    assert.equal(tabbed.outlineWidth, '2px')
+    // 负 offset = 向内画：环落在标签盒内部，才不会被 `overflow-x: auto` 的标签栏裁掉。
+    assert.ok(Number.parseFloat(tabbed.outlineOffset) <= 0,
+      `标签焦点环画在了盒子外侧（offset=${tabbed.outlineOffset}），会被标签栏裁成竖条`)
+    assert.equal(tabbed.fitsInsideStrip, true, '标签盒超出标签栏滚动口，焦点环的竖边会被裁掉')
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
+/**
  * 通过外壳**真实的 pointer 事件**拖动标签：`pointerdown/pointermove/pointerup` →
  * 渲染层 `dropIndex`（插槽 → 最终索引换算）→ `move` IPC → 主进程重排。
  *

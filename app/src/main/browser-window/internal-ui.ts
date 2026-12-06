@@ -9,7 +9,8 @@ import { bookmarkNodes, bookmarksExpanded, createBookmarkFolderData, historyUrlD
 import type { BookmarkUpdateResult } from '../storage'
 import { BOOKMARK_BAR_ROOT, expandedIds } from '../../shared/bookmarks'
 import { decodeBookmarkFile } from '../../shared/bookmark-import'
-import { isFavoritesUrl, isHistoryUrl, isNewTabUrl, isSettingsUrl } from '../internal-pages'
+import { internalKindOf, isFavoritesUrl, isHistoryUrl, isNewTabUrl, isSettingsUrl } from '../internal-pages'
+import { downloadDirectory } from '../download-location'
 import { settingsChannels } from '../../shared/settings'
 import type { SettingsSnapshot } from '../../shared/settings'
 import { ntpChannels } from '../../shared/ntp'
@@ -72,6 +73,7 @@ export function createInternalUi({
   function internalSnapshot(): SettingsSnapshot {
     return {
       settings: currentSettings(),
+      downloadDirectory: downloadDirectory(),
       theme: currentTheme(),
       storage: storageStatus(),
       flash: plugins,
@@ -174,6 +176,13 @@ export function createInternalUi({
     if (overlays.sender(event) === 'quick') return true
     const tab = tabs.find((item) => item.internal === 'history' && item.view?.webContents.id === event.sender.id)
     return Boolean(tab && isHistoryUrl(frame.url))
+  }
+
+  function downloadsSender(event: IpcMainInvokeEvent): boolean {
+    if (isClosing()) return false
+    const frame = event.senderFrame
+    return Boolean(frame && frame === event.sender.mainFrame && internalKindOf(frame.url) === 'downloads' &&
+      tabs.some((tab) => tab.internal === 'downloads' && tab.view?.webContents.id === event.sender.id))
   }
 
   function openHistoryVisit(id: number): boolean {
@@ -393,6 +402,6 @@ export function createInternalUi({
 
   return {
     internalSnapshot, favoritesSnapshot, broadcastSettings, ownsContents, internalSender,
-    ntpSender, favoritesSender, historySender, openHistoryVisit, runFavorites, ntpState, runNtp
+    ntpSender, favoritesSender, historySender, downloadsSender, openHistoryVisit, runFavorites, ntpState, runNtp
   }
 }

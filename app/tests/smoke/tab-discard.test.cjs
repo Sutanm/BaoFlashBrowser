@@ -133,20 +133,21 @@ test('静音标签休眠唤醒后仍静音；休眠标签的菜单读逻辑状�
     assert.equal(discarded.muted, true, '休眠标签应保留逻辑静音状态')
     assert.equal(await audioStateOf(app, url), undefined, '休眠后不应还有该地址的 WebContents')
 
-    // 休眠标签没有 WebContents：菜单必须读逻辑状态，显示「取消静音」。
+    // 休眠标签没有 WebContents：菜单必须读逻辑状态，勾上「静音标签页」。
     const menu = await withTabMenu(app, shell, tab.id)
-    const labels = menu.items.map((item) => item.label).filter(Boolean)
-    assert.ok(labels.includes('取消静音'),
-      `休眠静音标签的菜单应显示「取消静音」，实际：${labels.join(' / ')}`)
+    const mute = menu.items.find((item) => item.label === '静音标签页')
+    assert.ok(mute, `休眠标签的菜单里没有「静音标签页」：${menu.items.map((item) => item.label ?? item.type).join(' / ')}`)
+    assert.equal(mute.type, 'checkbox', '「静音标签页」应当是勾选项')
+    assert.equal(mute.checked, true, '休眠的静音标签，菜单里的「静音标签页」应当处于勾选态')
 
     // 点菜单项只改逻辑状态（此时没有 WebContents 可设）；再静音回去，验证唤醒迁移。
-    const clicked = await withTabMenu(app, shell, tab.id, '取消静音')
+    const clicked = await withTabMenu(app, shell, tab.id, '静音标签页')
     assert.equal(clicked.clicked, true,
       `休眠标签的菜单项应可执行，实际：${clicked.items.map((item) => item.label ?? item.type).join(' / ')}`)
     await waitFor(async () => {
       const item = (await state(shell)).tabs.find((entry) => entry.id === tab.id)
       return item && item.muted === false ? item : null
-    }, { message: '菜单「取消静音」没有更新逻辑静音状态' })
+    }, { message: '点「静音标签页」没有更新逻辑静音状态' })
     assert.equal((await shell.evaluate((id) => window.baoBrowser.run({ type: 'mute', id }), tab.id)).ok, true)
 
     // 唤醒：重建出的 WebContents 必须实际静音（回归：旧实现只恢复了快照）。

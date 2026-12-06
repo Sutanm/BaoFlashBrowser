@@ -11,7 +11,7 @@ const { launchApp, launchAppAt, page, startFixtureServer, waitFor } = require('.
  *
  * 三件事必须一起对，否则用户看到的就是"条画出来了、页面压在下面一截"：
  * 1. **显示规则**（`showsBookmarkBar()`）：仅新标签页 / 始终 / 从不；
- * 2. **页面视图的 y 坐标**：`40 + 44 + 32`（横条显示）或 `40 + 44`（隐藏）——
+ * 2. **页面视图的 y 坐标**：`40 + 40 + 34`（横条显示）或 `40 + 40`（隐藏）——
  *    这条由主进程按同一个纯函数算，用例直接量视图 bounds；
  * 3. **横条内容**：网址项点击导航当前标签、文件夹项打开收藏夹面板（锚在那颗按钮下）。
  *
@@ -19,8 +19,8 @@ const { launchApp, launchAppAt, page, startFixtureServer, waitFor } = require('.
  * 产品裁决见 docs/reports/2026-11-26-bookmarks-store.md §1。
  */
 
-const TAB = 41
-const TOOLBAR = 46
+const TAB = 40
+const TOOLBAR = 40
 const BAR = 34
 
 const snapshot = (shell) => shell.evaluate(() => window.baoBrowser.run({ type: 'snapshot' }).then((result) => result.state))

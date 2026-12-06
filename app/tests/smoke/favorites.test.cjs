@@ -24,8 +24,8 @@ const {
  */
 
 const FAV = 'bao://favorites/'
-/** 管理页的视图顶边：标签栏 41 + 工具栏 46（`shared/browser.ts` 的常量；横条在内部页不显示）。 */
-const PAGE_TOP = 87
+/** 管理页的视图顶边：标签栏 40 + 工具栏 40 = 80（`shared/browser.ts` 的常量；横条在内部页不显示）。 */
+const PAGE_TOP = 80
 
 const snapshot = (shell) => shell.evaluate(() =>
   window.baoBrowser.run({ type: 'snapshot' }).then((result) => result.state))

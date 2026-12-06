@@ -13,7 +13,7 @@ const suites = {
     'settings-search-engine',
     'overlay-prewarm-hidden', 'overlay-prewarm-policy',
     'tab-discard', 'tab-duplicate-ruffle', 'session-restore', 'data-cleanup',
-    'link-target', 'flash', 'isolation', 'engine-rules', 'tearoff', 'shell-crash-heal', 'heartbeat', 
+    'link-target', 'downloads', 'toolbar-pins', 'flash', 'isolation', 'engine-rules', 'tearoff', 'shell-crash-heal', 'heartbeat',
     'devtools-dock-scroll'].map((name) => `tests/smoke/${name}.test.cjs`),
   data: ['tests/data/settings-store.test.cjs', 'tests/data/session-store.test.cjs'],
   packaged: ['tests/smoke/packaged.test.cjs']

@@ -83,6 +83,50 @@ test('标签操作：复制、固定排序、静音迁移与拖出判定', { tim
     state = await run(shell, { type: 'mute', id: copyId })
     assert.equal(state.tabs.find((tab) => tab.id === copyId).muted, false, '取消静音未生效')
 
+    /*
+     * 音量按钮（2026-12-06）：favicon 右边那颗，点它**只静音、不切标签**。
+     *
+     * 为什么这几条必须钉在真实 DOM 上：`muted` 投影在界面上的落点只有这一颗按钮，
+     * 而它同时受三处 `pointerdown/click` 守卫（拖拽起点、选中标签、不要焦点）影响 ——
+     * 少一处就会表现为"点静音顺便把标签切走了"或者"点一下开始拖标签"。
+     */
+    state = await run(shell, { type: 'mute', id: copyId })
+    assert.equal(state.tabs.find((tab) => tab.id === copyId).muted, true, '静音未生效')
+    // 切到另一个标签，确保受影响的那个不是活动标签（不然"不切标签"这条测不出来）。
+    const otherTab = state.tabs.find((tab) => tab.id !== copyId)
+    state = await run(shell, { type: 'select', id: otherTab.id })
+    const activeBefore = state.activeId
+    const audioButton = await shell.evaluate((id) => {
+      const tab = document.querySelector(`.tab[data-tab-id="${id}"]`)
+      const button = tab?.querySelector('.tab-audio')
+      if (!button) return null
+      return {
+        pressed: button.getAttribute('aria-pressed'),
+        label: button.getAttribute('aria-label'),
+        // 图标槽与音量按钮都在标题按钮**外面**：嵌在 `<button>` 里是非法结构，
+        // 浏览器会把内层按钮甩成兄弟节点，布局当场变形。
+        insideTitleButton: Boolean(button.closest('.tab-title')),
+        在图标之后: tab.querySelector('.tab-lead')?.compareDocumentPosition(button) ===
+          Node.DOCUMENT_POSITION_FOLLOWING
+      }
+    }, copyId)
+    assert.ok(audioButton, '静音标签上应该有 .tab-audio 按钮')
+    assert.equal(audioButton.pressed, 'true', '已静音的标签音量按钮 aria-pressed 应为 true')
+    assert.match(audioButton.label, /取消静音/, '按钮的可访问名应说明点了会取消静音')
+    assert.equal(audioButton.insideTitleButton, false, '音量按钮不能嵌在 .tab-title 里（HTML 不允许按钮嵌套）')
+    assert.equal(audioButton.在图标之后, true, '音量按钮应排在站点图标之后')
+    // 点它：只改静音，activeId 不变。
+    await shell.locator(`.tab[data-tab-id="${copyId}"] .tab-audio`).click()
+    const afterClick = await waitFor(async () => {
+      const next = await run(shell, { type: 'snapshot' })
+      return next.tabs.find((tab) => tab.id === copyId).muted === false ? next : null
+    }, { message: '点音量按钮没有取消静音' })
+    assert.equal(afterClick.activeId, activeBefore, '点音量按钮把标签切走了（应当只静音、不切标签）')
+    // 无声且未静音：按钮整个不存在（Chromium 的 TabAlertIndicatorButton 同款）。
+    const hidden = await shell.evaluate((id) =>
+      Boolean(document.querySelector(`.tab[data-tab-id="${id}"] .tab-audio`)), copyId)
+    assert.equal(hidden, false, '既不静音也不出声时不应显示音量按钮')
+
     // 固定前缀不能被排序打破（审计 P2）。
     state = await run(shell, { type: 'pin', id: copyId })
     assert.equal(state.tabs[0].id, copyId, '固定标签未排到最左')
@@ -765,6 +809,147 @@ test('标签右键菜单：菜单项走能力入口，留下调用记录', { tim
     }, { message: '菜单里的「固定标签页」没有生效' })
     assert.equal(pinned.id, tabId)
   } finally {
+    await close()
+    await server.close()
+  }
+})
+
+/** 读一次标签右键菜单的模板（原生菜单点不到，主进程在未打包构建里留了一份）。 */
+async function readTabMenu(app, shell, tabId) {
+  const opened = await shell.evaluate((id) => window.baoBrowser.run({ type: 'tab-menu', id }), tabId)
+  assert.equal(opened.ok, true, `打开右键菜单失败：${opened.code ?? ''}`)
+  return waitFor(async () => {
+    const items = await app.evaluate(() => {
+      const menu = globalThis.__baoLastTabMenu
+      return Array.isArray(menu)
+        ? menu.map((item) => ({ label: item.label ?? null, type: item.type ?? null, checked: item.checked ?? null }))
+        : null
+    })
+    return items ?? null
+  }, { message: '没有取到右键菜单模板' })
+}
+
+/**
+ * 把「构建 + 弹出」换成"只记模板"。
+ *
+ * 原生菜单是挂在桌面上的系统弹窗：一次用例里连开四五次会留下同样多个仍在的弹窗，
+ * 而这里要验的是**模板本身**（文案 / 勾选 / 点下去变成什么），不是菜单能不能弹出来。
+ * `showTabMenu()` 仍然完整执行，只省略 `Menu.popup`。
+ */
+async function stubTabMenuPopup(app) {
+  await app.evaluate(({ Menu }) => {
+    const original = Menu.buildFromTemplate
+    Menu.buildFromTemplate = (template) => {
+      globalThis.__baoLastTabMenu = template
+      return { popup() {} }
+    }
+    globalThis.__baoRestoreTabMenu = () => {
+      Menu.buildFromTemplate = original
+      delete globalThis.__baoRestoreTabMenu
+    }
+  })
+}
+
+async function restoreTabMenuPopup(app) {
+  await app.evaluate(() => {
+    globalThis.__baoRestoreTabMenu?.()
+    delete globalThis.__baoLastTabMenu
+    delete globalThis.__baoStashedTabMenu
+  })
+}
+
+/** 执行某个菜单项的 click（等价于用户点它）。`stashed` 为真时点的是上一次 `stashTabMenu` 的快照。 */
+async function clickTabMenuItem(app, label, stashed = false) {
+  return app.evaluate((_electron, args) => {
+    const menu = args.stashed ? globalThis.__baoStashedTabMenu : globalThis.__baoLastTabMenu
+    const item = (menu ?? []).find((entry) => entry.label === args.label)
+    if (!item || typeof item.click !== 'function') return false
+    item.click()
+    return true
+  }, { label, stashed })
+}
+
+/** 把当前模板整份留个影：之后重新弹出菜单会覆盖 `__baoLastTabMenu`，快照语义要另外验。 */
+async function stashTabMenu(app) {
+  await app.evaluate(() => {
+    globalThis.__baoStashedTabMenu = globalThis.__baoLastTabMenu
+  })
+}
+
+/**
+ * 标签右键菜单的开关项只有一条约定（2026-12-06 用户反馈）：
+ * **文案是状态名（恒定不翻转），对钩表示该状态此刻开着。**
+ *
+ * 旧实现里「保持活跃」是唯一的勾选项，文案却翻成对偶动作：勾着写「允许自动休眠」，
+ * 于是同一行同时表达"现在是什么"和"点下去会变成什么"，用户只能二选一猜。
+ * 现在三颗开关（固定 / 静音 / 保持活跃）都按这条画，本用例把它钉住：
+ * 标签恒定、勾参与状态同步、点一下等于把勾取反。
+ */
+test('标签右键菜单：三个开关都是「状态名 + 对钩」，勾与状态同步', { timeout: 120_000 }, async () => {
+  const server = await startFixtureServer({ '/one': '<!doctype html><meta charset="utf-8"><title>one</title><h1>one</h1>' })
+  const { app, shell, close } = await launchApp()
+  const switches = ['固定标签页', '静音标签页', '保持活跃']
+  try {
+    await stubTabMenuPopup(app)
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/one`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: 'one', exact: true }).waitFor({ timeout: 30_000 })
+    const tabId = (await run(shell, { type: 'snapshot' })).activeId
+
+    // 初始：三个开关都在，全是未勾的复选项，文案里没有任何"动作式"对偶词。
+    const initial = await readTabMenu(app, shell, tabId)
+    const labels = initial.filter((item) => item.label).map((item) => item.label)
+    for (const name of switches) {
+      const item = initial.find((entry) => entry.label === name)
+      assert.ok(item, `菜单里没有「${name}」：${labels.join(' / ')}`)
+      assert.equal(item.type, 'checkbox', `「${name}」应当是勾选项而不是普通命令项`)
+      assert.equal(item.checked, false, `新打开的标签，「${name}」不应被勾上`)
+    }
+    for (const forbidden of ['允许自动休眠', '取消固定标签页', '取消静音']) {
+      assert.ok(!labels.includes(forbidden), `文案不该随状态翻转，仍然出现了「${forbidden}」：${labels.join(' / ')}`)
+    }
+
+    // 弹出一次的模板要留影：后面重新弹菜单会覆盖 `__baoLastTabMenu`，快照语义另验。
+    await stashTabMenu(app)
+
+    // 勾上 → 生效；再弹一次菜单：同一行文案不变、对钩变真。这就是"勾=状态"的判据。
+    assert.equal(await clickTabMenuItem(app, '保持活跃'), true, '没能点到「保持活跃」')
+    await waitFor(async () => {
+      const tab = (await run(shell, { type: 'snapshot' })).tabs.find((entry) => entry.id === tabId)
+      return tab?.keepAwake ? tab : null
+    }, { message: '勾上「保持活跃」没有生效' })
+    const marked = await readTabMenu(app, shell, tabId)
+    const kept = marked.find((entry) => entry.label === '保持活跃')
+    assert.equal(kept?.checked, true, '保持活跃已生效，菜单里的「保持活跃」却是空的')
+    assert.ok(!marked.some((entry) => entry.label === '允许自动休眠'), '文案仍在翻转：勾上时变成了「允许自动休眠」')
+
+    // 菜单是弹出那一刻的快照：那份"未勾"的旧模板再点一次，结论仍是"要它活跃"（无变化），
+    // 不会因为中途状态已变就翻成取消。变什么由快照决定，不是"翻转一下"。
+    assert.equal(await clickTabMenuItem(app, '保持活跃', true), true)
+    await new Promise((done) => setTimeout(done, 300))
+    const stillMarked = (await run(shell, { type: 'snapshot' })).tabs.find((entry) => entry.id === tabId)
+    assert.equal(stillMarked.keepAwake, true, '旧快照里的「保持活跃」把已生效的状态翻掉了')
+
+    // 新弹出的菜单（对钩为真）点一下才是取消。
+    assert.equal(await clickTabMenuItem(app, '保持活跃'), true)
+    await waitFor(async () => {
+      const tab = (await run(shell, { type: 'snapshot' })).tabs.find((entry) => entry.id === tabId)
+      return tab && tab.keepAwake === false ? tab : null
+    }, { message: '取消「保持活跃」没有生效' })
+
+    // 另外两颗开关同样按这条约定：勾着 = 状态在。
+    assert.equal(await clickTabMenuItem(app, '固定标签页'), true)
+    assert.equal(await clickTabMenuItem(app, '静音标签页'), true)
+    await waitFor(async () => {
+      const tab = (await run(shell, { type: 'snapshot' })).tabs.find((entry) => entry.id === tabId)
+      return tab?.pinned && tab.muted ? tab : null
+    }, { message: '勾「固定标签页」/「静音标签页」没有生效' })
+    const both = await readTabMenu(app, shell, tabId)
+    assert.equal(both.find((entry) => entry.label === '固定标签页')?.checked, true, '已固定的标签，菜单里却没勾上')
+    assert.equal(both.find((entry) => entry.label === '静音标签页')?.checked, true, '已静音的标签，菜单里却没勾上')
+  } finally {
+    await restoreTabMenuPopup(app)
     await close()
     await server.close()
   }

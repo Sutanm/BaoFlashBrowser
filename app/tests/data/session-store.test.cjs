@@ -147,7 +147,10 @@ test('v1 库升级到当前 schema：建立 session/收藏夹/历史表、保留
       await app.close()
     }
 
-    assert.equal(inspect(profilePath, 'PRAGMA user_version')[0].user_version, 5, '库版本应升到当前 schema（v5 = 历史 favicon）')
+    assert.equal(inspect(profilePath, 'PRAGMA user_version')[0].user_version, 12, '库版本应升到当前 schema')
+    assert.deepEqual(inspect(profilePath, 'SELECT id, saved_path, source_url, failure, started_at, direct_url FROM downloads'), [],
+      '迁移后的下载表应包含管理页所需字段')
+    assert.deepEqual(inspect(profilePath, 'SELECT id FROM download_resume'), [], '旧库迁移后应包含空续传表')
     const tables = inspect(profilePath, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .map((row) => row.name)
     assert.ok(tables.includes('session'), '升级后必须有 session 表')

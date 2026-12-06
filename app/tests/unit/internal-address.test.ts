@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   NEWTAB_URL,
   HISTORY_URL,
+  DOWNLOADS_URL,
   SETTINGS_URL,
   internalKindOf,
   isInternalUrl,
@@ -47,11 +48,12 @@ describe('isNewTabUrl', () => {
 })
 
 describe('internalKindOf / isInternalUrl', () => {
-  it('四个内部页都有种类，其它一切没有', () => {
+  it('识别已注册的内部页', () => {
     expect(internalKindOf('bao://newtab/')).toBe('newtab')
     expect(internalKindOf('bao://settings/appearance')).toBe('settings')
     expect(internalKindOf('bao://history/')).toBe('history')
-    expect(internalKindOf('bao://downloads/')).toBeUndefined()
+    expect(internalKindOf('bao://downloads/')).toBe('downloads')
+    expect(internalKindOf('bao://unknown/')).toBeUndefined()
     expect(internalKindOf('https://example.com/')).toBeUndefined()
     expect(isInternalUrl('bao://newtab/')).toBe(true)
     expect(isInternalUrl('bao://settings/')).toBe(true)
@@ -85,10 +87,11 @@ describe('parseInternalAddress', () => {
     expect(parseInternalAddress('bao://NEWTAB/anything')).toEqual({ kind: 'newtab', url: NEWTAB_URL })
     expect(parseInternalAddress('bao://settings/appearance')).toEqual({ kind: 'settings', url: SETTINGS_URL })
     expect(parseInternalAddress('bao://history/search')).toEqual({ kind: 'history', url: HISTORY_URL })
+    expect(parseInternalAddress('bao://downloads')).toEqual({ kind: 'downloads', url: DOWNLOADS_URL })
   })
 
   it('未知 host、带端口、非 bao:// 都不算内部页', () => {
-    expect(parseInternalAddress('bao://downloads/')).toBeUndefined()
+    expect(parseInternalAddress('bao://unknown/')).toBeUndefined()
     expect(parseInternalAddress('bao://newtab:1/')).toBeUndefined()
     expect(parseInternalAddress('https://newtab/')).toBeUndefined()
     expect(parseInternalAddress('')).toBeUndefined()

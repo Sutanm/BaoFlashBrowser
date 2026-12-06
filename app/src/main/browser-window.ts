@@ -13,16 +13,19 @@ import { HeartbeatMonitor } from './heartbeat'
 import { heartbeatChannels } from '../shared/heartbeat'
 import { getInternalSession, getPageSession, getShellSession } from './sessions'
 import { bindRuffleProtocol } from './ruffle'
+import { chooseResumableDownload } from './downloads'
+import { publicDownloadUrl } from './resumable-download'
 import { registerPageView } from './page-views'
 import * as engineRules from './engine-rules'
 import { addBookmarkData, bookmarkNodes, createBookmarkFolderData, recordHistoryVisitData, removeBookmarkData, setBookmarksExpanded, setSetting, settings as currentSettings, updateBookmarkData, updateHistoryTitleData } from './storage'
 import { BOOKMARK_BAR_MODES, BOOKMARK_BAR_ROOT, isBookmarkableAddress, showsBookmarkBar } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
-import { bindInternalProtocol, FAVORITES_URL, HISTORY_URL, internalKindOf, internalTitles, internalUrls, isInternalUrl, isNewTabUrl, parseInternalAddress, SETTINGS_URL } from './internal-pages'
+import { bindInternalProtocol, HISTORY_URL, internalKindOf, internalTitles, internalUrls, isInternalUrl, isNewTabUrl, parseInternalAddress } from './internal-pages'
 import type { InternalKind } from './internal-pages'
-import { bookmarkBarModeLabels } from '../shared/settings'
+import { SETTINGS_DOWNLOADS_HASH, bookmarkBarModeLabels } from '../shared/settings'
 import type { PrewarmMode } from '../shared/settings'
 import { favoritesChannels } from '../shared/favorites'
+import { HISTORY_CONFIRM_CLEAR_HASH } from '../shared/history'
 import { shellThemes, windowPalette } from '../shared/shell-theme'
 import { createShellOverlays } from './shell-overlays'
 import type { PageFrame } from './shell-overlays'
@@ -256,7 +259,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
   const {
     internalSnapshot, favoritesSnapshot, broadcastSettings, ownsContents, internalSender,
-    ntpSender, favoritesSender, historySender, openHistoryVisit, runFavorites, ntpState, runNtp
+    ntpSender, favoritesSender, historySender, downloadsSender, openHistoryVisit, runFavorites, ntpState, runNtp
   } = createInternalUi({
     window, shellUrl, overlays, tabs, plugins, flashHint: options.flashHint, isClosing: () => closing,
     publishBookmarks, openUrlInNewTab, openSettingsTab, navigateTab
@@ -322,10 +325,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    */
   function displayAddress(tab: Tab, liveUrl: string): string {
     if (tab.failedUrl) return tab.failedUrl
-    if (tab.internal === 'settings') return liveUrl || SETTINGS_URL
-    if (tab.internal === 'favorites') return liveUrl || FAVORITES_URL
-    if (tab.internal === 'history') return liveUrl || HISTORY_URL
     if (tab.internal === 'newtab') return ''
+    if (tab.internal) return liveUrl || internalUrls[tab.internal]
     const requested = tab.requestedUrl && tab.requestedUrl !== liveUrl ? tab.requestedUrl : ''
     return requested || liveUrl || tab.lastUrl || ''
   }
@@ -333,13 +334,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   function describe(tab: Tab): BrowserTab {
     // 休眠标签没有视图：用缓存字段展示（标题/地址），其它能力一律为假。
     if (!tab.view) {
-      const address = tab.internal === 'newtab'
-        ? ''
-        : tab.internal === 'settings'
-          ? (tab.lastUrl || SETTINGS_URL)
-          : tab.internal === 'favorites'
-            ? (tab.lastUrl || FAVORITES_URL)
-            : tab.internal === 'history' ? (tab.lastUrl || HISTORY_URL) : (tab.lastUrl ?? '')
+      const address = displayAddress(tab, tab.lastUrl ?? '')
       return {
         id: tab.id,
         title: tab.lastTitle || tab.initialTitle,
@@ -354,6 +349,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         engineSource: sourceOf(tab),
         pinned: tab.pinned,
         muted: tab.muted,
+        // 休眠标签没有 WebContents，不可能在出声。
+        audible: false,
         internal: tab.internal,
         keepAwake: keptAwake(tab),
         discarded: true,
@@ -421,6 +418,14 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       pinnedEngine: pin.source === 'site-rule' ? pin.engine : undefined,
       pinned: tab.pinned,
       muted: tab.muted,
+      /**
+       * 出声状态与休眠判定共用同一个取值（`discardVerdict()` 的 `'audible'` 那一行）：
+       * 同一份事实只能有一个来源，否则会出现「界面显示在出声、休眠判定却当成静默」。
+       *
+       * 静音**不影响**这一项（ADR-0004 的源码事实：`SetAudioMuted` 只调输出端，
+       * 不动 `is_currently_audible_`），所以「已静音且仍有音频活动」是正常组合。
+       */
+      audible: !destroyed && !crashed && safe(() => contents.isCurrentlyAudible(), false),
       internal: tab.internal,
       keepAwake: keptAwake(tab),
       favicon: tab.favicon
@@ -606,6 +611,19 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     })
     // 登记页面视图：Ruffle 运行时只发给页面视图（架构 §3 IPC 校验发送者）。
     registerPageView(view.webContents.id)
+    view.webContents.on('context-menu', (_event, params) => {
+      if (closing || active?.view !== view || !isWebAddress(params.frameURL || params.pageURL)) return
+      const url = publicDownloadUrl(params.linkURL)
+      if (!url) return
+      Menu.buildFromTemplate([{
+        label: '可续传下载',
+        click: () => {
+          if (closing || active?.view !== view) return
+          void chooseResumableDownload(window, url, params.pageURL)
+            .catch((error: unknown) => console.error('[downloads] 无法打开保存对话框。', error))
+        }
+      }]).popup({ window })
+    })
     return view
   }
 
@@ -972,6 +990,19 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       if (live()) tab.host?.notify(tab)
     })
     /**
+     * 出声 / 停止出声：标签栏的音量按钮靠它实时切换「喇叭」与「喇叭+×」。
+     *
+     * 为什么必须有这条事件、不能靠投影轮询：`publish()` 只在其它状态变化时才跑，
+     * 一个纯播放音乐的标签不会有任何导航/标题事件，于是「开始出声」永远不投影出去。
+     *
+     * 代价可控：Chromium 只在**翻转**时发这条（`audio_stream_monitor.cc` 的状态机），
+     * 不是每帧一次，所以直接走 `notify()` 重投影即可，不必另开一条窄通道。
+     */
+    contents.on('audio-state-changed', () => {
+      if (!live()) return
+      tab.host?.notify(tab)
+    })
+    /**
      * 站点图标：渲染进程报出候选 URL（可能多个：`.ico` 多尺寸、`<link rel=icon>` 多个）。
      *
      * 取**最后一个**：Chromium 把页面声明的图标按顺序收集，最后一个是页面作者最想用的那个。
@@ -1082,7 +1113,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    * 引擎字段只是占位：内部页没有引擎，也不参与站点规则；`describe()` 会把 `internal`
    * 带给渲染层，工具栏据此隐藏引擎胶囊。
    */
-  function openInternalTab(kind: InternalKind): Tab {
+  function openInternalTab(kind: InternalKind, url = internalUrls[kind]): Tab {
     const view = createInternalView()
     const tab: Tab = {
       id: nextTabId++,
@@ -1099,7 +1130,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     tabs.push(tab)
     registerTab(tab)
     bind(tab, view)
-    load(tab, internalUrls[kind])
+    load(tab, url)
     return tab
   }
 
@@ -1229,7 +1260,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     for (const tab of tabs) {
       // 设置页与收藏夹管理页都不落盘：它们是随时可重开的内部页，恢复它们只会让用户
       // 多一个「设置」/「收藏夹」标签（且它们的页面状态——选中哪个文件夹——本来就不记）。
-      if (tab.internal === 'settings' || tab.internal === 'favorites' || tab.internal === 'history') continue
+      if (tab.internal && tab.internal !== 'newtab') continue
       const liveUrl = safe(() => tab.view?.webContents.getURL() ?? '', '')
       const liveTitle = safe(() => tab.view?.webContents.getTitle() ?? '', '')
       // 文档还没提交（首帧前 / DNS 未返回 / 已提交旧文档但新导航在途）时以 requestedUrl 为准，
@@ -1294,19 +1325,20 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    *
    * 单例是按**种类**算的（设置与收藏夹各一个）：它们是两件不同的东西，互相顶掉会丢用户的上下文。
    */
-  function openSingletonInternal(kind: InternalKind): Tab {
+  function openSingletonInternal(kind: InternalKind, destination?: string): Tab {
     const existing = tabs.find((item) => item.internal === kind)
     if (existing) {
       select(existing, true)
+      if (destination && existing.view?.webContents.getURL() !== destination) load(existing, destination)
       return existing
     }
     const current = active
     if (current && current.internal === 'newtab') {
-      controlInternal(current, { kind, url: internalUrls[kind] })
+      controlInternal(current, { kind, url: destination ?? internalUrls[kind] })
       select(current, true)
       return current
     }
-    const opened = openInternalTab(kind)
+    const opened = openInternalTab(kind, destination)
     select(opened, true)
     return opened
   }
@@ -1319,8 +1351,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     return openSingletonInternal('favorites')
   }
 
-  function openHistoryTab(): Tab {
-    return openSingletonInternal('history')
+  function openHistoryTab(confirmClear = false): Tab {
+    if (!confirmClear) return openSingletonInternal('history')
+    const tab = openInternalTab('history', HISTORY_URL + HISTORY_CONFIRM_CLEAR_HASH)
+    select(tab, true)
+    return tab
   }
 
   /**
@@ -1350,7 +1385,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       if (!opened) return fail('invalid-address')
       // 设置页/收藏夹管理页里输入 http(s) → 新开普通标签，原地不动（既有 P2 决策：
       // 内部页不变成网页容器，否则管理页一被顶掉，用户就回不来了）。
-      if (tab.internal === 'settings' || tab.internal === 'favorites' || tab.internal === 'history') {
+      if (tab.internal !== 'newtab') {
         const resolved = engineFor(opened)
         select(addTab('新标签页', opened, resolved.engine, resolved.source), true)
       } else {
@@ -1954,8 +1989,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
   /** 标签右键菜单：原生菜单，光标位置弹出（比自绘菜单更贴合系统习惯）。 */
   function showTabMenu(tab: Tab): void {
-    // 读标签的**逻辑**静音状态而不是当前 WebContents：休眠标签根本没有 WebContents，
-    // 按实际值取会把「已静音」显示成「静音标签页」，点下去反而取消静音。
+    // 三个开关都是**勾选项**，协作约定只有一条（2026-12-06）：
+    //   文案 = 状态名（恒定不翻转），勾 = 该状态此刻开着。
+    // 之前「保持活跃」是唯一的勾选项，且文案会翻成对偶动作（勾着却写「允许自动休眠」）：
+    // 同一行里既有"对钩表示状态"又有"文案表示点击后会发生什么"，读者只能二选一。
+    // 现在「固定」「静音」「保持活跃」一律按这条约定画，点一下 = 把勾取反。
+    //
+    // `checked` 与 click 里的取值都来自**弹出这一刻**的快照：菜单是模态的，用户看到的就是
+    // 这份快照，按下的结果必须与看到的勾一致（真被外部改了状态，关掉重开即可）。
+    //
+    // 静音读标签的**逻辑**值而不是当前 WebContents：休眠标签根本没有 WebContents，
+    // 按实际值取会把「已静音」显示成未勾选，点下去反而取消静音。
+    const pinned = tab.pinned
     const muted = tab.muted
     const awake = keptAwake(tab)
     // 内部页没有引擎/静音/复制语义：只留重载、关闭与撤销。
@@ -1971,12 +2016,20 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
           { label: '复制标签页', click: () => dispatchTabAction(tab, { name: 'tab.duplicate' }) },
           { type: 'separator' },
           {
-            label: tab.pinned ? '取消固定标签页' : '固定标签页',
-            click: () => dispatchTabAction(tab, { name: 'tab.pin', value: !tab.pinned })
+            label: '固定标签页',
+            type: 'checkbox',
+            checked: pinned,
+            click: () => dispatchTabAction(tab, { name: 'tab.pin', value: !pinned })
           },
-          { label: muted ? '取消静音' : '静音标签页', click: () => dispatchTabAction(tab, { name: 'tab.mute', value: !muted }) },
           {
-            label: awake ? '允许自动休眠' : '保持活跃（不自动休眠）',
+            label: '静音标签页',
+            type: 'checkbox',
+            checked: muted,
+            click: () => dispatchTabAction(tab, { name: 'tab.mute', value: !muted })
+          },
+          {
+            // 文案只说状态、不说动作（Chrome 也是 `Pin tab` / `Mute site` 这种名词式状态名）。
+            label: '保持活跃',
             type: 'checkbox',
             checked: awake,
             click: () => dispatchTabAction(tab, { name: 'tab.keepAwake', value: !awake })
@@ -2249,6 +2302,10 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       openHistoryTab()
       return true
     }
+    if (key === 'j' && !input.shift) {
+      openSingletonInternal('downloads')
+      return true
+    }
     // Ctrl+Shift+I：与 F12 等价的 DevTools 开关（Chrome 同时保留两个入口）。
     if (key === 'i' && input.shift) {
       if (tabs.includes(tab)) toggleDevTools(tab)
@@ -2421,6 +2478,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   const controller: WindowController = {
+    window,
     heartbeatPong(seq: number): void {
       const rtt = heartbeat.onPong(seq)
       if (rtt === undefined) return
@@ -2506,12 +2564,15 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     internalSender,
     internalSnapshot,
     openFavoritesPage: () => { openFavoritesTab() },
-    openHistoryPage: () => { openHistoryTab() },
+    openHistoryPage: (confirmClear) => { openHistoryTab(confirmClear) },
+    openDownloadsPage: () => { openSingletonInternal('downloads') },
+    openDownloadSettings: () => { openSingletonInternal('settings', internalUrls.settings + SETTINGS_DOWNLOADS_HASH) },
     ntpSender,
     ntpSnapshot: ntpState,
     runNtp,
     favoritesSender,
     historySender,
+    downloadsSender,
     openHistoryVisit,
     favoritesSnapshot,
     runFavorites,

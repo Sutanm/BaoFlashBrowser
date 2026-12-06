@@ -67,11 +67,11 @@ test('历史记录：提交导航入库、设置入口打开飞窗、Ctrl+H 打�
     assert.equal(visual.radius, '12px', '历史飞窗必须复用其它飞窗的 12px 圆角')
     assert.equal(visual.border, '0px', '历史飞窗不能另画一圈边框')
     assert.notEqual(visual.shadow, 'none', '历史飞窗必须复用共用卡片投影')
-    const selected = await shell.evaluate(() => {
+    await waitFor(() => shell.evaluate(() => {
       const button = document.querySelector('.history-button')
-      return button ? getComputedStyle(button).backgroundColor : ''
-    })
-    assert.notEqual(selected, 'rgba(0, 0, 0, 0)', '临时历史按钮打开时必须有选中底色')
+      return button?.getAttribute('aria-expanded') === 'true' &&
+        getComputedStyle(button).backgroundColor !== 'rgba(0, 0, 0, 0)'
+    }), { message: '临时历史按钮打开时应显示选中底色' })
 
     // 历史页的常驻 ResizeObserver 曾在切回设置后用隐藏高度覆盖视图，导致设置面板出现滚动条。
     await shell.getByRole('button', { name: '快捷设置', exact: true }).click()
@@ -185,13 +185,9 @@ test('历史记录：完整页可继续读取超过首页的记录', { timeout: 
  * 全量删除必须**总是**确认（2026-12-05 审计 P1）。
  *
  * 旧实现用 `entries.value.length` 决定要不再问一句，而 `entries` 是**当前搜索结果**：
- * 搜索一个不存在的词 → 列表为空 → 点「清除浏览数据」一句不问就删掉整库。
- *
- * `window.confirm` 在冒烟里弹不出来（Playwright 也接不到 Electron 的同步 confirm），
- * 所以这里把它换成一个**记录调用并返回 false** 的桩：判据是「点了清除之后有没有问」，
- * 以及「用户点了取消，库里是否一条没少」。这比断言"库被清空"更接近缺陷本身。
+ * 搜索一个不存在的词时，清除全部仍需确认，且默认焦点落到取消。
  */
-test('历史记录：搜索无结果时点清除也必须确认，取消后一条不删', { timeout: 120_000 }, async () => {
+test('历史记录：搜索无结果时仍显示清除确认，取消保留数据，确认清空全部', { timeout: 120_000 }, async () => {
   const { app, shell, profilePath, close } = await launchApp()
   try {
     const db = new DatabaseSync(join(profilePath, 'db', 'browser.sqlite3'), { timeout: 2_000 })
@@ -228,30 +224,179 @@ test('历史记录：搜索无结果时点清除也必须确认，取消后一�
       return empty && empty.textContent.includes('没有匹配') ? true : null
     })()`), { message: '搜索无结果的空状态没有出现（前置条件不成立）' })
 
-    // 装一个"问了但用户点取消"的 confirm 桩，然后点清除。
-    await internalEval(app, 'bao://history/', `(() => {
-      window.__baoConfirmCalls = []
-      window.confirm = (message) => { window.__baoConfirmCalls.push(message); return false }
-      return true
-    })()`)
-    const clicked = await internalEval(app, 'bao://history/', `(() => {
-      const button = document.querySelector('.history-actions button[aria-label="清除浏览数据"]')
+    const openConfirmation = async () => {
+      await internalEval(app, 'bao://history/',
+        `document.querySelector('button[aria-label="清除全部历史记录"]').click()`)
+      await waitFor(() => internalEval(app, 'bao://history/', `(() => {
+        const dialog = document.querySelector('dialog[role="alertdialog"][open]')
+        return dialog?.contains(document.activeElement) && document.activeElement.textContent.trim() === '取消'
+      })()`), { message: '清除确认未打开，或默认焦点不在取消按钮' })
+    }
+
+    await openConfirmation()
+    await internalEval(app, 'bao://history/',
+      `document.querySelector('dialog[open] .history-confirm-actions button:first-child').click()`)
+    assert.equal(await internalEval(app, 'bao://history/', `Boolean(document.querySelector('dialog[open]'))`), false)
+    const stillThere = await shell.evaluate(() => window.baoHistory.query({ limit: 10 }))
+    assert.ok(stillThere.entries.some((entry) => entry.url.includes('kept.example')))
+
+    await openConfirmation()
+    await internalEval(app, 'bao://history/',
+      `document.querySelector('dialog[open] .history-confirm-actions button:last-child').click()`)
+    await waitFor(async () => {
+      const result = await shell.evaluate(() => window.baoHistory.query({ limit: 10 }))
+      return result.entries.length === 0 && await internalEval(app, 'bao://history/',
+        `!document.querySelector('dialog[open]')`)
+    }, { message: '确认清除后，历史没有清空或确认框没有关闭' })
+  } finally {
+    await close()
+  }
+})
+
+test('历史记录：飞窗和完整页的行删除会移除对应日期的访问', { timeout: 120_000 }, async () => {
+  const { app, shell, profilePath, close } = await launchApp()
+  try {
+    const db = new DatabaseSync(join(profilePath, 'db', 'browser.sqlite3'), { timeout: 2_000 })
+    try {
+      const today = new Date()
+      today.setHours(12, 0, 0, 0)
+      const yesterday = new Date(today)
+      yesterday.setDate(yesterday.getDate() - 1)
+      db.exec('BEGIN IMMEDIATE')
+      const insertUrl = db.prepare(
+        'INSERT INTO history_urls(url, title, visit_count, typed_count, last_visit_at) VALUES(?, ?, ?, 0, ?)')
+      const insertVisit = db.prepare('INSERT INTO history_visits(url_id, visited_at) VALUES(?, ?)')
+      const { lastInsertRowid: grouped } = insertUrl.run('https://grouped.example/', '跨日访问', 3, today.getTime())
+      insertVisit.run(grouped, yesterday.getTime())
+      insertVisit.run(grouped, today.getTime() - 1_000)
+      insertVisit.run(grouped, today.getTime())
+      const { lastInsertRowid: kept } = insertUrl.run('https://kept.example/', '其他访问', 1, today.getTime() - 3_000)
+      insertVisit.run(kept, today.getTime() - 3_000)
+      db.exec('COMMIT')
+    } finally {
+      db.close()
+    }
+
+    await shell.getByRole('button', { name: '快捷设置', exact: true }).click()
+    await waitFor(() => overlayEval(app, `(() => {
+      const button = [...document.querySelectorAll('#quick-settings button')]
+        .find((item) => item.offsetWidth && item.textContent.trim() === '历史记录')
       if (!button) return false
       button.click()
       return true
-    })()`)
-    assert.equal(clicked, true, '历史页里没有「清除浏览数据」按钮')
-    const calls = await waitFor(async () => {
-      const value = await internalEval(app, 'bao://history/', `window.__baoConfirmCalls.length`)
-      return value > 0 ? value : null
-    }, { message: '列表为空时点「清除浏览数据」**没有确认**就直接清了（审计 P1）' }).catch(() => 0)
-    assert.ok(calls > 0, '列表为空时点「清除浏览数据」没有确认就清了整库')
+    })()`), { message: '快捷设置无法打开历史飞窗' })
 
-    // 取消之后库里必须一条没少。
-    const stillThere = await shell.evaluate(() => window.baoHistory.query({ limit: 10 }))
-    assert.ok(stillThere.entries.some((entry) => entry.url.includes('kept.example')),
-      '确认框点了取消，历史却被清掉了')
+    const query = () => shell.evaluate(() => window.baoHistory.query())
+    const rowCount = (root) => `Array.from(document.querySelectorAll('${root} .history-copy strong'))
+      .filter((item) => item.textContent.trim() === '跨日访问').length`
+    const clickDelete = (root) => `(() => {
+      const row = [...document.querySelectorAll('${root} .history-row')]
+        .find((item) => item.querySelector('strong')?.textContent.trim() === '跨日访问')
+      if (!row) return false
+      window.addEventListener('unhandledrejection', (event) => { window.__historyDeleteError = event.reason?.message })
+      row.querySelector('.history-remove').click()
+      return true
+    })()`
+    await waitFor(async () => await overlayEval(app, rowCount('.history--flyout')) === 2,
+      { message: '飞窗未显示两天的历史条目' })
+    assert.equal(await overlayEval(app, clickDelete('.history--flyout')), true)
+    const flyoutDeletion = await waitFor(async () => {
+      const rejection = await overlayEval(app, 'window.__historyDeleteError || document.querySelector(".history--flyout .history-status")?.textContent')
+      if (rejection) return { error: rejection }
+      const { entries } = await query()
+      return await overlayEval(app, rowCount('.history--flyout')) === 1 &&
+        entries.filter((entry) => entry.url === 'https://grouped.example/').flatMap((entry) => entry.visitIds).length === 1
+        ? { error: undefined } : null
+    }, { message: '飞窗删除后应只保留昨天的访问' })
+    assert.equal(flyoutDeletion.error, undefined, '飞窗删除 IPC 拒绝')
+    assert.equal(await overlayEval(app,
+      `document.querySelector('.history--flyout .history-actions').lastElementChild.getAttribute('aria-label')`), '固定到工具栏')
+
+    await overlayEval(app, `document.querySelector('button[aria-label="打开完整历史记录"]').click()`)
+    await waitFor(() => internalUrlOf(app, 'bao://history/'), { message: '飞窗没有打开完整历史页' })
+    await waitFor(async () => await internalEval(app, 'bao://history/', rowCount('.history--page')) === 1,
+      { message: '完整历史页没有保留剩余记录' })
+    assert.equal(await internalEval(app, 'bao://history/', clickDelete('.history--page')), true)
+    const pageDeletion = await waitFor(async () => {
+      const rejection = await internalEval(app, 'bao://history/',
+        'window.__historyDeleteError || document.querySelector(".history-status")?.textContent')
+      if (rejection) return { error: rejection }
+      const { entries } = await query()
+      return await internalEval(app, 'bao://history/', rowCount('.history--page')) === 0 &&
+        entries.length === 1 && entries[0].url === 'https://kept.example/' ? { error: undefined } : null
+    }, { message: '完整页删除后应保留其他 URL 的访问' })
+    assert.equal(pageDeletion.error, undefined, '完整页删除 IPC 拒绝')
   } finally {
     await close()
+  }
+})
+
+test('历史记录：飞窗清除新建历史标签页并打开一次确认', { timeout: 120_000 }, async () => {
+  const server = await startFixtureServer({ '/keep': '<!doctype html><meta charset="utf-8"><title>待保留的历史</title>' })
+  const { app, shell, close } = await launchApp()
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/keep`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: '待保留的历史', exact: true }).waitFor()
+
+    await pressShortcut(app, 'h', ['control'])
+    await waitFor(() => internalUrlOf(app, 'bao://history/'), { message: '未打开普通历史页' })
+    const shellState = () => shell.evaluate(async () => (await window.baoBrowser.run({ type: 'snapshot' })).state)
+    const previous = await shellState()
+
+    await shell.getByRole('button', { name: '快捷设置', exact: true }).click()
+    await waitFor(() => overlayEval(app, `(() => {
+      const button = [...document.querySelectorAll('#quick-settings button')]
+        .find((item) => item.offsetWidth && item.textContent.trim() === '历史记录')
+      if (!button) return false
+      button.click()
+      return true
+    })()`), { message: '未打开历史飞窗' })
+    const flyout = await waitFor(() => overlayEval(app, `(() => {
+      const button = document.querySelector('.history--flyout [aria-label="清除全部历史记录"]')
+      if (!button?.offsetWidth) return null
+      button.click()
+      return { modal: Boolean(document.querySelector('dialog[open]')) }
+    })()`), { message: '未找到历史飞窗的清除入口' })
+    assert.equal(flyout.modal, false, '飞窗不应显示确认框')
+
+    const current = await waitFor(async () => {
+      const state = await shellState()
+      return state.tabs.length === previous.tabs.length + 1 ? state : null
+    }, { message: '已有历史页时，清除入口仍应新建标签页' })
+    assert.notEqual(current.activeId, previous.activeId)
+    assert.equal(current.tabs.find((tab) => tab.id === current.activeId)?.internal, 'history')
+    assert.ok(current.tabs.some((tab) => tab.id === previous.activeId))
+
+    const window = await app.browserWindow(shell)
+    const activePage = (code) => window.evaluate((host, expression) => {
+      const contents = host.contentView.children.find((view) => view.getVisible() &&
+        view.webContents?.getURL() === 'bao://history/')?.webContents
+      return contents?.executeJavaScript(expression)
+    }, code)
+    const opened = await waitFor(() => activePage(`(() => {
+      const dialog = document.querySelector('dialog[open]')
+      if (!dialog?.contains(document.activeElement)) return null
+      return { focus: document.activeElement.textContent.trim(), timeOrigin: performance.timeOrigin }
+    })()`), { message: '新打开的完整页没有自动显示清除确认' })
+    assert.equal(opened.focus, '取消')
+
+    const assertHistoryKept = async () => {
+      const result = await shell.evaluate(() => window.baoHistory.query({ limit: 10 }))
+      assert.ok(result.entries.some((entry) => entry.url.endsWith('/keep')))
+    }
+    await assertHistoryKept()
+    await activePage(`document.querySelector('dialog[open] button[autofocus]').click()`)
+    assert.equal(await activePage(`Boolean(document.querySelector('dialog[open]'))`), false)
+    await assertHistoryKept()
+
+    await activePage('setTimeout(() => location.reload(), 0)')
+    await waitFor(() => activePage(`performance.timeOrigin > ${opened.timeOrigin} && Boolean(document.querySelector('.history--page'))`),
+      { message: '未重新加载完整历史页' })
+    assert.equal(await activePage(`Boolean(document.querySelector('dialog[open]'))`), false, '刷新不应再次弹窗')
+  } finally {
+    await close()
+    await server.close()
   }
 })

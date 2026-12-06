@@ -140,3 +140,6 @@ smoke 层（真实 Electron、`BAO_DISCARD_TTL_MS=3000`、`BAO_DISCARD_SWEEP_MS=
 | 单元测试 | `app/tests/unit/activity-lease.test.ts` |
 | 行为测试 | `app/tests/smoke/tab-discard.test.cjs` |
 | 快照字段（未变） | `app/src/shared/browser.ts` 的 `BrowserTab.keepAwake` |
+
+> 2026-12-06 补记：菜单里这一项的**表达方式**改过（不再是「勾着却写允许自动休眠」），
+> 租约与字段都没动，见 [菜单勾选项报告](2026-12-06-tab-menu-checkbox.md)。

@@ -47,6 +47,49 @@
 .overlay-card button:focus-visible { outline: none; background: var(--surface-hover); }
 .overlay-card button:focus:not(:focus-visible) { outline: none; }
 
+.overlay-card.overlay-menu {
+  --flyout-body-size: 13px;
+  --flyout-detail-size: 12px;
+  font-size: var(--flyout-body-size);
+  line-height: 1.4;
+}
+
+.overlay-menu .overlay-title {
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: var(--flyout-body-size);
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.overlay-menu .overlay-label,
+.overlay-menu .overlay-meta { font-size: var(--flyout-detail-size); color: var(--text-secondary); }
+.overlay-menu .overlay-label { font-weight: 600; }
+.overlay-menu .overlay-meta { font-weight: 400; }
+.overlay-menu .overlay-row,
+.overlay-menu .overlay-empty { font-size: var(--flyout-body-size); }
+
+.overlay-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-end: 4px;
+}
+.overlay-icon-button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.overlay-icon-button:hover:not(:disabled) { background: var(--surface-hover); }
+.toolbar-pin[aria-pressed='true'] { color: var(--accent-strong); }
+
 /* 面板标题：11px 灰半粗（引擎面板 / 收藏夹 / 气泡 / 编辑器同一档）。 */
 .overlay-title {
   display: flex;

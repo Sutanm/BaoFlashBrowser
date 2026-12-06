@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { isBrowserEngine } from '../../shared/engine'
-import { sanitizeSetting, settingsFromRows } from '../../shared/settings'
+import { sanitizeSetting, SETTING_COLUMNS, settingsFromRows } from '../../shared/settings'
 import type { SettingKey, SettingValue, Settings } from '../../shared/settings'
 import type { BrowserEngine, EngineRules } from '../../shared/engine'
 import { sanitizeSession, sessionFromPayload } from '../../shared/session'
@@ -12,6 +12,10 @@ import { IMPORTED_FOLDER_TITLE, uniqueFolderTitle } from '../../shared/bookmark-
 import type { ImportedNode as ParsedNode, ParsedBookmarks } from '../../shared/bookmark-import'
 import type { SessionSnapshot } from '../../shared/session'
 import type { HistoryEntry, HistoryQuery, HistoryQueryResult } from '../../shared/history'
+import {
+  addDownloadFailure, addDownloadFileState, addDownloadManagementFields, addDownloadSavedPath, addDownloadSourceUrl,
+  createDownloadResumeTable, createDownloadsTable
+} from './downloads'
 import { Database, DatabaseError, toDatabaseError } from './sqlite'
 import type { Row } from './sqlite'
 
@@ -30,7 +34,7 @@ import type { Row } from './sqlite'
  * ```
  */
 
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 12
 /** 一次性导入的幂等锚点：以库里的标记为准，而不是 JSON 文件是否还在。 */
 const IMPORT_MARKER = 'migration.engine-rules@1'
 /**
@@ -235,7 +239,14 @@ const MIGRATIONS: ReadonlyArray<{ version: number; apply: (db: Database) => void
   { version: 2, apply: migrateToV2 },
   { version: 3, apply: migrateToV3 },
   { version: 4, apply: migrateToV4 },
-  { version: 5, apply: migrateToV5 }
+  { version: 5, apply: migrateToV5 },
+  { version: 6, apply: createDownloadsTable },
+  { version: 7, apply: createDownloadResumeTable },
+  { version: 8, apply: addDownloadSavedPath },
+  { version: 9, apply: addDownloadSourceUrl },
+  { version: 10, apply: addDownloadFailure },
+  { version: 11, apply: addDownloadManagementFields },
+  { version: 12, apply: addDownloadFileState }
 ]
 
 /**
@@ -684,16 +695,7 @@ export function historyUrlForVisit(db: Database, visitId: number): string | unde
 
 /** 设置项的类型化取值（供投影与判定使用）。 */
 export function settingValue(settings: Settings, key: SettingKey): SettingValue[SettingKey] {
-  switch (key) {
-    case 'overlay.prewarm': return settings.overlayPrewarm
-    case 'tab.discard': return settings.tabDiscard
-    case 'session.startup': return settings.sessionStartup
-    case 'theme.mode': return settings.themeMode
-    case 'engine.default': return settings.defaultEngine
-    case 'search.engine': return settings.searchEngine
-    case 'bookmark.bar': return settings.bookmarkBar
-    case 'locale': return settings.locale
-  }
+  return settings[SETTING_COLUMNS[key]]
 }
 
 /**

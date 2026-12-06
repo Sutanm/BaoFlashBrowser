@@ -7,6 +7,8 @@ import type { BookmarkNode } from '../shared/bookmarks'
 import type { BookmarkChanges } from '../shared/bookmarks'
 import type { SessionSnapshot } from '../shared/session'
 import type { HistoryQuery, HistoryQueryResult } from '../shared/history'
+import { deleteDownloadRecords, recoverDownloads, writeDownload } from './db/downloads'
+import type { StoredDownload } from './db/downloads'
 import {
   addBookmark, clearBookmarks, clearEngineRules, clearSession, deleteBookmark, deleteRule, importBookmarks, moveBookmark, openStore,
   readBookmarks, renameBookmark, updateBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting,
@@ -63,6 +65,38 @@ export function storageErrorCode(): string | undefined {
 
 export function settings(): Settings {
   return store ? store.settings : memorySettings
+}
+
+export function recoverDownloadsData(): StoredDownload[] | undefined {
+  if (!store) return undefined
+  try {
+    return recoverDownloads(store.db)
+  } catch (error) {
+    console.error('[storage] 无法恢复下载记录。', error)
+    return undefined
+  }
+}
+
+export function writeDownloadData(download: StoredDownload): boolean {
+  if (!store) return false
+  try {
+    writeDownload(store.db, download)
+    return true
+  } catch (error) {
+    console.error('[storage] 无法保存下载记录。', error)
+    return false
+  }
+}
+
+export function deleteDownloadRecordsData(ids: number[]): boolean {
+  if (!store) return false
+  try {
+    deleteDownloadRecords(store.db, ids)
+    return true
+  } catch (error) {
+    console.error('[storage] 无法移除下载记录。', error)
+    return false
+  }
 }
 
 export function engineRules(): EngineRules {

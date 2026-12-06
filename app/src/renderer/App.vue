@@ -7,10 +7,12 @@ import {
   BOOKMARK_BAR_ROOT, bookmarkForAddress, childrenOf, isBookmarkableAddress
 } from '../shared/bookmarks'
 import type { BookmarkNode } from '../shared/bookmarks'
+import { EMPTY_DOWNLOAD_TOOLBAR } from '../shared/downloads'
+import type { DownloadToolbarState } from '../shared/downloads'
 import { engineLabels, engineSourceLabels } from '../shared/engine'
 import type { OverlayBounds, QuickView } from '../shared/overlay'
 import {
-  ENGINE_PANEL_INITIAL_HEIGHT, OVERLAY_GUTTER_X, TOAST_HEIGHT, TOAST_WIDTH, flyoutBounds,
+  ENGINE_PANEL_INITIAL_HEIGHT, FLYOUT_CARD_WIDTH, OVERLAY_GUTTER_X, TOAST_HEIGHT, TOAST_WIDTH, flyoutBounds,
   panelBounds as enginePanelBounds
 } from '../shared/overlay-geometry'
 import type { FlyoutAnchor } from '../shared/overlay-geometry'
@@ -235,11 +237,11 @@ let detachOverlay: (() => void) | undefined
  * 同一只飞窗有三个内容页（快捷设置 / 收藏夹 / 编辑收藏夹，见 `shared/overlay.ts` 的
  * `QuickView`）：宽度各给一个值，高度只给初始值（打开后第一帧就会被 `resize-quick` 纠正）。
  */
-const QUICK_WIDTH = 320
-// 三个底部入口加入后实际自然高度约 400px；初值给足，避免首帧先被 320px 裁出滚动条再扩高。
+const QUICK_WIDTH = FLYOUT_CARD_WIDTH
+// 初始高度给快捷设置的入口留足空间，避免等到首次测量才展开。
 const QUICK_INITIAL_HEIGHT = 440
 /** 收藏夹（树）与快捷设置同宽：三只飞窗挂在一起，宽度不同会显得像三套东西。 */
-const BOOKMARKS_WIDTH = 320
+const BOOKMARKS_WIDTH = QUICK_WIDTH
 const BOOKMARKS_INITIAL_HEIGHT = 300
 /** 历史飞窗与其它飞窗统一宽度，内部列表超高时自行滚动。 */
 const HISTORY_WIDTH = QUICK_WIDTH
@@ -256,8 +258,28 @@ const FOLDER_MENU_INITIAL_HEIGHT = 240
 const gearRoot = ref<HTMLButtonElement>()
 /** 工具栏「收藏夹」按钮（Edge 那颗）：打开收藏夹树，与星标不是一回事。 */
 const bookmarksRoot = ref<HTMLButtonElement>()
+const downloadsRoot = ref<HTMLButtonElement>()
 const historyRoot = ref<HTMLButtonElement>()
-const historyButtonVisible = ref(false)
+const downloadToolbar = ref<DownloadToolbarState>(EMPTY_DOWNLOAD_TOOLBAR)
+const downloadCompletionName = ref('')
+let downloadNoticeTimer: ReturnType<typeof setTimeout> | undefined
+let receivedDownloadToolbar = false
+const downloadToolbarDescription = computed(() => {
+  const { active, paused, percent, completed } = downloadToolbar.value
+  if (active) {
+    const status = paused ? '下载已暂停' : '下载中'
+    return percent === null ? status : status + ' · ' + percent + '%'
+  }
+  if (completed) return '下载已完成'
+  return undefined
+})
+function showDownloadCompletion(name: string): void {
+  clearTimeout(downloadNoticeTimer)
+  downloadCompletionName.value = name
+  downloadNoticeTimer = setTimeout(() => { downloadCompletionName.value = '' }, 6500)
+}
+const downloadsPinned = computed(() => state.value?.settings.downloadsToolbarPinned === true)
+const historyPinned = computed(() => state.value?.settings.historyToolbarPinned === true)
 /** 地址栏里的星标：收藏当前页 + 展开编辑气泡。 */
 const bookmarkRoot = ref<HTMLButtonElement>()
 const quickOpen = ref(false)
@@ -266,6 +288,11 @@ const quickOpen = ref(false)
  * 打开时按它算锚点，关闭后按它把焦点还给那颗按钮。
  */
 const quickView = ref<QuickView>('settings')
+const openingToolbarView = ref<'history' | 'downloads'>()
+const toolbarView = computed(() => openingToolbarView.value ?? (quickOpen.value ? quickView.value : undefined))
+const downloadsButtonVisible = computed(() => downloadsPinned.value || toolbarView.value === 'downloads' ||
+  downloadToolbar.value.active > 0 || downloadToolbar.value.completed)
+const historyButtonVisible = computed(() => historyPinned.value || toolbarView.value === 'history')
 
 /** 每个内容页的锚点按钮（星标在地址栏里，另外两个是工具栏按钮）。 */
 function quickAnchorFor(view: QuickView): HTMLButtonElement | undefined {
@@ -273,6 +300,7 @@ function quickAnchorFor(view: QuickView): HTMLButtonElement | undefined {
   if (view === 'bookmark-folder') return barFolderAnchor.value ?? bookmarksRoot.value
   if (view === 'bookmarks') return bookmarksRoot.value
   if (view === 'history') return historyRoot.value
+  if (view === 'downloads') return downloadsRoot.value
   if (view === 'bookmark-edit' || view === 'bookmark-editor') return bookmarkRoot.value
   return gearRoot.value
 }
@@ -281,6 +309,7 @@ function quickGeometry(view: QuickView): { width: number; height: number } {
   if (view === 'bookmark-folder') return { width: FOLDER_MENU_WIDTH, height: FOLDER_MENU_INITIAL_HEIGHT }
   if (view === 'bookmarks') return { width: BOOKMARKS_WIDTH, height: BOOKMARKS_INITIAL_HEIGHT }
   if (view === 'history') return { width: HISTORY_WIDTH, height: HISTORY_INITIAL_HEIGHT }
+  if (view === 'downloads') return { width: QUICK_WIDTH, height: 360 }
   if (view === 'bookmark-edit') return { width: BUBBLE_WIDTH, height: BUBBLE_INITIAL_HEIGHT }
   if (view === 'bookmark-editor') return { width: EDITOR_WIDTH, height: EDITOR_INITIAL_HEIGHT }
   return { width: QUICK_WIDTH, height: QUICK_INITIAL_HEIGHT }
@@ -313,7 +342,6 @@ function anchorOf(rect: { right: number; bottom: number; left?: number }): Flyou
 async function openQuick(view: QuickView, target?: string): Promise<void> {
   const bounds = quickBounds(view)
   if (!bounds) return
-  if (view !== 'history') historyButtonVisible.value = false
   if (!quickOpen.value) closeEnginePanel()
   await ensureSharedOverlay()
   quickView.value = view
@@ -321,20 +349,23 @@ async function openQuick(view: QuickView, target?: string): Promise<void> {
   if (!await window.baoOverlay.setQuick(bounds, view, target)) quickOpen.value = false
 }
 
-async function openHistoryFlyout(): Promise<void> {
-  historyButtonVisible.value = true
-  await nextTick()
-  await openQuick('history')
-  if (!quickOpen.value || quickView.value !== 'history') historyButtonVisible.value = false
+async function openToolbarFlyout(view: 'history' | 'downloads'): Promise<void> {
+  openingToolbarView.value = view
+  try {
+    await nextTick()
+    if (openingToolbarView.value === view) await openQuick(view)
+  } finally {
+    if (openingToolbarView.value === view) openingToolbarView.value = undefined
+  }
 }
 
-async function toggleHistoryFlyout(): Promise<void> {
-  if (quickOpen.value && quickView.value === 'history') {
-    closeQuick(true)
-    return
-  }
-  await openHistoryFlyout()
-}
+// 另一窗口固定或取消固定时，可能改变本窗口已打开飞窗的锚点位置。
+watch([historyButtonVisible, downloadsButtonVisible], () => {
+  const view = quickView.value
+  if (openingToolbarView.value || !quickOpen.value || (view !== 'history' && view !== 'downloads')) return
+  const bounds = quickBounds(view)
+  if (bounds) void window.baoOverlay.setQuick(bounds, view)
+}, { flush: 'post' })
 
 /** 按钮式开关：同页再点一次 = 关。 */
 async function toggleQuick(view: QuickView): Promise<void> {
@@ -524,14 +555,16 @@ function closeQuick(restoreFocus = false): void {
   // 请求焦点归还的命令，外壳调用会被发送者校验拒绝。
   void window.baoOverlay.setQuick(null)
   // 焦点要先还给**打开它的那颗**按钮，再清掉横条文件夹的临时锚点。
-  if (restoreFocus) quickAnchor()?.focus()
-  if (quickView.value === 'history') historyButtonVisible.value = false
+  if (restoreFocus) focusQuickAnchor()
   barFolderAnchor.value = undefined
 }
 
 /** 焦点归还目标：飞窗挂在哪颗按钮下就还给谁（星标 ↔ 收藏夹 ↔ 齿轮）。 */
-function quickAnchor(): HTMLButtonElement | undefined {
-  return quickAnchorFor(quickView.value)
+function focusQuickAnchor(): void {
+  const view = quickView.value
+  const ephemeral = view === 'history' && !historyPinned.value || view === 'downloads' && !downloadsPinned.value
+  const target = ephemeral ? gearRoot.value : quickAnchorFor(view)
+  target?.focus()
 }
 
 /**
@@ -643,7 +676,7 @@ function onShellPointerDown(event: PointerEvent): void {
   // 四颗入口（星标/收藏夹/引擎/齿轮）自己的点击由它们的 handler 负责开关：
   // 在这里先关一次会让「点星标」变成"先关再开"，多一次往返还会闪一下。
   // 横条上的文件夹按钮同理——它是**当时**那条飞窗的锚点。
-  const anchor = [bookmarkRoot.value, bookmarksRoot.value, historyRoot.value, engineRoot.value, gearRoot.value,
+  const anchor = [bookmarkRoot.value, bookmarksRoot.value, historyRoot.value, downloadsRoot.value, engineRoot.value, gearRoot.value,
     barFolderAnchor.value]
     .some((element) => element?.contains(event.target as Node))
   if (anchor) return
@@ -704,8 +737,7 @@ onMounted(() => {
       if (event.restoreFocus) engineRoot.value?.focus()
     } else if (event.type === 'quick-closed') {
       quickOpen.value = false
-      if (event.restoreFocus) quickAnchor()?.focus()
-      if (quickView.value === 'history') historyButtonVisible.value = false
+      if (event.restoreFocus) focusQuickAnchor()
     } else if (event.type === 'bubble-closed') {
       // 气泡已经收起（用户回答、被别的浮层顶掉、或提示被清除）。不还焦点：
       // 回答完该落到恢复出来的页面/标签上，由主进程的 `select()` 决定焦点。
@@ -714,7 +746,16 @@ onMounted(() => {
       // 飞窗里的「收藏夹」入口：锚点与开关都在外壳这边。
       void toggleQuick('bookmarks')
     } else if (event.type === 'history-requested') {
-      void openHistoryFlyout()
+      void openToolbarFlyout('history')
+    } else if (event.type === 'downloads-requested') {
+      void openToolbarFlyout('downloads')
+    } else if (event.type === 'download-started') {
+      if (toolbarView.value !== 'downloads') void openToolbarFlyout('downloads')
+    } else if (event.type === 'download-toolbar') {
+      receivedDownloadToolbar = true
+      downloadToolbar.value = event.state
+    } else if (event.type === 'download-completed') {
+      showDownloadCompletion(event.name)
     } else if (event.type === 'bookmark-editor-requested') {
       // 气泡里的「更多」：换到完整编辑器（锚点仍是星标）。
       void openQuick('bookmark-editor')
@@ -722,11 +763,15 @@ onMounted(() => {
     else if (event.type === 'overlay-prewarm') prewarmSharedOverlay()
     else if (event.type === 'failure') showToast(event.text)
   })
+  void window.baoDownloads.toolbar().then((state) => {
+    if (!receivedDownloadToolbar) downloadToolbar.value = state
+  }).catch(() => {})
   document.addEventListener('pointerdown', onShellPointerDown, true)
   window.addEventListener('resize', onShellResize)
 })
 onBeforeUnmount(() => {
   detachOverlay?.()
+  clearTimeout(downloadNoticeTimer)
   clearToast()
   barObserver?.disconnect()
   document.removeEventListener('pointerdown', onShellPointerDown, true)
@@ -870,11 +915,49 @@ function endWindowDrag(): boolean {
   return true
 }
 
+/**
+ * 鼠标按下标签时**不让它抢焦点**（2026-12-06，用户报告的"打开 DevTools 后标签页多两条浅紫竖条"）。
+ *
+ * 为什么必须这么做：标签标题是一颗真 `<button>`（为了键盘可达与 a11y），而按钮在鼠标按下时
+ * 会被浏览器聚焦。Chromium 的标签**根本不接受鼠标聚焦**——`Tab` 的
+ * `SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY)`（`tab.cc:295`）只在无障碍模式下可聚焦，
+ * 鼠标点标签从不给它焦点，焦点始终留在页面或地址栏。
+ *
+ * 一旦焦点落进标签按钮，`:focus-visible` 就变成"看最近一次输入"：
+ * - 鼠标点完马上按 F12 → 主进程在**页面视图**上处理按键并打开 DevTools，外壳文档收不到任何
+ *   键盘事件，所以外壳仍停在"鼠标模态"，这一刻没有环；
+ * - 关闭 DevTools 时焦点被交回外壳（`refreshPageSurface` 的还焦点、停靠切换等），外壳文档
+ *   收到一次 `focus` + 键盘模态判定重置，`:focus-visible` 变真，环就**冒出来了**
+ *   （2026-12-06 真实按键实测：`focusout`/`focusin` 各一次 → `fv=true`）。
+ * 环画在 `.tab-title` 上、`outline-offset: 1px` 超出按钮盒，而标签栏是
+ * `overflow-x: auto` 的滚动口、`.tab-title` 又撑满整个标签高度，于是左右两条竖边被裁掉，
+ * 只剩首尾两截——正是用户截图里那两道「浅紫色竖条」（色值 = `--stroke-focus-ring`
+ * `62% × #5940ac` 压在白底上 = `rgb(152,137,204)`，逐像素量过）。
+ *
+ * 做法与 Chrome 一致、代价最小：按下时 `preventDefault()` 掉"按下即聚焦"这一步，
+ * 并把已经落上去的焦点还回去（点在已聚焦的标签上时浏览器不会换焦点，需要显式 blur）。
+ * `click` 照常派发（实测 `preventDefault` 只影响聚焦，不影响 click），所以切换标签不受影响；
+ * 键盘用户走 Tab 到标签时仍然是普通聚焦，环照旧——a11y 不退化。
+ */
+function keepFocusOffTabs(event: PointerEvent): void {
+  if (event.button !== 0) return
+  // 关闭按钮与音量按钮是标签内**真正要接住点击**的控件：既不能 preventDefault（会吃掉
+  // 按下态与键盘焦点），也不能让按下顺带选中标签。
+  if ((event.target as HTMLElement | null)?.closest('.close-tab, .tab-audio')) return
+  event.preventDefault()
+  const focused = document.activeElement
+  // 只收自己这一处：地址栏/飞窗里的焦点不该被这一次按下顺手清掉。
+  if (focused instanceof HTMLElement && focused.closest('.tab')) focused.blur()
+}
+
 /** 拖出窗口（架构 §3「拖出窗口」）：指针捕获保证移出窗口后仍能拿到释放点。 */
 function startTabDrag(tab: BrowserTab, event: PointerEvent): void {
   suppressSelect = false
   if (event.button !== 0) return
-  if ((event.target as HTMLElement | null)?.closest('.close-tab')) return
+  // 音量按钮与关闭按钮一样不参与拖动：否则点它会被记成一次拖拽起点，
+  // 指针一越过阈值就把标签摘出去（`drag-detach`），用户只是想静音。
+  if ((event.target as HTMLElement | null)?.closest('.close-tab, .tab-audio')) return
+  keepFocusOffTabs(event)
   // 上一段"落位"动画还在跑就先把它们收尾：拖动中量布局（`getBoundingClientRect`）
   // 会把动画中间态一起量进去，落点会偏一个尾巴。
   finishSettleAnimations()
@@ -1224,7 +1307,8 @@ async function endTabDrag(event: PointerEvent): Promise<void> {
 }
 
 function selectTab(tab: BrowserTab, event: MouseEvent): void {
-  if ((event.target as HTMLElement | null)?.closest('.close-tab')) return
+  // 点音量按钮**不切标签**（模板上另有 `@click.stop`，这里是纵向的兜底守卫）。
+  if ((event.target as HTMLElement | null)?.closest('.close-tab, .tab-audio')) return
   if (suppressSelect) {
     suppressSelect = false
     return
@@ -1362,24 +1446,26 @@ onBeforeUnmount(() => {
           @contextmenu.prevent="run({ type: 'tab-menu', id: tab.id })"
         >
           <span v-if="index > 0" class="tab-separator" aria-hidden="true"></span>
-          <button
-            type="button"
-            class="tab-title"
-            :aria-pressed="tab.id === active?.id"
-            :aria-busy="tab.loading"
-            :title="tab.title"
-          >
+          <!--
+            图标槽（Chromium 的"标签图标"，16px）。抽成独立元素而不是留在标题按钮里，
+            是为了让音量按钮能作为**兄弟**插在它右边：
+            - HTML 不允许 `<button>` 嵌 `<button>`，而 `.tab-title` 本身就是按钮；
+            - `.tab` 是 flex 容器，图标/音量/标题/× 四件平级排列，
+              "图标 → 标题"的 8px 间距由 `.tab-lead` 的 margin 承担（等价于 Chromium 的
+              `TAB_PRE_TITLE_PADDING`），音量按钮只是插进这一格，不改变其它元素的顺序。
+          -->
+          <span class="tab-lead" aria-hidden="true">
             <!--
               加载中：Chromium 的转圈（throbber）**顶替**图标——加载完再把图标放回来。
               数值照抄 `ui/gfx/paint_throbber.cc`：弧最大 270°、伸长期 667ms、整圈 1568ms、
               2dp 描边、缓动 cubic-bezier(.4, 0, .2, 1)（滚动约定见下方 CSS）。
             -->
-            <svg v-if="tab.loading" class="site-icon throbber" viewBox="0 0 50 50" aria-hidden="true">
+            <svg v-if="tab.loading" class="site-icon throbber" viewBox="0 0 50 50">
               <circle class="throbber-arc" cx="25" cy="25" r="20" />
             </svg>
-            <span v-else-if="tab.internal === 'settings'" class="site-icon settings-icon" aria-hidden="true"><ShellIcon name="gear" /></span>
+            <span v-else-if="tab.internal === 'settings'" class="site-icon settings-icon"><ShellIcon name="gear" /></span>
             <!-- 收藏夹管理页也是内部页：给它的图标（与工具栏那颗「收藏夹」同一个图形）。 -->
-            <span v-else-if="tab.internal === 'favorites'" class="site-icon settings-icon" aria-hidden="true"><ShellIcon name="bookmarks" /></span>
+            <span v-else-if="tab.internal === 'favorites'" class="site-icon settings-icon"><ShellIcon name="bookmarks" /></span>
             <!--
               站点图标：有就画（Chromium 的 tab favicon，16px），没有才退回通用页形。
             -->
@@ -1388,17 +1474,48 @@ onBeforeUnmount(() => {
               class="site-icon favicon"
               :src="tab.favicon"
               alt=""
-              aria-hidden="true"
             >
-            <span v-else class="glyph page site-icon" aria-hidden="true"></span>
+            <span v-else class="glyph page site-icon"></span>
+          </span>
+          <!--
+            音量按钮：标签在出声、或用户手动静音过时出现（两者都无声就整个不存在，
+            与 Chromium 的 `TabAlertIndicatorButton` 一致）。
+            位置：在 favicon **右边**，Chromium 在这里放的是"标签提示指示器"那一格。
+            点它只发 `tab.mute`，**不切标签**（后台标签被吵到，一点就该静音而不是把人拽走），
+            所以按下/点击都要 `stop`，主进程那三处 `.close-tab` 守卫也把它算进去。
+          -->
+          <button
+            v-if="tab.muted || tab.audible"
+            type="button"
+            class="tab-audio"
+            :class="{ off: tab.muted }"
+            :aria-pressed="tab.muted"
+            :aria-label="tab.muted ? `取消静音：${tab.title}` : `静音标签页：${tab.title}`"
+            :title="tab.muted ? '取消静音' : '静音标签页'"
+            @pointerdown.stop
+            @click.stop="run({ type: 'mute', id: tab.id })"
+          >
+            <!-- 静音：喇叭 + 小 ×；出声：喇叭 + 声波。两段常驻，靠 CSS 切换，避免重建节点。 -->
+            <svg class="audio-on" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+              stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8.4 2.6v10.8L5.1 10.5H2.4V5.5h2.7L8.4 2.6Z" fill="currentColor" stroke="none" />
+              <path d="M10.5 5.6a3.9 3.9 0 0 1 0 4.8M12.4 3.9a6.4 6.4 0 0 1 0 8.2" />
+            </svg>
+            <svg class="audio-off" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+              stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8.4 2.6v10.8L5.1 10.5H2.4V5.5h2.7L8.4 2.6Z" fill="currentColor" stroke="none" />
+              <path d="m10.7 6.4 2.9 3.2m0-3.2-2.9 3.2" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="tab-title"
+            :aria-pressed="tab.id === active?.id"
+            :aria-busy="tab.loading"
+            :title="tab.title"
+          >
             <span v-if="!tab.pinned" class="tab-label">{{ tab.title }}</span>
             <span v-if="tab.keepAwake" class="awake-mark" aria-hidden="true" title="保持活跃（不自动休眠）"></span>
-            <span v-if="tab.muted" class="muted-mark" aria-hidden="true">
-              <svg viewBox="0 0 16 16">
-                <path d="M8.6 2.6v10.8L5.3 10.5H2.6V5.5h2.7L8.6 2.6Z" fill="currentColor" />
-                <path d="m10.6 6.2 3 3.6m0-3.6-3 3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
-            </span>
           </button>
           <button
             v-if="!tab.pinned"
@@ -1406,7 +1523,7 @@ onBeforeUnmount(() => {
             class="icon-button close-tab"
             :aria-label="`关闭标签页：${tab.title}`"
             @click="run({ type: 'close', id: tab.id })"
-          ><span class="glyph cross" aria-hidden="true"></span></button>
+          ><span class="close-glyph" aria-hidden="true"></span></button>
         </div>
       </div>
       <div ref="addTabSlot" class="add-tab-slot">
@@ -1477,18 +1594,47 @@ onBeforeUnmount(() => {
         title="收藏夹"
         @click="toggleQuick('bookmarks')"
       ><ShellIcon name="bookmarks" /></button>
-      <!-- 与 Edge 一致：从快捷设置打开历史后才临时出现，飞窗关闭时一起收起。 -->
+      <span
+        v-if="downloadCompletionName"
+        class="download-completion-notice"
+        role="status"
+        :title="downloadCompletionName"
+      ><ShellIcon name="check" /><span>下载已完成 · {{ downloadCompletionName }}</span></span>
       <button
         v-if="historyButtonVisible"
         ref="historyRoot"
         type="button"
-        class="icon-button history-button selected"
+        class="icon-button history-button"
         :aria-expanded="quickOpen && quickView === 'history'"
         aria-haspopup="dialog"
         aria-label="历史记录"
         title="历史记录 (Ctrl+H)"
-        @click="toggleHistoryFlyout"
+        @click="toggleQuick('history')"
       ><ShellIcon name="history" /></button>
+      <button
+        v-if="downloadsButtonVisible"
+        ref="downloadsRoot"
+        type="button"
+        class="icon-button downloads-button"
+        :aria-expanded="quickOpen && quickView === 'downloads'"
+        aria-haspopup="dialog"
+        aria-label="下载"
+        :aria-description="downloadToolbarDescription"
+        :title="downloadToolbarDescription ?? '下载'"
+        @click="toggleQuick('downloads')"
+      >
+        <ShellIcon name="download" />
+        <span
+          v-if="downloadToolbar.active"
+          class="download-progress-ring"
+          :class="{ 'is-indeterminate': downloadToolbar.percent === null && !downloadToolbar.paused }"
+          :style="{ '--download-percent': String(downloadToolbar.percent ?? 24) + '%' }"
+          aria-hidden="true"
+        />
+        <span v-if="downloadToolbar.completed" class="download-complete-badge" aria-hidden="true">
+          <ShellIcon name="check" />
+        </span>
+      </button>
       <!-- 引擎按钮：与齿轮同一尺寸/同一套 hover，图标表示当前引擎，点击展开飞窗。
            内部页禁用（灰）而不是隐藏——隐藏会让工具栏宽度随标签来回变。 -->
       <button
@@ -1604,19 +1750,52 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 
 .titlebar {
   display: flex;
+  /*
+   * 标签栏**不再留底部内距**：标签的底脚要一直连到工具栏，中间不能断开。
+   *
+   * 2026-12-06 第一版给了 `padding-block-end: 5px` 想把标签顶到留白 4 的位置，
+   * 副作用是标签在 y=35 就结束、工具栏从 40 开始，中间那 5px 露出标签栏底色 ——
+   * 选中标签的白色因此被切断，看上去像"下方开了个口"。
+   *
+   * 正确做法（Edge 实测）：标签栏整条 0..40 都归标签，标签本体 4..35、**底脚 35..40**
+   * 接着白色一路铺到工具栏。所以底部不留内距，改由 `.tab` 自己在下方多画 5px 的脚。
+   */
   align-items: center;
   height: var(--tab-bar-height);
   padding-inline: 0 calc(100vw - env(titlebar-area-width, calc(100vw - 144px)) + 36px);
-  background: var(--surface-window);
+  /*
+   * 底色取**标签栏专用**的那一档（2026-12-06），不用 `--surface-window`：
+   * Edge 的标签栏底比窗口外框亮一档，标签（纯白）与它差 11，那圈窄留白才读得出
+   * "嵌在条里"。窗口外框底色另有用途（标题栏右侧窗口按钮区），不跟着变。
+   */
+  background: var(--surface-tab-strip, var(--surface-window));
   -webkit-app-region: drag;
   user-select: none;
 }
 
+/*
+ * 标签条容器**不留左右内距**。
+ *
+ * 出处：Chromium 里 `+` 是 `tab_strip_view` 的**直接兄弟节点**，两者装在同一个
+ * `FlexLayout` 里、不设任何间隙（`horizontal_tab_strip_region_view.cc:773,800`），
+ * 所以 `+` 的盒子左缘就是最后一个标签的盒子右缘；第一个标签的盒子 x = 0
+ * （`unpinned_tab_container_view_layout.cc:183` 的 `int x = collection.leading_padding`）。
+ *
+ * 原来这里写 `padding-inline: var(--tab-foot)`（12），那是给"选中态轮廓外扩 12"留的位置。
+ * 2026-12-06 把轮廓收回盒内之后（Chromium 的 `tab_left = left + extension` 本来就画在盒内），
+ * 这 12 就变成了纯空白：左边多一截、`+` 也离标签远了一截。
+ */
 .tabs {
   display: flex;
-  align-self: end;
-  padding-inline: var(--tab-foot);
-  scroll-padding-inline: var(--tab-foot);
+  /*
+   * 撑满标签栏整条高度（40），让标签**贴底**对齐、并把自己向下延伸到底边。
+   *
+   * 为什么不是 `align-self: end` + 固定高：那样 `.tabs` 只有标签本体那么高（31），
+   * 下面 5px 会露标题栏底色，选中标签的白色被切断（2026-12-06 用户反馈
+   * "下方开口非常奇怪，根本没开到工具栏那里"）。Edge 的标签白色是一路铺到工具栏的。
+   */
+  align-self: stretch;
+  align-items: flex-end;
   min-width: 0;
   width: max-content;
   overflow-x: auto;
@@ -1632,7 +1811,14 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   flex: 0 1 var(--tab-width);
   min-width: var(--tab-min-width);
   width: var(--tab-width);
-  height: var(--tab-height);
+  /*
+   * 高度 = 本体 31 + 底脚 5 = 36，再由 `.tabs` 的 `align-items: flex-end` 贴到标签栏
+   * 底边。上沿因此落在 40 − 36 = **4**，与 Edge 的"顶边留白 4"一致。
+   *
+   * 底脚这 5 是标签自己的（不是标签栏底色）：`.tab.selected::after` 的 clip-path 从
+   * 100% 处收弧，那段弧正好落在这里，白色因此**连续不断**地接到工具栏。
+   */
+  height: calc(var(--tab-height) + var(--tab-strip-pad-bottom));
   /*
    * 左右内距 = Chromium 的 `GetContentsInsets()` 水平值 20（底角 12 + `TAB_HORIZONTAL_PADDING` 8）。
    *
@@ -1660,8 +1846,6 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
  * Chromium 也是分开的：`GetStandardWidth()` 给盒宽、`GetTabOverlap()` 给步进。
  */
 .tab + .tab { margin-inline-start: calc(-1 * var(--tab-overlap)); }
-
-.tab:hover { background: var(--surface-hover); }
 
 /*
  * 标签之间的小竖线：选中/悬停时让位（Edge、Chrome 同款处理）。
@@ -1713,56 +1897,91 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   background: transparent;
 }
 
+/* 底部曲线在工具栏上沿水平收尾。两层共用端点，描边沿底角渐隐。 */
 .tab.selected::before,
-.tab.selected::after {
-  /* One contour for the sides and feet keeps the open bottom free of seams. */
+.tab.selected::after,
+.tab:hover::after {
   --inset: 0px;
   --side: calc(var(--tab-foot) + var(--inset));
-  --foot-radius: calc(var(--tab-foot) + var(--inset));
+  --foot-start: calc(100% - var(--tab-foot));
+  /* 用三次贝塞尔曲线近似四分之一圆。 */
+  --foot-control: calc(var(--tab-foot) * .5523);
   --top-radius: calc(var(--tab-radius) - var(--inset));
   --top-join: calc(var(--tab-foot) + var(--tab-radius));
 
   position: absolute;
   z-index: -1;
-  /*
-   * 只向上外扩 1px（描边），左右**不出盒子**。
-   *
-   * 出处：Chromium 的标签路径整体画在 view bounds 之内 —— `tab_left = left + extension`、
-   * `tab_right = right - extension`（`horizontal_tab_style_views.cc:198-203`），其中
-   * `extension` 就是底角 12。也就是说那两个 12 宽的"底脚"是**从盒宽里占的**，不是画到
-   * 盒子外面（这正是 `GetStandardWidth = kTabWidth(232) + 2×12` 的由来）。
-   *
-   * 原来是 `inset: -1px calc(-1*(12px+1px)) 0`，左右各外扩 12 —— 压盖一加，多出来的
-   * 12 就正好盖住左邻的关闭按钮（实测第 3 个标签被盖 10.33 px）。现在收回盒内。
-   */
-  inset: calc(-1 * var(--shell-stroke)) 0 0;
+  inset: 0;
   pointer-events: none;
   background: var(--tab-outline, var(--stroke-divider));
   content: "";
   clip-path: shape(
-    from 0 calc(100% + var(--inset)),
-    arc to var(--side) calc(100% - var(--tab-foot)) of var(--foot-radius) ccw,
+    from 0 100%,
+    curve to var(--side) var(--foot-start) with
+      var(--foot-control) 100% / var(--side) calc(var(--foot-start) + var(--foot-control)),
     line to var(--side) var(--tab-radius),
     arc to var(--top-join) var(--inset) of var(--top-radius) cw,
     hline to calc(100% - var(--top-join)),
     arc to calc(100% - var(--side)) var(--tab-radius) of var(--top-radius) cw,
-    line to calc(100% - var(--side)) calc(100% - var(--tab-foot)),
-    arc to 100% calc(100% + var(--inset)) of var(--foot-radius) ccw,
+    line to calc(100% - var(--side)) var(--foot-start),
+    curve to 100% 100% with
+      calc(100% - var(--side)) calc(var(--foot-start) + var(--foot-control)) / calc(100% - var(--foot-control)) 100%,
     close
   );
 }
 
+.tab:not(.selected):hover::after { background: var(--surface-hover); }
+
 .tab.selected::after {
+  /* 非整数缩放时保留约一个物理像素的描边。 */
   --inset: var(--shell-stroke);
   background: var(--surface-toolbar);
+}
+
+/* 1.25x（125% 缩放）：1 CSS px = 1.25 物理像素 → 取 0.8px = 1 物理像素 */
+@media (min-resolution: 1.25dppx) and (max-resolution: 1.4999dppx) {
+  .tab.selected::after { --inset: 0.8px; }
+}
+/* 1.5x（150% 缩放，最常见）：1 CSS px = 1.5 物理像素 → 取 0.6667px = 1 物理像素 */
+@media (min-resolution: 1.5dppx) and (max-resolution: 1.7499dppx) {
+  .tab.selected::after { --inset: 0.6667px; }
+}
+/* 1.75x（175% 缩放）：1 CSS px = 1.75 物理像素 → 取 0.5714px = 1 物理像素 */
+@media (min-resolution: 1.75dppx) and (max-resolution: 1.9999dppx) {
+  .tab.selected::after { --inset: 0.5714px; }
+}
+
+/*
+ * 标签的键盘焦点环：**画在标签上、向内收**，不画在里面的 `.tab-title` 按钮上。
+ *
+ * 为什么（2026-12-06，用户报告"打开 DevTools 后标签页多两条浅紫色竖条"）：
+ * `.tab-title` 撑满整个标签高度（`height: 100%`），而它的父级 `.tabs` 是
+ * `overflow-x: auto` 的滚动口——环只向上外扩 1px，纵向被滚动口裁掉，左右两条竖边就只剩
+ * 上下各一小截，看着像凭空多出两道紫竖条。全站的 `button:focus-visible`
+ * （`outline-offset: 1px`，画在控件外侧）对"贴着裁剪边界的高按钮"本来就不成立。
+ *
+ * 改成 Chrome 对标签的表达（`Tab::SetFocusBehavior(ACCESSIBLE_ONLY)` + FocusRing 按
+ * `TabStyle::kHighlight` 路径画）：环跟随标签自身的圆角轮廓、向内 2px，天然落在滚动口内。
+ * 这也让环的形状和选中态轮廓（`.tab.selected::before`）保持同一套轮廓。
+ *
+ * 只改焦点环的形状，不动"鼠标不该出环"这条：`pointerdown` 不抢焦点见 `keepFocusOffTabs()`，
+ * 所以鼠标点标签仍然没有环，Tab 到标签仍然有环（a11y 不退化）。
+ */
+.tab-title:focus-visible { outline: none; }
+.tab:has(.tab-title:focus-visible) {
+  outline: 2px solid var(--stroke-focus-ring);
+  outline-offset: -2px;
 }
 
 .tab-title {
   display: flex;
   align-items: center;
   /*
-   * 图标与标题的间距：Chromium 的 `TAB_PRE_TITLE_PADDING` = 8，是「图标右缘 → 标题左缘」
-   * 的距离（`tab.cc:612` 的 `after_favicon`）。放在 flex 的 gap 上正好等价。
+   * 图标与标题的间距**不再挂在这里**：favicon 已经搬到 `.tab-lead`（`.tab-title` 的兄弟），
+   * 所以 `.tab-title` 里现在只有标题文字和「保持活跃」小圆点。间距由 `.tab-lead` 的
+   * `margin-inline-end` 承担，视觉结果与 Chromium 的 `TAB_PRE_TITLE_PADDING` = 8
+   * （「图标右缘 → 标题左缘」，`tab.cc:612` 的 `after_favicon`）相同 ——
+   * 但**必须落在 `.tab-lead` 上**：音量按钮要插在图标右边，它得继承这份间距。
    */
   gap: var(--space-s);
   flex: 1;
@@ -1776,6 +1995,24 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
    */
   padding: 0;
   border-radius: var(--tab-radius) 0 0 0;
+}
+
+/*
+ * 图标槽：16px 的站点图标 + 右侧 8px 间距（Chromium 的 `TAB_PRE_TITLE_PADDING`）。
+ *
+ * 为什么要单独一层、而不是让 `.tab` 直接用 `gap`：`.tab` 的内距是**精确对齐**
+ * `GetContentsInsets()` 的结果（20），且 20 必须 > 压盖 18，否则关闭按钮会被右邻盖住
+ * （见 `tokens.css` 的 `--tab-inset`）。给 `.tab` 加 `gap` 会让关闭按钮整体左移 8，
+ * 把这套对齐关系全部带偏；而把间距挂在图标槽上，"图标 → 音量 → 标题"三段各按需取用，
+ * 关闭按钮的位置一点不动。
+ */
+.tab-lead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-inline-end: var(--space-s);
 }
 
 /*
@@ -1851,22 +2088,113 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 /* 齿轮：打开时保持按下色，与飞窗形成「同一块」的视觉延续。 */
 .gear-button { margin-inline-start: 2px; }
 .gear-button[aria-expanded='true'] { color: var(--text-primary); background: var(--surface-pressed); }
+.downloads-button { position: relative; }
+.downloads-button[aria-expanded='true'] { color: var(--text-primary); background: var(--surface-pressed); }
+.download-progress-ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(var(--accent-strong) var(--download-percent), var(--stroke-divider) 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 0);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .download-progress-ring.is-indeterminate { animation: download-ring-turn 1s linear infinite; }
+}
+@keyframes download-ring-turn {
+  to { transform: rotate(1turn); }
+}
+.download-complete-badge {
+  position: absolute;
+  inset-inline-end: 2px;
+  inset-block-end: 2px;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #167540;
+  color: #fff;
+  pointer-events: none;
+}
+.download-complete-badge svg { width: 9px; height: 9px; }
+.download-completion-notice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(28vw, 180px);
+  padding: 3px 7px;
+  border-radius: var(--button-radius);
+  background: var(--surface-hover);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.download-completion-notice svg { flex: none; width: 13px; height: 13px; }
+.download-completion-notice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 关闭按钮常驻：不做 hover/选中才淡入，位置在布局里本来就占着，视觉上不再让位。 */
-.close-tab { width: 22px; height: 22px; }
+.close-tab { width: var(--close-button-size); height: var(--close-button-size); }
 
 /* 固定标签（架构 §3「标签操作」）：只留站点图标，排在最左，没有关闭按钮。 */
 .tab.pinned { flex: 0 0 auto; min-width: 0; width: 44px; }
 .tab.pinned .tab-title { padding: 0; justify-content: center; border-radius: calc(var(--tab-radius) - var(--inset)); }
-.tab.pinned .muted-mark { position: absolute; right: 7px; bottom: 5px; }
+/*
+ * 固定标签只有 44 宽、右侧还要被右邻压掉 18（`--tab-overlap`），
+ * 实际可交互宽度只剩 26 —— 塞不下「favicon + 音量」两件 16px 的东西
+ * （2026-12-06 真实应用实测：第二个图标的中心点会被右邻标签接住）。
+ * 所以这里改成**顶替**：有音频活动时 favicon 让位，同一时刻只画一个图标。
+ * 这也是 Chromium 在窄标签上的做法（`TabAlertIndicatorButton` 覆盖图标区域）。
+ *
+ * 顶替态还要解决对齐（2026-12-06 实测）：固定标签的内距仍是 20/20，内容盒只有 2 宽，
+ * favicon 是靠**溢出居中**画出来的（`.tab-title` 撑满内容盒 + `justify-content: center`）。
+ * 而音量按钮是 `.tab-title` 的兄弟，默认会被推到 x=20.7 —— 跑到左底脚的空白里去了。
+ * 所以顶替时必须让音频按钮接过"溢出居中"这个角色：隐藏空标题、让 `.tab` 自己居中。
+ */
+.tab.pinned .tab-audio { margin-inline-end: 0; }
+.tab.pinned:has(.tab-audio) { justify-content: center; }
+.tab.pinned:has(.tab-audio) .tab-lead { display: none; }
+.tab.pinned:has(.tab-audio) .tab-title { display: none; }
 
-/* 静音标记：与站点图标同色的喇叭加斜杠。 */
-.muted-mark { display: inline-flex; align-items: center; color: var(--text-secondary); }
 /* 保持活跃标记：一个小圆点，不抢标题长度。 */
 .awake-mark { width: 6px; height: 6px; border-radius: 50%; background: var(--engine-accent); opacity: .75; flex: none; }
 /* 已休眠：标题弱化，点击即唤醒。 */
 .tab.sleeping .tab-label { opacity: .55; }
-.muted-mark svg { width: 12px; height: 12px; }
-.tab.selected .muted-mark { color: var(--brand-stroke); }
+
+/*
+ * 音量按钮：16px 的图形 + 命中区靠 20×20 的外扩补足（16px 的点击目标太小）。
+ *
+ * 位置在 `.tab-lead` 之后、`.tab-title` 之前，`margin-inline-end` 8 让「音量 → 标题」
+ * 与「favicon → 标题」同为 `TAB_PRE_TITLE_PADDING`。
+ *
+ * 不用全局 `button:focus-visible`（`outline-offset: 1px`，画在控件外侧）：`.tabs` 是
+ * `overflow-x: auto` 的滚动口，外扩的环会越过上下边界被裁成两截 —— 与 2026-12-06
+ * 标签焦点环那次的坑同源。所以这里向内收。
+ */
+.tab-audio {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-inline-end: var(--space-s);
+  padding: 0;
+  border-radius: 3px;
+  color: var(--text-secondary);
+  /* 命中区外扩 2px：视觉仍是 16，可点范围 20。 */
+  outline-offset: -2px;
+}
+.tab-audio:hover { color: var(--text-primary); background: var(--surface-hover); }
+.tab-audio:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: -2px; }
+.tab-audio svg { width: 16px; height: 16px; }
+/* 两段图标常驻、只切显示：避免状态翻转时重建节点导致闪一下。 */
+.tab-audio .audio-off { display: none; }
+.tab-audio.off .audio-on { display: none; }
+.tab-audio.off .audio-off { display: block; }
+.tab.selected .tab-audio { color: var(--brand-stroke); }
+/* 出声但没静音时悬停 → 预览「点了会静音」（Chrome/Edge 同款暗示）。 */
+.tab-audio:not(.off):hover .audio-on { display: none; }
+.tab-audio:not(.off):hover .audio-off { display: block; }
+
 .tab:not(.selected) .close-tab:hover {
   color: var(--text-primary);
   background: var(--surface-pressed);
@@ -1875,14 +2203,38 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 .add-tab-slot {
   display: grid;
   align-items: center;
+  /*
+   * 与标签一样贴标签栏底边（`.tabs` 现在是 `align-self: stretch` + `flex-end`），
+   * 槽位高度取标签的完整高度（本体 + 底脚），图标垂直居中后才与关闭按钮同一条线。
+   */
   align-self: end;
+  margin-block-end: var(--tab-strip-pad-bottom);
   flex: none;
   height: var(--tab-height);
   /*
-   * Chromium 142 的 NTB 同样是 28px，位置由 12px 标签底角与 6px strip padding
-   * 共同计算。这里的标签脚更小，回收半个脚宽即可；完整回收会让图标贴住轮廓。
+   * 压进最后一个标签的**右底脚区域**半个脚宽，让可见空隙只有 6。
+   *
+   * 盒子关系先摆清楚：标签盒宽 256，其中左右各 12 是"底脚"区域（`--tab-foot`）。
+   * 底脚在上半截是**空的**（形状在这里向内收成圆弧，见 `.tab.selected::after` 的
+   * clip-path），所以把 `+` 的左缘放到盒子右缘 − 6，视觉上不会碰到标签内容。
+   *
+   * 为什么要压这一下：`.tabs` 右缘 == 最后一个标签的**盒子**右缘，而用户看到的是
+   * 标签的**可见主体**右缘（盒子右缘 − 12）。不压的话 + 离主体有 12，看着"不够近"。
+   *
+   * 实测对照（都以"可见主体右缘"为基准，100% 缩放）：
+   *
+   * | 项 | Edge 158 | Chrome 158 | 我们（压之前） |
+   * | --- | --- | --- | --- |
+   * | `+` 字形左缘 → 主体右缘 | 14 | 16 | 18 |
+   * | `+` 按钮盒左缘 → 主体右缘 | ~6.5 | ~6.5 | 12 |
+   *
+   * Edge/Chrome 都是 6.5 左右 —— 也就是两家都从标签盒右缘往里让了约 5.5，和我们
+   * "半个脚宽（6）"是同一个量级。所以取 `-6px`。
+   *
+   * 垂直方向不用管：`.add-tab-slot` 与 `.tab` 都是 `height: var(--tab-height)` +
+   * `align-items: center`，实测两侧按钮中心都在 23.83，天然对齐。
    */
-  margin-inline-start: -2px;
+  margin-inline-start: calc(-1 * var(--tab-foot) / 2);
   border-block-start: var(--shell-stroke) solid transparent;
 }
 .add-tab { width: var(--new-tab-button-size); height: var(--new-tab-button-size); }
@@ -1895,11 +2247,8 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   height: 16px;
 }
 .glyph::before, .glyph::after { position: absolute; content: ""; }
-.glyph.plus::before, .glyph.cross::before { inset: 7px 2px; background: currentColor; }
-.glyph.plus::after, .glyph.cross::after { inset: 2px 7px; background: currentColor; }
-.glyph.cross { width: 14px; height: 14px; transform: rotate(45deg); }
-.glyph.cross::before { inset: 6px 2px; }
-.glyph.cross::after { inset: 2px 6px; }
+.glyph.plus::before { inset: 7px 2px; background: currentColor; }
+.glyph.plus::after { inset: 2px 7px; background: currentColor; }
 .glyph.arrow::before { top: 7px; left: 2px; width: 12px; border-top: 1.5px solid; }
 .glyph.arrow::after {
   top: 4px;
@@ -1921,7 +2270,11 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   align-items: center;
   gap: var(--nav-gap);
   height: var(--toolbar-height);
-  /* Chromium 的 `TOOLBAR_INTERIOR_MARGIN` 水平 5（垂直 6，已经算在 46 里了）。 */
+  /*
+   * 水平内距 5（Chromium 的 `TOOLBAR_INTERIOR_MARGIN` 水平值）。
+   * 垂直方向不再给 padding：地址栏 / 按钮都是 32、工具栏 40，上下各 4 由居中自然得到
+   * （2026-12-06 向 Edge 看齐，Chromium 原来是 34 控件 + 6×2 内距 = 46）。
+   */
   padding: 0 5px;
   background: var(--surface-toolbar);
   border-bottom: var(--shell-stroke) solid var(--stroke-divider);
@@ -2047,7 +2400,7 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 /* 收藏夹按钮：与引擎/齿轮同一套 32×32 图标按钮，排在地址栏右侧第一个。 */
 .bookmarks-button { margin-inline-start: 2px; }
 .bookmarks-button[aria-expanded='true'] { color: var(--text-primary); background: var(--surface-pressed); }
-.history-button.selected {
+.history-button[aria-expanded='true'] {
   color: var(--accent-strong);
   background: var(--surface-selected);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);

@@ -124,6 +124,10 @@ async function openHistory(): Promise<void> {
   await window.baoOverlay.openHistory()
 }
 
+async function openDownloads(): Promise<void> {
+  await window.baoOverlay.openDownloads()
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return
   event.preventDefault()
@@ -166,7 +170,8 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 
 <template>
   <div class="quick-frame" @keydown="onKeydown">
-    <section id="quick-settings" ref="panel" class="quick overlay-card" :data-kind="props.kind" role="dialog" aria-label="快捷设置">
+    <section id="quick-settings" ref="panel" class="quick overlay-card overlay-menu" :data-kind="props.kind" role="dialog" aria-labelledby="quick-settings-title">
+      <h2 id="quick-settings-title" class="overlay-title">快捷设置</h2>
       <p class="overlay-label">主题</p>
       <div class="quick-theme" role="radiogroup" aria-label="主题">
         <button
@@ -213,11 +218,13 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
       <p v-if="error" class="overlay-error" role="status">{{ error }}</p>
 
       <div class="overlay-divider" role="presentation"></div>
-      <!-- 三行都是直接动作（历史飞窗 / 收藏夹飞窗 / 设置页），不是展开子菜单，
-           所以不画 `>` —— 那个箭头会让人以为还要再展开一层。 -->
       <button type="button" class="overlay-row footer" @click="openHistory">
         <span class="lead-icon"><ShellIcon name="history" /></span>
         <span>历史记录</span>
+      </button>
+      <button type="button" class="overlay-row footer" @click="openDownloads">
+        <span class="lead-icon"><ShellIcon name="download" /></span>
+        <span>下载</span>
       </button>
       <button type="button" class="overlay-row footer" @click="openBookmarks">
         <span class="lead-icon"><ShellIcon name="star" /></span>
@@ -273,7 +280,6 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   padding: 4px 7px;
   border-radius: 7px;
   color: var(--text-secondary);
-  font-size: 12px;
   white-space: nowrap;
 }
 .quick .theme-option:hover:not(:disabled):not([aria-checked='true']) { background: var(--surface-hover); }

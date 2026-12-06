@@ -208,10 +208,10 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 
 <template>
   <div class="hub-frame" @keydown="onKeydown">
-    <section id="bookmarks-panel" ref="panel" class="quick overlay-card hub" role="dialog" aria-label="收藏夹">
+    <section id="bookmarks-panel" ref="panel" class="quick overlay-card overlay-menu hub" role="dialog" aria-label="收藏夹">
       <h2 class="overlay-title">
         <span>收藏夹</span>
-        <span v-if="total" class="hub-count">{{ total }}</span>
+        <span v-if="total" class="hub-count overlay-meta">{{ total }}</span>
       </h2>
       <div class="overlay-divider" role="presentation"></div>
 
@@ -299,7 +299,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   display: flex;
   align-items: flex-start;
 }
-.hub-count { font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.hub-count { font-variant-numeric: tabular-nums; }
 
 /* 列表封顶滚动：收藏夹可以是几百条，但飞窗不该长成一整屏（与设置页规则列表同一做法）。 */
 .hub-lists { max-height: 340px; overflow-y: auto; scrollbar-gutter: stable; }
@@ -315,8 +315,6 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   border-radius: 7px;
 }
 .hub-row:hover { background: var(--surface-hover); }
-/* 两个永久根是"文件夹行"：加粗一点，和里面的条目区分开。 */
-.hub-row.root .row-title { font-weight: 600; }
 .row-chevron {
   display: grid;
   place-items: center;
@@ -337,7 +335,6 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 .row-title {
   min-width: 0;
   text-align: start;
-  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -362,7 +359,6 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   padding: 0 8px;
   border-radius: 7px;
   text-align: start;
-  font-size: 12px;
   color: var(--accent-strong);
 }
 .hub-manage:hover:not(:disabled) { background: var(--surface-hover); }

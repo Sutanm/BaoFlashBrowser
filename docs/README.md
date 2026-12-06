@@ -31,6 +31,9 @@
 | 内核版本与补丁 | [`kernel/README.md`](kernel/README.md) §0 | **现行** | 「现在装的是哪个内核」只看 §0 与 `runtime-manifest.json`；只登记已验证补丁 |
 | Stage3D 崩溃（页面已停止响应） | [7k7k 皮卡堂 SharedImage 引用计数报告](reports/2026-12-06-7k7k-stage3d-sharedimage-refcount.md) · [内核补丁 0003-156](kernel/0003-156-shared-image-refcount-on-layer-teardown.patch) | **已修复（2026-12-06）** | 156 的 `TransferableResource` 持有 `ClientSharedImage`，摘图层不清 `committed_texture_` → `CHECK(HasOneRef())` 崩；只在「3D 图层销毁后重建」时触发，单页跑到尾的游戏验收碰不到 |
 | 标签栏几何（盒宽 / 步进 / 压盖） | [标签压盖报告](reports/2026-12-06-tab-overlap.md) · [Chrome 尺寸对齐](reports/2026-11-26-chrome-metrics-favicon.md) | **已修复（2026-12-06）** | 256 是**盒宽**（`GetStandardWidth`）；Chromium 还有 `GetTabOverlap()=18`，**步进 238**。连带 `--tab-inset: 20`（> 压盖，否则关闭按钮被盖）、选中态轮廓不出盒、分隔线内缩 8；`insertionIndex` 的候选位按"摘掉被拖项后的布局"算 |
+| 外壳三行 chrome 的紧凑度 | [向 Edge 看齐报告](reports/2026-12-06-chrome-compact-edge.md) | **现行（2026-12-06 改口径）** | 用「照抄 Chromium 41/46」**改为跟 Edge 40/40**：标签顶边留白 4、标签高 31、地址栏 32，页面视图 y **87 → 80**。用户决策：接受偏离 Chromium 基线换取紧凑 |
+| 标签的焦点环（"两条浅紫竖条"） | [标签焦点环报告](reports/2026-12-06-tab-focus-ring.md) | **已修复（2026-12-06）** | 不是多出元素，是**环被裁掉大半**：鼠标点标签会把焦点留在 `.tab-title` 上，开关 DevTools 时外壳重获焦点使 `:focus-visible` 变真，而环画在撑满标签高度的按钮上、向外扩 1px，被 `overflow-x: auto` 的标签栏裁掉上下横边。修法：`pointerdown` 不让标签抢焦点（对齐 `Tab::SetFocusBehavior(ACCESSIBLE_ONLY)`）+ 环改画在 `.tab` 上向内 2px |
+| 标签右键菜单的开关项怎么写 | [菜单勾选项报告](reports/2026-12-06-tab-menu-checkbox.md) | **已修复（2026-12-06）** | 约定只有一条：**文案 = 状态名（恒定不翻转），对钩 = 该状态此刻开着**。修前「保持活跃」是唯一的勾选项、文案却翻成对偶动作（勾着写「允许自动休眠」），同一行同时表达"现在是什么"和"点下去会变成什么"，只能二选一猜。现在固定/静音/保持活跃三颗开关一律按这条画 |
 | 内核演进策略 | [ADR-0006](adr/0006-kernel-baseline-e45-156.md) · [移植系列](reports/port/README.md) | **现行** | PPAPI Flash 已抽为独立抽象层，跟进新版时按需适配 API 与行为差异。138 → 150 的[早期可行性评估](specs/2026-11-15-forward-version-feasibility.md)留作历史 |
 | Electron 45.5 → 45.6 | [运行时与升级状态](kernel/README.md#0-当前运行时唯一权威数值) | **已切换** | 自编译运行时和应用的 npm Electron 依赖均已切换到 45.6.1 |
 | 上游 API 原文 | [`api/web-contents.md`](api/README.md) | 参考 | Electron `webContents` 原文快照；判断「这个 API 在哪一版有、签名是什么」先查这里，再回代码核对 |
@@ -157,6 +160,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | [`discussions/2026-11-25-electron-patch-backport-audit.md`](discussions/2026-11-25-electron-patch-backport-audit.md) | 上游 Electron 修复回拣的 A/B/C/D 分级 |
 | [`discussions/2026-11-25-hard-problems-solution-paths.md`](discussions/2026-11-25-hard-problems-solution-paths.md) | 七条难题对着 142 源码的逐条核对 |
 | [`discussions/2026-11-26-next-to-legacy-design-feedback.md`](discussions/2026-11-26-next-to-legacy-design-feedback.md) | 反向移植：14 项可搬回老项目的设计 + 7 项不适用 |
+| [`discussions/2026-12-06-password-capture-route.md`](discussions/2026-12-06-password-capture-route.md) | 密码自动捕获/填充的路线调研：老项目八条 JS 策略的成因、`WebAutofillClient` 在内核里空转的实测、三条路线对比（**改内核已裁决**，实现等 M2 收口） |
 | [`specs/2026-11-15-forward-version-feasibility.md`](specs/2026-11-15-forward-version-feasibility.md) | 版本梯度可行性（138 → 150），§1.7 结论未变 |
 
 ### 7.5 报告（`reports/` 48 篇 + [`reports/port/`](reports/port/README.md) 34 篇）
@@ -181,6 +185,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | Flash 与引擎 | [自动发现](reports/2026-11-24-flash-auto-discovery.md) · [中文文本渲染根因（142）](reports/2026-11-27-flash-font-rendering.md) · [**156 上是否随升级带过来**](reports/port/2026-12-06-156-flash-font-carryover.md) |
 | 观测与测试 | [启动心跳](reports/2026-11-26-startup-heartbeat.md) · [冒烟 flake](reports/2026-11-25-smoke-flake.md) · [前台冒烟](reports/2026-11-25-foreground-smoke.md) · [测试提速](reports/2026-11-24-test-runtime-optimization.md) |
 | 审计 | [审计复核与修复](reports/2026-11-28-audit-verification.md) |
+| 密码（探针） | [内核 autofill 信号探针的实证结果](reports/2026-12-06-autofill-signal-probe.md)（**PROBE ONLY**：通道已证、2/6 回调已证，产品实现等 M2 收口） |
 | 其他 | [新标签页对齐](reports/2026-11-24-newtab-alignment.md) · [新窗口形态](reports/2026-11-24-popup-vs-newtab.md) · [聚焦环调研](reports/2026-11-24-focus-ring-research.md) |
 
 ### 7.6 上游原文与工具

@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, protocol } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createBrowserWindow, flushSession, holdSession, registerBrowserIpc, sessionRestorePending } from './browser-window'
+import { flushDownloads, initDownloads } from './downloads'
 import { configureFlashPlugin } from './plugins'
 import { ruffleSchemePrivileges, registerRuffleIpc } from './ruffle'
 import { registerPopupChromeIpc } from './popup-chrome'
@@ -135,6 +136,7 @@ const started = app.whenReady()
     // 建窗由第一实例在 `second-instance` 里完成。
     if (!primaryInstance) return
     await initStorage()
+    await initDownloads()
     const saved = startupAddress() ? undefined : storedSession()
     /**
      * `'pending'` = 上次的恢复提示**没人回答**（用户直接退出或关掉了提示窗口）。
@@ -181,7 +183,20 @@ app.on('second-instance', (_event, argv) => {
 })
 
 /** 正常退出：先冻结会话内容，再把退出标记改成 `clean`（硬杀时这两步都来不及）。 */
-app.on('before-quit', () => {
+let downloadShutdown: Promise<void> | undefined
+app.on('before-quit', (event) => {
+  const downloads = downloadShutdown ?? flushDownloads()
+  if (downloads) {
+    event.preventDefault()
+    if (!downloadShutdown) {
+      downloadShutdown = downloads
+      void downloads.finally(() => {
+        downloadShutdown = undefined
+        app.quit()
+      })
+    }
+    return
+  }
   flushSession()
   /**
    * 提示还没被回答时**不能**写 `clean`：那会让下次启动不再提示，磁盘上那份崩溃会话随后

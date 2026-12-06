@@ -1,6 +1,8 @@
 import { session } from 'electron'
 import { trimReferer } from '../shared/referer'
+import { isWebAddress } from './address'
 import { BROKER_REFERER_HEADER, readBrokerRefererMarker } from './broker-token'
+import { trackDownload } from './downloads'
 import type { Session } from 'electron'
 
 /**
@@ -65,20 +67,25 @@ function applyPermissionPolicy(target: Session): Session {
   return target
 }
 
-/**
- * 下载默认拒绝（架构 §3 权限与会话「对弹窗、新窗口、导航及外部协议设显式策略」）。
- *
- * M1 还没有下载能力，也没有下载 UI 与落盘位置策略（§4 的下载在 M2 立项）。浏览器外壳
- * 在没有明确策略前不应静默写文件，因此先默认拒绝并打日志；M2 接入下载时替换为显式策略
- * （身份、分区、暂停/恢复、去重）。
- *
- * 注：曾把工作树里出现的第三方 SWF 误判为站点触发的下载，实际是人工放置的本地测试素材。
- * 该误判已从文档中更正；本策略的理由与站点无关。
- */
+/** 受信任的外壳和内部页不提供下载入口。 */
 function denyDownloads(target: Session): Session {
-  target.on('will-download', (event, item) => {
-    console.warn(`[download] 已拒绝下载：${item.getURL()}`)
-    event.preventDefault()
+  target.on('will-download', (event) => event.preventDefault())
+  return target
+}
+
+function allowPageDownloads(target: Session): Session {
+  target.on('will-download', (event, item, contents) => {
+    const initiator = item.getInitiatorOrigin()
+    const url = item.getURL()
+    const webBlob = url.startsWith('blob:') && isWebAddress(URL.parse(url)?.origin ?? '')
+    if (!contents || contents.isDestroyed() || contents.session !== target ||
+        !item.hasUserGesture() || !isWebAddress(initiator) || (!isWebAddress(url) && !webBlob)) {
+      event.preventDefault()
+      return
+    }
+
+    // 保留用户所在的顶层网页，子帧和跨站下载仍能回到原来的操作入口。
+    trackDownload(item, initiator, contents)
   })
   return target
 }
@@ -126,7 +133,7 @@ let shellSession: Session | undefined
 let internalSession: Session | undefined
 
 export function getPageSession(): Session {
-  pageSession ??= restoreBrokerReferer(denyDownloads(applyPermissionPolicy(session.fromPartition(PAGE_PARTITION))))
+  pageSession ??= restoreBrokerReferer(allowPageDownloads(applyPermissionPolicy(session.fromPartition(PAGE_PARTITION))))
   return pageSession
 }
 

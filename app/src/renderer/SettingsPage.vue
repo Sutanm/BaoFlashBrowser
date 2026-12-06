@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  SESSION_STARTUP_MODES, THEME_MODES, bookmarkBarHint, bookmarkBarModeLabels, discardModeLabels,
+  SESSION_STARTUP_MODES, SETTINGS_DOWNLOADS_HASH, THEME_MODES, bookmarkBarHint, bookmarkBarModeLabels, discardModeLabels,
   prewarmModeSummaries, prewarmToggleHint, sessionStartupLabels, themeModeLabels
 } from '../shared/settings'
-import type { SessionStartupMode, SettingKey, SettingsSnapshot, ThemeMode } from '../shared/settings'
+import type { SanitizedSetting, SessionStartupMode, SettingsSnapshot, ThemeMode } from '../shared/settings'
 import { BOOKMARK_BAR_MODES } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
 import type { FlashPluginState } from '../shared/settings'
@@ -58,9 +58,7 @@ const storage = computed(() => snapshot.value?.storage ?? 'ready')
  * 映射关系（Edge → 我们）：
  *   外观 → 外观（主题）；隐私、搜索和服务 → 搜索（默认搜索引擎）+ 浏览数据；
  *   启动 → 启动；系统和性能 → 性能；语言 → 语言；关于 → 关于。
- * 不列：个人资料 / 密码和自动填充 / 默认浏览器 / 下载 / 辅助功能 / 重置设置 / 扩展
- * ——这些我们没有任何数据源或能力（下载按安全策略整体拒绝，见 `main/sessions.ts`
- * 的 `denyDownloads`），列出来就是假 UI。
+ * 没有独立设置项的分类不放进导航。
  *
  * `group` 只控制左栏的视觉分组（Edge 用空行分开三组），不影响内容。
  */
@@ -70,6 +68,7 @@ const sections = [
   { id: 'privacy', label: '隐私、搜索和服务', icon: 'shield', group: 2 },
   { id: 'startup', label: '启动', icon: 'home', group: 2 },
   { id: 'performance', label: '性能', icon: 'gauge', group: 2 },
+  { id: 'downloads', label: '下载', icon: 'download', group: 2 },
   { id: 'language', label: '语言', icon: 'translate', group: 3 },
   { id: 'about', label: '关于', icon: 'info', group: 3 }
 ] as const
@@ -93,6 +92,16 @@ function selectSection(next: SettingsSection): void {
   section.value = next
   document.querySelector('.settings-body')?.scrollTo({ top: 0 })
 }
+
+function selectDownloadDestination(): void {
+  if (location.hash !== SETTINGS_DOWNLOADS_HASH) return
+  selectSection('downloads')
+  const url = new URL(location.href)
+  url.hash = ''
+  window.history.replaceState(window.history.state, '', url.href)
+}
+
+selectDownloadDestination()
 
 /** 「关于」的版本三元组由主进程随快照下发（内部页拿不到 process.versions）。 */
 const runtime = computed(() => snapshot.value?.runtime ?? { app: '—', electron: '—', chromium: '—' })
@@ -189,6 +198,29 @@ async function clearSession(): Promise<void> {
  */
 const favoritesOpening = ref(false)
 const historyOpening = ref(false)
+const directoryPicking = ref(false)
+
+async function chooseDownloadDirectory(): Promise<void> {
+  if (directoryPicking.value) return
+  directoryPicking.value = true
+  error.value = ''
+  try {
+    const result = await window.baoSettings.chooseDownloadDirectory()
+    if (result?.ok) apply(result.snapshot)
+    else if (result) error.value = failureText[result.code] ?? '下载目录未能保存'
+  } catch {
+    error.value = '下载目录未能保存'
+  } finally {
+    directoryPicking.value = false
+  }
+}
+
+async function openDownloads(): Promise<void> {
+  try {
+    if (await window.baoSettings.openDownloads()) return
+  } catch {}
+  error.value = '无法打开下载管理页'
+}
 
 async function openFavorites(): Promise<void> {
   if (favoritesOpening.value) return
@@ -256,6 +288,7 @@ function apply(next: SettingsSnapshot): void {
 }
 
 onMounted(async () => {
+  window.addEventListener('hashchange', selectDownloadDestination)
   const initial = await window.baoSettings.read()
   if (initial) apply(initial)
   detach = window.baoSettings.subscribe(apply)
@@ -275,13 +308,14 @@ watch(section, (next) => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', selectDownloadDestination)
   detach?.()
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   window.removeEventListener('scroll', onDocumentScrollOrResize, true)
   window.removeEventListener('resize', onDocumentScrollOrResize)
 })
 
-async function write(patch: { key: SettingKey; value: string }): Promise<void> {
+async function write(patch: SanitizedSetting): Promise<void> {
   if (busy.value) return
   busy.value = true
   error.value = ''
@@ -853,6 +887,50 @@ function goFlashSection(): void {
         </div>
       </section>
 
+      <section class="setting-section" :hidden="section !== 'downloads'" aria-labelledby="downloads-setting-title">
+        <header class="section-heading"><h2 id="downloads-setting-title">下载</h2></header>
+        <div class="setting-card">
+          <div class="toggle-row">
+            <div class="preference-copy download-directory">
+              <h3>默认保存位置</h3>
+              <p>{{ snapshot?.downloadDirectory || '系统下载文件夹' }}</p>
+            </div>
+            <div class="download-setting-actions">
+              <button type="button" class="action" :disabled="busy || directoryPicking" @click="chooseDownloadDirectory">更改目录</button>
+              <button v-if="current?.downloadDirectory" type="button" class="action" :disabled="busy || directoryPicking"
+                @click="write({ key: 'download.directory', value: '' })">恢复默认</button>
+            </div>
+          </div>
+          <div class="preference-divider" aria-hidden="true"></div>
+          <div class="toggle-row">
+            <div class="preference-copy"><h3>下载前询问保存位置</h3></div>
+            <button type="button" class="toggle" role="switch" aria-label="下载前询问保存位置" :disabled="busy || !current"
+              :aria-checked="current?.downloadAskWhere ?? false"
+              @click="write({ key: 'download.ask-where', value: !current?.downloadAskWhere })">
+              <span class="toggle-knob" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="preference-divider" aria-hidden="true"></div>
+          <div class="toggle-row">
+            <div class="preference-copy">
+              <h3>下载完成时提醒</h3>
+              <p id="download-notice-description">在工具栏显示已下载的文件名，浏览器在后台时发送系统通知。</p>
+            </div>
+            <button type="button" class="toggle" role="switch" aria-label="下载完成时提醒" :disabled="busy || !current"
+              :aria-checked="current?.downloadCompletionNotice ?? false"
+              aria-describedby="download-notice-description"
+              @click="write({ key: 'download.completion-notice', value: !current?.downloadCompletionNotice })">
+              <span class="toggle-knob" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="preference-divider" aria-hidden="true"></div>
+          <div class="toggle-row">
+            <div class="preference-copy"><h3>下载记录</h3></div>
+            <button type="button" class="action" @click="openDownloads">打开下载管理页</button>
+          </div>
+        </div>
+      </section>
+
       <section class="setting-section" :hidden="section !== 'language'" aria-labelledby="language-title">
         <header class="section-heading"><h2 id="language-title">语言</h2></header>
         <div class="setting-card">
@@ -935,6 +1013,8 @@ function goFlashSection(): void {
 </template>
 
 <style>
+.download-directory { min-width: 0; overflow-wrap: anywhere; }
+.download-setting-actions { display: flex; flex: none; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 :root {
   color-scheme: light;
   font: var(--size-body, 14px)/1.5 var(--shell-font);

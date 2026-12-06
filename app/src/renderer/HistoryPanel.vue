@@ -2,10 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { HistoryEntry } from '../shared/history'
 import ShellIcon from './ShellIcon.vue'
+import ToolbarPinButton from './ToolbarPinButton.vue'
 import './overlay-panel.css'
 
-const props = withDefaults(defineProps<{ mode?: 'flyout' | 'page'; paused?: boolean }>(), { mode: 'flyout' })
+const props = withDefaults(defineProps<{ mode?: 'flyout' | 'page'; paused?: boolean; confirmOnOpen?: boolean }>(), { mode: 'flyout' })
 const root = ref<HTMLElement>()
+const clearDialog = ref<HTMLDialogElement>()
+const clearing = ref(false)
+const openingPage = ref(false)
 const query = ref('')
 const entries = ref<HistoryEntry[]>([])
 const storage = ref<'ready' | 'unavailable'>('ready')
@@ -116,33 +120,68 @@ async function open(entry: HistoryEntry): Promise<void> {
 }
 
 async function remove(entry: HistoryEntry): Promise<void> {
-  if (!await window.baoHistory.remove(entry.visitIds)) {
+  try {
+    // Vue 的响应式数组不能直接通过 preload 转交 IPC。逐项复制出普通数字数组。
+    if (await window.baoHistory.remove([...entry.visitIds])) {
+      entries.value = entries.value.filter((item) => item.id !== entry.id)
+      status.value = ''
+      return
+    }
+  } catch {
     status.value = '没有删除成功'
     return
   }
-  entries.value = entries.value.filter((item) => item !== entry)
+  status.value = '没有删除成功'
 }
 
-async function clearAll(): Promise<void> {
-  /**
-   * 全量删除**永远**要确认（2026-12-05 审计 P1）。
-   *
-   * 旧写法用 `entries.value.length` 决定要不要问，而 `entries` 是**当前搜索结果**：
-   * 搜索无结果时列表为空 → 一句不问就删掉了整库历史。主进程的 `clear` 清的是全库、不是
-   * 筛选结果，所以"列表空"与"库为空"是两件事，不能用前者代替后者。
-   */
-  if (!window.confirm('要清除全部浏览历史记录吗？')) return
-  if (!await window.baoHistory.clear()) {
-    status.value = '历史记录存储不可用'
+function requestClear(): void {
+  if (props.mode === 'flyout') {
+    void openPage(true)
     return
   }
-  status.value = ''
-  await load(true)
+  // 即使当前搜索没有结果，清除操作仍然针对全部历史。
+  if (!clearDialog.value?.open) clearDialog.value?.showModal()
 }
 
-async function openPage(): Promise<void> {
-  await window.baoHistory.openPage()
-  await window.baoOverlay.closeQuick(false)
+function cancelClear(): void {
+  if (!clearing.value) clearDialog.value?.close()
+}
+
+async function confirmClear(): Promise<void> {
+  if (clearing.value || !clearDialog.value?.open) return
+  clearing.value = true
+  try {
+    if (!await window.baoHistory.clear()) {
+      status.value = '历史记录存储不可用'
+      return
+    }
+    status.value = ''
+    // 作废清除前发出的查询，防止迟到的旧结果覆盖清除后的列表。
+    window.clearTimeout(timer)
+    loading.value = false
+    await load(true)
+  } catch {
+    status.value = '清除历史记录失败'
+  } finally {
+    clearing.value = false
+    clearDialog.value?.close()
+  }
+}
+
+async function openPage(confirmClear = false): Promise<void> {
+  if (openingPage.value) return
+  openingPage.value = true
+  try {
+    if (await window.baoHistory.openPage(confirmClear)) {
+      await window.baoOverlay.closeQuick(false)
+      return
+    }
+    status.value = '无法打开历史记录页'
+  } catch {
+    status.value = '无法打开历史记录页'
+  } finally {
+    openingPage.value = false
+  }
 }
 
 watch(query, () => {
@@ -163,6 +202,7 @@ onMounted(() => {
    * 完整页（`mode === 'page'`）没有这个维度，照旧立即加载。
    */
   if (props.mode === 'page' || !props.paused) void load(true)
+  if (props.mode === 'page' && props.confirmOnOpen) requestClear()
   if (props.mode === 'flyout') {
     detach = window.baoOverlay.subscribe((event) => {
       if (event.type === 'quick-opened' && event.view === 'history') void load(true)
@@ -174,6 +214,7 @@ onMounted(() => {
 
 /** 从隐藏变为可见时补一次查询（预热/上一次打开留下的空列表都要在这里补上）。 */
 watch(() => props.paused, (paused) => {
+  if (paused) clearDialog.value?.close()
   if (!paused && entries.value.length === 0 && !loading.value) void load(true)
 })
 
@@ -186,12 +227,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div :class="mode === 'flyout' ? 'quick-frame history-frame' : 'history-page-frame'">
-  <section ref="root" class="history" :class="[mode === 'flyout' ? 'quick overlay-card' : '', `history--${mode}`]" aria-label="历史记录">
+  <section ref="root" class="history" :class="[mode === 'flyout' ? 'quick overlay-card overlay-menu' : '', `history--${mode}`]" aria-label="历史记录">
     <header class="history-head">
-      <h1>历史记录</h1>
+      <h1 :class="{ 'overlay-title': mode === 'flyout' }">历史记录</h1>
       <div class="history-actions">
-        <button type="button" title="清除浏览数据" aria-label="清除浏览数据" @click="clearAll"><ShellIcon name="trash" /></button>
-        <button v-if="mode === 'flyout'" type="button" title="打开完整历史记录" aria-label="打开完整历史记录" @click="openPage"><ShellIcon name="more" /></button>
+        <button type="button" class="overlay-icon-button" title="清除全部历史记录" aria-label="清除全部历史记录" :disabled="openingPage" @click="requestClear"><ShellIcon name="trash" /></button>
+        <button v-if="mode === 'flyout'" type="button" class="overlay-icon-button" title="打开完整历史记录" aria-label="打开完整历史记录" :disabled="openingPage" @click="openPage()"><ShellIcon name="open-page" /></button>
+        <ToolbarPinButton v-if="mode === 'flyout'" view="history" @failure="status = $event" />
       </div>
     </header>
     <label class="history-search">
@@ -202,17 +244,19 @@ onBeforeUnmount(() => {
     <p v-else-if="!loading && entries.length === 0" class="history-empty">{{ query ? '没有匹配的历史记录' : '还没有历史记录' }}</p>
     <div v-else class="history-list">
       <section v-for="group in groups" :key="group.key" class="history-group">
-        <h2>{{ group.label }}</h2>
+        <h2 :class="{ 'overlay-label': mode === 'flyout' }">{{ group.label }}</h2>
         <article v-for="entry in group.entries" :key="`${group.key}:${entry.id}`" class="history-row">
           <button class="history-open" type="button" :title="entry.url" @click="open(entry)">
             <span class="site-mark" :class="{ fallback: !entry.favicon }">
               <img v-if="entry.favicon" :src="entry.favicon" alt="" aria-hidden="true">
               <ShellIcon v-else name="page" />
             </span>
-            <span class="history-copy"><strong>{{ entry.title || entry.url }}</strong><small>{{ hostOf(entry.url) }}</small></span>
-            <time>{{ timeOf(entry.lastVisitedAt) }}</time>
+            <span class="history-copy"><strong>{{ entry.title || entry.url }}</strong><small class="overlay-meta">{{ hostOf(entry.url) }}</small></span>
+            <time class="overlay-meta">{{ timeOf(entry.lastVisitedAt) }}</time>
           </button>
-          <button class="history-remove" type="button" title="从历史记录中删除" aria-label="从历史记录中删除" @click="remove(entry)">×</button>
+          <button class="history-remove" type="button" aria-label="从历史记录中删除" @click="remove(entry)">
+            <span class="close-glyph" aria-hidden="true"></span>
+          </button>
         </article>
       </section>
       <footer v-if="mode === 'page' && !reachedBeginning" class="history-more">
@@ -221,11 +265,20 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="status" class="history-status" role="status">{{ status }}</p>
   </section>
+  <dialog ref="clearDialog" class="history-confirm overlay-card" role="alertdialog"
+    aria-labelledby="history-confirm-title" aria-describedby="history-confirm-detail" @cancel.prevent="cancelClear">
+    <h2 id="history-confirm-title">清除全部历史记录？</h2>
+    <p id="history-confirm-detail">将删除本机保存的所有浏览历史，包括当前搜索结果以外的记录。</p>
+    <div class="history-confirm-actions">
+      <button type="button" class="overlay-button" autofocus :disabled="clearing" @click="cancelClear">取消</button>
+      <button type="button" class="overlay-button danger" :disabled="clearing" @click="confirmClear">清除</button>
+    </div>
+  </dialog>
   </div>
 </template>
 
 <style scoped>
-.history { color: var(--text-primary); box-sizing: border-box; font: var(--size-body, 14px)/1.4 var(--shell-font); }
+.history { color: var(--text-primary); box-sizing: border-box; }
 .history-frame {
   box-sizing: border-box;
   width: 100%;
@@ -236,15 +289,36 @@ onBeforeUnmount(() => {
 }
 .history--flyout { width: 100%; max-height: 100%; overflow: hidden; display: flex; flex-direction: column; }
 .history-page-frame { min-height: 100vh; padding: 30px 40px 64px; background: var(--surface-page); }
-.history--page { width: min(860px, 100%); margin: 0 auto; }
+.history--page { width: min(860px, 100%); margin: 0 auto; font: var(--size-body, 14px)/1.4 var(--shell-font); }
 .history-head { min-height: 56px; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; }
-.history--flyout .history-head { min-height: 44px; padding: 0 8px; }
+.history--flyout .history-head { min-height: 32px; padding: 0 4px 0 0; }
 .history--page .history-head { padding: 0 2px 12px; }
-h1 { font-size: 16px; margin: 0; font-weight: 650; }
-.history--page h1 { font-size: 28px; letter-spacing: -.02em; }
+.history--page h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -.02em; }
 .history-actions { display: flex; gap: 6px; }
-.history-actions button, .history-remove { width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: inherit; display: grid; place-items: center; cursor: pointer; }
-.history-actions button:hover, .history-remove:hover { background: var(--surface-hover); }
+.history-remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  align-self: center;
+  width: var(--close-button-size);
+  height: var(--close-button-size);
+  margin-inline-end: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--button-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: default;
+}
+.history-row .history-remove:focus-visible {
+  outline: 2px solid var(--stroke-focus-ring);
+  outline-offset: 1px;
+  background: transparent;
+}
+.history-row .history-remove:hover {
+  color: var(--text-primary);
+  background: var(--surface-pressed);
+}
 .history-search { margin: 0 8px 8px; height: 34px; padding: 0 10px; border: 1px solid var(--stroke-control); border-radius: 7px; display: flex; align-items: center; gap: 8px; background: var(--surface-input); }
 .history-search:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .history--page .history-search { width: min(620px, 100%); height: 40px; margin: 0 0 18px; border-radius: var(--radius-pill); background: var(--surface-toolbar); }
@@ -263,17 +337,28 @@ h1 { font-size: 16px; margin: 0; font-weight: 650; }
 .site-mark img, .site-mark :deep(.shell-icon) { width: 16px; height: 16px; object-fit: contain; }
 .history-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .history-copy strong, .history-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.history-copy strong { font-size: 12px; font-weight: 500; }
+.history-copy strong { font-weight: 500; }
+.history--flyout .history-copy strong { font-weight: 400; }
 .history-copy small { color: var(--text-secondary); font-size: 11px; }
 .history--page .history-copy strong { font-size: 14px; }
 .history--page .history-copy small { font-size: 12px; }
 time { color: var(--text-secondary); font-size: 11px; margin-left: 8px; }
-.history-remove { flex: none; align-self: center; font-size: 21px; }
 .history-more { display: flex; justify-content: center; padding: 16px 8px 4px; }
 .history-more button { min-width: 112px; min-height: 34px; padding: 6px 16px; border: 1px solid var(--stroke-control); border-radius: 8px; background: var(--surface-page); color: inherit; cursor: pointer; }
 .history-more button:hover:not(:disabled) { background: var(--surface-hover); }
 .history-more button:disabled { opacity: .6; cursor: default; }
 .history-empty { margin: 48px 20px; text-align: center; color: var(--text-secondary); }
 .history-status { margin: 0 20px 12px; color: var(--text-error); font-size: 13px; }
+.history-confirm {
+  width: min(380px, calc(100% - 28px));
+  max-height: calc(100% - 20px);
+  margin: auto;
+  padding: 16px;
+}
+.history-confirm::backdrop { background: rgb(0 0 0 / 28%); }
+.history-confirm h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.history-confirm p { margin: 8px 0 16px; color: var(--text-secondary); font-size: 13px; }
+.history-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.history-confirm-actions button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: 2px; }
 @media (max-width: 680px) { .history-page-frame { padding: 20px 16px 48px; } }
 </style>

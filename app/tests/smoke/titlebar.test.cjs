@@ -56,8 +56,25 @@ test('主窗口 chrome：窗口按钮不压标签、双击标题栏最大化、�
     assert.equal(layout.titlebarRegion, 'drag', '标题栏必须是拖动区')
     assert.equal(layout.tabsRegion, 'no-drag', '标签必须不是拖动区')
     assert.ok(Math.abs(layout.firstTabOffset) < 0.5, `标签栏左侧没有贴边：偏移 ${layout.firstTabOffset}px`)
-    assert.ok(Math.abs(layout.addTabOffset + 2) < 0.5,
-      `新建按钮没有保留预期的细缝：偏移 ${layout.addTabOffset}px`)
+    /*
+     * `+` 要**压进最后一个标签的右底脚区域半个脚宽**（偏移 −6）。
+     *
+     * 推导：`.tabs` 的右缘 == 最后一个标签的**盒子**右缘，而盒子左右各 12 是"底脚"
+     * 区域（`--tab-foot`），可见主体比盒子窄 12。用户看到的是主体右缘，所以 `+` 必须
+     * 往左压一点才"够近"。
+     *
+     * 实测（都以可见主体右缘为基准，100% 缩放）：
+     *   - Edge 158：`+` 字形左缘 → 主体右缘 = 14
+     *   - Chrome 158：= 16
+     *   - 我们（压 6 之后）：= 16.7
+     * 不压的话是 18+，明显偏外。
+     *
+     * 历史：这一条先是 `-2`（那时 `.tabs` 有 12 的 padding），后改 0（去掉 padding 后
+     * 紧贴盒子右缘），现在 −6（对齐 Edge/Chrome 的可见间距）。三个值都对应当期的容器
+     * 内距，改任何一边都要一起看。
+     */
+    assert.ok(Math.abs(layout.addTabOffset + 6) < 0.5,
+      `新建按钮应压进标签右底脚半个脚宽（偏移应为 -6）：实际 ${layout.addTabOffset}px`)
     if (layout.wcoVisible) {
       const controlsWidth = layout.innerWidth - layout.titlebarAreaWidth
       assert.ok(

@@ -6,18 +6,31 @@ import type { Locale, SettingKey, SettingValue, Settings, ThemeMode } from './se
 /**
  * 外壳三行 chrome 的固定高度（页面视图的 y 偏移由它们算出来）。
  *
- * 数值照抄 Chromium 142 的布局常量（**非触摸**档，`chrome/browser/ui/layout_constants.cc`）：
- * - 标签栏 = `TAB_STRIP_HEIGHT` = `TAB_HEIGHT(34) + TABSTRIP_TOOLBAR_OVERLAP(1)` + `TAB_STRIP_PADDING(6)` = **41**；
- * - 工具栏 = `max(location_bar, back) + TOOLBAR_INTERIOR_MARGIN.vertical()(6×2)` = 34 + 12 = **46**
- *   （`ToolbarView::CalculatePreferredSize`，`toolbar_view.cc:765`）；
- * - 收藏夹横条 = `BOOKMARK_BAR_BUTTON_HEIGHT(28) + 6`（居中留白）= **34**。
+ * **2026-12-06 决策：向 Edge 看齐，不跟 Chromium 的 41 / 46。**
  *
- * 2026-11-26 反馈"地址栏/工具栏高度差几像素、标签页没有正常浏览器宽"：我们原来是 40 / 44 / 32、
- * 标签宽 180；Chromium 是 41 / 46 / 34，标签**标准宽 256**（`kTabWidth(232) + 2×12` 底角，
- * `chrome/browser/ui/tabs/tab_style.cc:31`）。三行都按 Chromium 走，页面视图因此下移 3px。
+ * 历史：2026-11-26 那一轮照抄了 Chromium 142 的布局常量（`TAB_STRIP_HEIGHT = 41`、
+ * `TOOLBAR_HEIGHT = 46`）。用户后来对照 Edge 反馈"上方距离大、整体不够紧凑"，且明确
+ * 选择「接受偏离 Chromium，向 Edge 看齐」，于是本轮改为 Edge 实测值。
+ *
+ * Edge 158 实测（144 DPI 屏、转成 CSS px）：
+ * - 标签栏 **40**：标签顶边留白 4、标签高 31、底边收口到 40（含 1px 分隔线）；
+ * - 工具栏 **40**：地址栏 32（上下各 4）、按钮 32；
+ * - 页面视图因此从 87 上移到 **80**。
+ *
+ * 三条与 Chromium 的差异（**故意的**）：
+ * | 项 | Chromium 142 | 我们（= Edge 158） |
+ * | --- | --- | --- |
+ * | 标签栏高 | 41 | **40** |
+ * | 工具栏高 | 46 | **40** |
+ * | 标签高 | 35（`kTabHeight`） | **31** |
+ *
+ * Chromium 的原始算法留在这里供对照：
+ * - 标签栏 = `TAB_STRIP_HEIGHT` = `TAB_HEIGHT(34) + TABSTRIP_TOOLBAR_OVERLAP(1)` + `TAB_STRIP_PADDING(6)` = 41
+ * - 工具栏 = `max(location_bar, back) + TOOLBAR_INTERIOR_MARGIN.vertical()(6×2)` = 34 + 12 = 46
+ *   （`ToolbarView::CalculatePreferredSize`，`toolbar_view.cc:765`）
  */
-export const TAB_BAR_HEIGHT = 41
-export const TOOLBAR_HEIGHT = 46
+export const TAB_BAR_HEIGHT = 40
+export const TOOLBAR_HEIGHT = 40
 /** 崩溃恢复提示条的高度（只在外壳顶部显示，页面视图相应下移）。 */
 export const INFOBAR_HEIGHT = 36
 /** 收藏夹横条的高度（显示与否见 `showsBookmarkBar()`）。 */
@@ -241,10 +254,21 @@ export interface BrowserTab {
   /** 页面音频是否被静音。 */
   muted: boolean
   /**
+   * 页面此刻是否在**输出音频**（Chromium 的 `isCurrentlyAudible()`）。
+   *
+   * 为什么必须单独投影、而不是让外壳按 `muted` 推：这两个是**正交**的状态。
+   * 静音只调输出端，不改 `is_currently_audible_`（[ADR-0004](../../../docs/adr/0004-liveness-over-memory-reclaim.md)
+   * 记过这条源码事实），所以「静音但正在出声」是常态——标签栏要画的是「这一格有音频活动」，
+   * 而不是「用户手动静音过」。
+   *
+   * 瞬态：不进会话（重启后音频早就停了），也不参与 `tab.mute` 的判定。
+   */
+  audible: boolean
+  /**
    * 内部页（`bao://newtab` / `bao://settings` / `bao://favorites` / `bao://history`）：没有引擎、站点规则与页面权限。
    * 三种内部页同会话、不同 origin，所以「打开设置/收藏夹」可以覆盖当前的新标签页。
    */
-  internal?: 'newtab' | 'settings' | 'favorites' | 'history'
+  internal?: 'newtab' | 'settings' | 'favorites' | 'history' | 'downloads'
   /** 已休眠（视图被丢弃）：切回时重建并重新加载。 */
   discarded?: boolean
   /** 用户标记「保持活跃」：挂机/游戏标签，永不自动休眠。 */

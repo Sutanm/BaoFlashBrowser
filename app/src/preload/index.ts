@@ -7,6 +7,8 @@ import type { OverlayBridge, OverlayCommand, OverlayEvent } from '../shared/over
 import { heartbeatChannels } from '../shared/heartbeat'
 import type { RuntimeVersions } from '../shared/runtime'
 import type { HistoryBridge } from '../shared/history'
+import { downloadChannels } from '../shared/downloads'
+import type { DownloadsBridge } from '../shared/downloads'
 
 // Sandboxed preload 必须保持单文件；只为这 5 个稳定通道引入共享值会让 Rollup 拆公共 chunk，
 // Chromium 的受限 preload `require` 不能加载相对 chunk，结果是整个外壳桥都不执行。
@@ -99,6 +101,7 @@ const overlay: OverlayBridge = {
   resizeQuick: (height, view) => runOverlay({ type: 'resize-quick', height, view }),
   openBookmarks: () => runOverlay({ type: 'open-bookmarks' }),
   openHistory: () => runOverlay({ type: 'open-history' }),
+  openDownloads: () => runOverlay({ type: 'open-downloads' }),
   openBookmarkEditor: () => runOverlay({ type: 'open-bookmark-editor' }),
   closeQuick: (restoreFocus = true) => runOverlay({ type: 'close-quick', restoreFocus }),
   setBubble: (bounds, tabs) => runOverlay({ type: 'set-bubble', bounds, tabs }),
@@ -126,7 +129,22 @@ const history: HistoryBridge = {
   remove: (visitIds) => ipcRenderer.invoke(historyChannels.remove, visitIds),
   clear: () => ipcRenderer.invoke(historyChannels.clear),
   open: (id) => ipcRenderer.invoke(historyChannels.open, id),
-  openPage: () => ipcRenderer.invoke(historyChannels.openPage)
+  openPage: (confirmClear) => ipcRenderer.invoke(historyChannels.openPage, confirmClear)
+}
+
+const downloads: DownloadsBridge = {
+  toolbar: () => ipcRenderer.invoke(downloadChannels.toolbar),
+  list: () => ipcRenderer.invoke(downloadChannels.list),
+  control: (id, action) => ipcRenderer.invoke(downloadChannels.control, id, action),
+  reveal: (id) => ipcRenderer.invoke(downloadChannels.reveal, id),
+  trash: (id) => ipcRenderer.invoke(downloadChannels.trash, id),
+  openSource: (id) => ipcRenderer.invoke(downloadChannels.openSource, id),
+  openPage: () => ipcRenderer.invoke(downloadChannels.openPage),
+  openSettings: () => ipcRenderer.invoke(downloadChannels.openSettings),
+  remove: (id) => ipcRenderer.invoke(downloadChannels.remove, id),
+  clear: () => ipcRenderer.invoke(downloadChannels.clear),
+  add: (url) => ipcRenderer.invoke(downloadChannels.add, url),
+  restart: (id) => ipcRenderer.invoke(downloadChannels.restart, id)
 }
 
 contextBridge.exposeInMainWorld('baoRuntime', versions)
@@ -134,3 +152,4 @@ contextBridge.exposeInMainWorld('baoWindowControl', windowControl)
 contextBridge.exposeInMainWorld('baoBrowser', browser)
 contextBridge.exposeInMainWorld('baoOverlay', overlay)
 contextBridge.exposeInMainWorld('baoHistory', history)
+contextBridge.exposeInMainWorld('baoDownloads', downloads)

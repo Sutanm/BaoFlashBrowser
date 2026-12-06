@@ -16,7 +16,16 @@
 
   --tab-radius: 10px;
   --button-radius: var(--radius-control);
-  --tab-height: 35px;
+  /*
+   * 标签高：**31**（2026-12-06 向 Edge 看齐；Chromium 的 `kTabHeight` = 34+1 = 35）。
+   *
+   * Edge 158 实测（144 DPI 屏转 CSS px）：标签白底 4 → 35.3 是 31.3；**再往下那 5px
+   * 是底脚区域，它不是"标签栏底色"，而是接着标签的白色一直连到工具栏** ——
+   * 见 `.tab.selected::after` 的 `bottom` 说明。
+   *
+   * 配合 `--tab-bar-height: 40`：上方留白 4 + 标签 31 + 底脚 5 = 40。
+   */
+  --tab-height: 31px;
   /*
    * 标签标准宽度：Chromium 是 `kTabWidth(232) + 2 × 底角半径(12)` = 256
    * （`chrome/browser/ui/tabs/tab_style.cc:31`）。原来是 180，比正常浏览器窄一截。
@@ -58,9 +67,23 @@
    */
   --tab-separator-inset: 8px;
   --new-tab-button-size: 28px;
+  --close-button-size: 22px;
   --nav-gap: var(--space-xs);
-  --toolbar-button-size: 34px;
-  --address-height: 34px;
+  /*
+   * 工具栏内部尺寸：**32**（2026-12-06 向 Edge 看齐；Chromium 是 34）。
+   *
+   * Edge 158 实测：工具栏高 40，地址栏 32（上下各 4），按钮 32。Chromium 是
+   * `TOOLBAR_BUTTON_HEIGHT` / `LOCATION_BAR_HEIGHT` 都 34、工具栏 46（`TOOLBAR_INTERIOR_MARGIN`
+   * 垂直 6×2）。32 + 4×2 = 40，正好等于新的 `TOOLBAR_HEIGHT`。
+   */
+  --toolbar-button-size: 32px;
+  --address-height: 32px;
+  /*
+   * 标签栏底部留白：**5**（Edge 值）。配合上方 4 + 标签 31 = 40。
+   * Chromium 的 `TAB_STRIP_PADDING` 只有 6、且 6 全在底部（标签 34+1 直接贴顶），
+   * 结构不同；我们是"上下都留一点"，与 Edge 一致。
+   */
+  --tab-strip-pad-bottom: 5px;
   --address-radius: var(--radius-pill);
   /*
    * 强调色只有一个：紫色。
@@ -85,6 +108,19 @@
      62% 能到 3:1 左右（WCAG 2.4.11 的可感知焦点要求），观感仍是柔和的。 */
   --stroke-focus-ring: color-mix(in srgb, var(--accent) 62%, transparent);
 }
+
+.close-glyph {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  transform: rotate(45deg);
+}
+.close-glyph::before,
+.close-glyph::after { position: absolute; content: ""; background: currentColor; }
+.close-glyph::before { inset: 6px 2px; }
+.close-glyph::after { inset: 2px 6px; }
 
 :root[data-theme="dark"] {
   color-scheme: dark;

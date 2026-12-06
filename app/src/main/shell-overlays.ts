@@ -147,7 +147,7 @@ export function createShellOverlays(
     'close-panel', 'close-quick', 'dismiss-toast', 'pull-overlay', 'report-longtask',
     'resize-bubble', 'close-bubble',
     // 飞窗里的「收藏夹」入口同样由浮层文档发起（它不知道该把飞窗挂到哪个按钮下）。
-    'open-bookmarks', 'open-history',
+    'open-bookmarks', 'open-history', 'open-downloads',
     // 气泡里的「更多」：同上，锚点与换页都在外壳那边。
     'open-bookmark-editor'
   ])
@@ -228,6 +228,8 @@ export function createShellOverlays(
   function escape(input: Input, fromOverlay = false): boolean {
     if (input.type !== 'keyDown' || input.key !== 'Escape') return false
     if (fromOverlay && answerBubble(false)) return true
+    // 下载行菜单先处理 Esc，再由下载飞窗处理下一次 Esc。
+    if (fromOverlay && flyout?.kind === 'quick' && flyout.quick === 'downloads') return false
     if (closeQuick(true)) return true
     return closePanel(true)
   }
@@ -648,7 +650,7 @@ export function createShellOverlays(
       }
       case 'set-quick': {
         if (role !== 'shell') return false
-        // 内容页只认白名单里的两个值：它是渲染层能直接指定的"画哪页"，非法值不能落进状态。
+        // 内容页只认白名单中的值。
         if (value.view !== undefined && !isQuickView(value.view)) return false
         if (value.bounds === null) {
           if (flyout?.kind === 'quick') hide(flyout)
@@ -659,7 +661,13 @@ export function createShellOverlays(
         const target = typeof value.target === 'string' && value.target.length > 0 && value.target.length <= 128
           ? value.target
           : undefined
-        return showOverlay('quick', bounds, isQuickView(value.view) ? value.view : undefined, target)
+        const quick = isQuickView(value.view) ? value.view : undefined
+        if (quick !== undefined && flyout?.kind === 'quick' && flyout.quick === quick && flyout.target === target && flyout.bounds) {
+          flyout.bounds = { ...bounds, height: flyout.bounds.height }
+          sync('quick')
+          return true
+        }
+        return showOverlay('quick', bounds, quick, target)
       }
       /**
        * 飞窗里的「收藏夹」入口：外壳负责锚点（它才知道星标按钮在哪），
@@ -670,9 +678,10 @@ export function createShellOverlays(
         sendToShell({ type: 'bookmarks-requested' })
         return true
       }
-      case 'open-history': {
+      case 'open-history':
+      case 'open-downloads': {
         if (role !== 'quick' || flyout?.kind !== 'quick' || !flyout.bounds) return false
-        sendToShell({ type: 'history-requested' })
+        sendToShell({ type: value.type === 'open-history' ? 'history-requested' : 'downloads-requested' })
         return true
       }
       /** 气泡里的「更多」：换到完整编辑器那一页，锚点仍是星标（由外壳重新下发 bounds）。 */

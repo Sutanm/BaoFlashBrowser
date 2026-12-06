@@ -56,19 +56,20 @@ const RULES = [
       /^src\/renderer\/OverlayHost\.vue$/,
       /^src\/renderer\/QuickSettings\.vue$/,
       /^src\/renderer\/HistoryPanel\.vue$/,
+      /^src\/renderer\/ToolbarPinButton\.vue$/,
       /^src\/renderer\/BookmarksPanel\.vue$/,
       /^src\/renderer\/BookmarkEditPanel\.vue$/,
       /^src\/renderer\/BookmarkEditorPanel\.vue$/,
       /^src\/renderer\/ShellOverlay\.vue$/
     ],
     tests: ['overlay-prewarm-hidden', 'overlay-prewarm-policy', 'quick-settings', 'bookmarks', 'bookmark-bar',
-      'favorites', 'history', 'theme', 'engine', 'shell-crash-heal']
+      'favorites', 'history', 'downloads', 'toolbar-pins', 'theme', 'engine', 'shell-crash-heal']
   },
   {
     // 外壳 UI 主体（标签栏/工具栏/地址栏/飞窗入口）。
     match: [/^src\/renderer\/App\.vue$/, /^src\/renderer\/ShellIcon\.vue$/],
     tests: ['tabs', 'tab-ops', 'tearoff', 'quick-settings', 'bookmarks', 'bookmark-bar', 'favorites', 'favicon', 'engine',
-      'theme', 'titlebar', 'newtab', 'internal-page', 'input', 'overlay-prewarm-hidden',
+      'theme', 'titlebar', 'newtab', 'internal-page', 'input', 'downloads', 'toolbar-pins', 'overlay-prewarm-hidden',
       'overlay-prewarm-policy']
   },
   {
@@ -81,7 +82,15 @@ const RULES = [
     match: [/^src\/main\/storage\.ts$/, /^src\/main\/sessions\.ts$/, /^src\/shared\/session\.ts$/,
       // 业务库（收藏夹表也在这里）与收藏夹的纯逻辑。
       /^src\/main\/db\/store\.ts$/, /^src\/shared\/bookmarks\.ts$/],
-    tests: ['session-restore', 'data-cleanup', 'isolation', 'internal-page', 'bookmarks', 'history']
+    tests: ['session-restore', 'data-cleanup', 'isolation', 'internal-page', 'bookmarks', 'history', 'downloads']
+  },
+  {
+    match: [
+      /^src\/shared\/downloads\.ts$/, /^src\/main\/(?:db\/)?downloads\.ts$/,
+      /^src\/main\/(?:resumable-download|download-location|internal-pages)\.ts$/,
+      /^src\/renderer\/(?:DownloadsPanel\.vue|downloads\.(?:html|ts))$/
+    ],
+    tests: ['downloads']
   },
   {
     // 浏览历史：schema v4、飞窗、完整内部页与窄桥是一条端到端能力。
@@ -101,7 +110,7 @@ const RULES = [
       /^src\/renderer\/settings\.ts$/,
       /^src\/preload\/internal\.ts$/
     ],
-    tests: ['internal-page', 'data-cleanup', 'theme', 'tab-discard', 'quick-settings', 'newtab']
+    tests: ['internal-page', 'data-cleanup', 'theme', 'tab-discard', 'quick-settings', 'toolbar-pins', 'newtab']
   },
   {
     // 引擎选择与站点规则。

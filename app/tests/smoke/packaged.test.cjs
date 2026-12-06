@@ -179,6 +179,14 @@ test('Win x64 验证包使用自编译运行时并加载 Ruffle', { timeout: 180
       const processes = await app.evaluate(({ app }) => app.getAppMetrics().map((metric) => metric.type))
       assert.ok(!processes.includes('Pepper Plugin'), '公开包 Ruffle 验收启动了 PPAPI 插件')
     }
+    await context.test('成品加载下载管理页与受控下载 IPC', async () => {
+      assert.equal(await shell.evaluate(() => window.baoDownloads.openPage()), true)
+      await waitForFacts(() => app.evaluate(({ webContents }) => {
+        const contents = webContents.getAllWebContents().find((view) => view.getURL() === 'bao://downloads/')
+        return contents?.executeJavaScript('Boolean(document.querySelector(".downloads-page-content")) && ' +
+          'window.baoDownloads.list().then(({ entries, storageFailed }) => entries.length === 0 && !storageFailed)')
+      }), '成品下载管理页或下载 IPC 不可用。')
+    })
   } finally {
     await app?.close().catch(() => {})
     await server.close()

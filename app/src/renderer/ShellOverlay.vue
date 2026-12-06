@@ -118,10 +118,10 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="overlay-frame" :class="{ flyout: kind === 'panel' }" :style="kind === 'toast' ? { padding: `${OVERLAY_TOP_INSET}px ${OVERLAY_INSET}px ${OVERLAY_INSET}px` } : undefined">
-    <section v-if="kind === 'panel'" id="engine-panel" ref="panel" class="engine-panel overlay-card" role="dialog" aria-labelledby="engine-heading">
+    <section v-if="kind === 'panel'" id="engine-panel" ref="panel" class="engine-panel overlay-card overlay-menu" role="dialog" aria-labelledby="engine-heading">
       <h2 id="engine-heading" class="overlay-title">渲染引擎</h2>
       <div class="engine-choices" role="group" aria-label="选择当前标签的引擎">
-        <button v-for="engine in browserEngines" :key="engine" type="button" class="engine-choice"
+        <button v-for="engine in browserEngines" :key="engine" type="button" class="overlay-row engine-choice"
           :aria-pressed="active?.engine === engine"
           :aria-busy="active?.pendingEngine === engine"
           :aria-disabled="!active || (engine === 'ppapi' && snapshot?.flash === false) ? 'true' : 'false'"
@@ -130,13 +130,13 @@ onBeforeUnmount(() => {
             : undefined"
           @click="choose(engine)">
           <span class="engine-symbol" :class="engine"><ShellIcon :name="engine === 'ppapi' ? 'flash' : 'ruffle'" /></span>
-          <strong>{{ names[engine] }}</strong>
-          <span class="desc">{{ active?.pendingEngine === engine ? '正在切换…' : engine === 'ppapi' ? '原生播放器' : '兼容播放器' }}</span>
+          <span>{{ names[engine] }}</span>
+          <span class="overlay-meta">{{ active?.pendingEngine === engine ? '正在切换…' : engine === 'ppapi' ? '原生播放器' : '兼容播放器' }}</span>
           <ShellIcon name="check" class="choice-check" />
         </button>
       </div>
       <div class="site-rule">
-        <div class="site-head"><strong>此站点</strong><span class="host" :title="host">{{ host || '无站点' }}</span></div>
+        <div class="site-head"><span class="overlay-label">此站点</span><span class="host overlay-meta" :title="host">{{ host || '无站点' }}</span></div>
         <div v-if="!override" class="site-control">
           <span id="remember-label">记住当前引擎</span>
           <button type="button" role="switch" class="remember" aria-labelledby="remember-label"
@@ -189,8 +189,7 @@ onBeforeUnmount(() => {
 .engine-choices { display: grid; gap: 2px; }
 .engine-choice {
   display: grid; grid-template-columns: 22px 1fr auto 14px; gap: 7px; align-items: center;
-  min-height: 32px; padding: 4px 6px; border-radius: var(--radius-control); border: 1px solid transparent;
-  text-align: left; font-size: 12px;
+  border: 1px solid transparent;
 }
 .engine-choice:not([aria-disabled='true']):hover, .toast-close:hover { background: var(--surface-hover); }
 .engine-choice[aria-pressed='true'] {
@@ -205,17 +204,15 @@ onBeforeUnmount(() => {
 .engine-symbol .shell-icon { width: 13px; height: 13px; }
 .choice-check { width: 14px; height: 14px; color: var(--engine-accent); visibility: hidden; }
 .engine-choice[aria-pressed='true'] .choice-check { visibility: visible; }
-.desc { font-size: 11px; color: var(--text-secondary); }
 .site-rule { margin-top: 6px; padding: 6px 6px 1px; border-top: 1px solid var(--stroke-divider); }
 .site-head, .site-control { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.site-head { font-size: 11px; }
-.site-head strong { flex: none; }
+.site-head .overlay-label { flex: none; padding: 0; }
 .host {
   max-width: 76%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px;
-  font-size: 10px; color: var(--text-secondary); border: 1px solid var(--stroke-divider);
+  border: 1px solid var(--stroke-divider);
   background: var(--surface-page); border-radius: 5px;
 }
-.site-control { min-height: 27px; margin-top: 2px; font-size: 12px; }
+.site-control { min-height: 27px; margin-top: 2px; }
 .remember {
   width: 31px; height: 18px; border: 1px solid var(--stroke-control); border-radius: var(--radius-pill);
   background: var(--surface-page); padding: 2px; display: flex; align-items: center; flex: none;

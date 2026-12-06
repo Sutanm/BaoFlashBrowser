@@ -226,15 +226,13 @@ test('设置页：Ctrl+, 就地覆盖新标签页，只有设置桥，写入后�
       { message: '再次打开飞窗预热没有恢复 always' })
 
     // ⑧ 左侧导航是真分区（不是摆设）：每一项切过去都有真实内容，且切换不重载文档。
-    //    2026-11-26 反馈：导航四项里三项是置灰假条目。现在「下载」不再列（本版本按安全策略
-    //    拒绝所有下载，见 sessions.ts），另外三项各有内容。
     const nav = await inSettings(app, `(() => {
       globalThis.__navMarker = 'still-here'
       return [...document.querySelectorAll('.settings-nav button')].map((el) => el.textContent.trim())
     })()`)
     // 2026-11-26 按 Edge 的切法重排：只列我们真有内容的项（Edge 的个人资料/密码/默认浏览器/
-    // 下载/辅助功能/重置设置/扩展都没有数据源，不列）。
-    assert.deepEqual(nav, ['外观', '引擎', '隐私、搜索和服务', '启动', '性能', '语言', '关于'],
+    // 辅助功能/重置设置/扩展都没有数据源，不列）。
+    assert.deepEqual(nav, ['外观', '引擎', '隐私、搜索和服务', '启动', '性能', '下载', '语言', '关于'],
       '导航项必须逐项有真实内容（不列空分区）')
 
     await inSettings(app, `[...document.querySelectorAll('.settings-nav button')].find((el) => el.textContent.trim() === '关于')?.click()`)

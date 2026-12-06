@@ -18,6 +18,19 @@ export function shellCssVariables(mode: ShellTheme): Record<string, string> {
     '--surface-window': windowPalette[mode].color,
     '--surface-toolbar': theme.colorNeutralBackground1,
     '--surface-page': theme.colorNeutralBackground2,
+    /*
+     * 标签栏底色单独给一档，**不跟着窗口底色走**。
+     *
+     * 2026-12-06 向 Edge 看齐：Edge 的标签栏底是 `#f4f4f4`(244)、标签是纯白 `#ffffff`，
+     * 明度差 11 —— 那圈"上方留白"因此读作"标签嵌在灰条里"。我们原来窗口底 =
+     * `colorNeutralBackground4`(#f0f0f0, 240)、标签也是白，差 15，观感接近；但把
+     * chrome 压紧之后 4px 的留白更窄，需要靠底色把层次撑起来。
+     *
+     * Fluent 里最接近 244 的是 `colorNeutralBackground3`（light `#f5f5f5` = 245，
+     * dark `#141414`）。不再借用 `--surface-window`：那个变量同时被别处当"窗口外框底色"
+     * 用，跟着改会连带影响标题栏右侧的窗口按钮区。
+     */
+    '--surface-tab-strip': theme.colorNeutralBackground3,
     '--surface-hover': theme.colorNeutralBackground1Hover,
     '--surface-pressed': theme.colorNeutralBackground1Pressed,
     /*

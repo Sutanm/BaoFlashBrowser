@@ -1,3 +1,5 @@
+import type { DownloadToolbarState } from './downloads'
+
 /** Names the isolated renderer mode of the shell document. */
 export const OVERLAY_QUERY = 'baoOverlay'
 /**
@@ -33,7 +35,7 @@ export type OverlayKind = 'panel' | 'toast' | 'quick' | 'bubble'
  * 为解决"下拉伸进页面区会被页面视图压住"而存在的机制，横条下拉用它才是同一套做法
  * （2026-11-27 反馈）。
  */
-export const QUICK_VIEWS = ['settings', 'history', 'bookmarks', 'bookmark-edit', 'bookmark-editor', 'bookmark-folder'] as const
+export const QUICK_VIEWS = ['settings', 'history', 'downloads', 'bookmarks', 'bookmark-edit', 'bookmark-editor', 'bookmark-folder'] as const
 export type QuickView = (typeof QUICK_VIEWS)[number]
 
 export function isQuickView(value: unknown): value is QuickView {
@@ -74,6 +76,10 @@ export type OverlayEvent =
   | { type: 'bookmarks-requested' }
   // 快捷设置里的「历史记录」入口：外壳先显示临时工具栏按钮，再把飞窗锚到它下面。
   | { type: 'history-requested' }
+  | { type: 'downloads-requested' }
+  | { type: 'download-started' }
+  | { type: 'download-toolbar'; state: DownloadToolbarState }
+  | { type: 'download-completed'; name: string }
   // 气泡里的「更多」：外壳把同一只飞窗换到完整编辑器那一页（锚点仍是星标）。
   | { type: 'bookmark-editor-requested' }
   | { type: 'quick-closed'; restoreFocus: boolean }
@@ -119,6 +125,7 @@ export type OverlayCommand =
   | { type: 'open-bookmarks' }
   /** Quick only. 请求外壳打开历史记录飞窗。 */
   | { type: 'open-history' }
+  | { type: 'open-downloads' }
   /** Quick only. 气泡里的「更多」：转给外壳，由它把飞窗换到完整编辑器。 */
   | { type: 'open-bookmark-editor' }
   | { type: 'dismiss-toast' }
@@ -158,6 +165,8 @@ export interface OverlayBridge {
   openBookmarks(): Promise<boolean>
   /** Quick only. 请求外壳显示临时历史按钮并打开历史飞窗。 */
   openHistory(): Promise<boolean>
+  /** Quick only. 请求外壳显示下载图标并打开下载飞窗。 */
+  openDownloads(): Promise<boolean>
   /** Quick only. 气泡里点了「更多」：请外壳换到完整编辑器那一页。 */
   openBookmarkEditor(): Promise<boolean>
   /** Quick only. 内容变高（例如插件缺失提示行）后更新高度，仍按窗口夹取。 */

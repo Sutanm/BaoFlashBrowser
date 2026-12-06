@@ -7,6 +7,8 @@ export const historyChannels = {
   openPage: 'history:open-page'
 } as const
 
+export const HISTORY_CONFIRM_CLEAR_HASH = '#confirm-clear'
+
 /** 同一 URL、同一本地自然日的访问合并成一行（与 Chromium BrowsingHistoryService 一致）。 */
 export interface HistoryEntry {
   /** 最近一次访问的 visit id；打开条目时用它回查库里的 URL，界面不能提交任意地址。 */
@@ -45,6 +47,6 @@ export interface HistoryBridge {
   remove(visitIds: number[]): Promise<boolean>
   clear(): Promise<boolean>
   open(id: number): Promise<boolean>
-  /** 打开完整的 `bao://history` 单例页。 */
-  openPage(): Promise<boolean>
+  /** 普通入口复用历史页；清除入口创建新标签并显示确认。 */
+  openPage(confirmClear?: boolean): Promise<boolean>
 }

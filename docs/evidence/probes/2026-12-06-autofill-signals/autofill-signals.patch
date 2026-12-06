@@ -1,0 +1,207 @@
+diff --git a/electron/shell/renderer/electron_autofill_agent.h b/electron/shell/renderer/electron_autofill_agent.h
+index 1d29f15..18d5d40 100644
+--- a/electron/shell/renderer/electron_autofill_agent.h
++++ b/electron/shell/renderer/electron_autofill_agent.h
+@@ -69,6 +69,29 @@ class AutofillAgent : private content::RenderFrameObserver,
+   void OpenTextDataListChooser(const blink::WebInputElement&) override;
+   void DataListOptionsChanged(const blink::WebInputElement&) override;
+ 
++  // ===== BAOP 密码捕获探针（PROBE ONLY，非产品实现）=====
++  //
++  // 目的：验证 WebAutofillClient 的六个密码相关回调在 Chromium 156 /
++  // Electron 45.6.1 里到底会不会触发，以及触发时能否分辨框架层级。
++  // 只往页面控制台打一行诊断，不读输入值、不上行、不改产品行为。
++  // 判定与移除方式见 docs/reports/2026-12-06-autofill-signal-probe.md。
++  void TextFieldCleared(const blink::WebFormControlElement&) override;
++  void JavaScriptSetValue(blink::WebFormControlElement,
++                          const blink::WebString&,
++                          bool,
++                          bool) override;
++  void PasswordFieldReset(const blink::WebInputElement&) override;
++  void DidChangeFormRelatedElementDynamically(
++      const blink::WebElement&,
++      blink::WebFormRelatedChangeType) override;
++  void AjaxSucceeded() override;
++  void UserGestureObserved() override;
++
++  // 探针专用：一行 console 诊断，标签形如 [baop-probe] event=... top=...
++  void ProbeLog(const char* event,
++                const blink::WebFormControlElement* element,
++                const char* extra);
++
+   // mojom::ElectronAutofillAgent
+   void AcceptDataListSuggestion(const std::u16string& suggestion) override;
+ 
+diff --git a/electron/shell/renderer/electron_autofill_agent.cc b/electron/shell/renderer/electron_autofill_agent.cc
+index 3003051..6c3255e 100644
+--- a/electron/shell/renderer/electron_autofill_agent.cc
++++ b/electron/shell/renderer/electron_autofill_agent.cc
+@@ -15,6 +15,8 @@
+ #include "third_party/blink/public/web/web_document.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_option_element.h"
++#include "third_party/blink/public/mojom/forms/form_control_type.mojom-blink.h"
++#include "third_party/blink/public/web/web_console_message.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ 
+@@ -59,6 +61,8 @@ AutofillAgent::AutofillAgent(content::RenderFrame* frame,
+                              blink::AssociatedInterfaceRegistry* registry)
+     : content::RenderFrameObserver(frame) {
+   render_frame()->GetWebFrame()->SetAutofillClient(this);
++  // 探针自检：证明这行代码真的在这个二进制里（区分"回调没触发"与"探针没编进去"）。
++  ProbeLog("boot", nullptr, "probe=1");
+   registry->AddInterface<mojom::ElectronAutofillAgent>(base::BindRepeating(
+       &AutofillAgent::BindPendingReceiver, base::Unretained(this)));
+ }
+@@ -136,6 +140,150 @@ void AutofillAgent::DataListOptionsChanged(
+ 
+   ShowSuggestions(element, {.requires_caret_at_end = true});
+ }
++
++// ===================================================================
++// BAOP 密码捕获探针（PROBE ONLY）
++//
++// 这一整段只为回答一个问题：**WebAutofillClient 的六个密码相关回调在
++// Chromium 156 / Electron 45.6.1 里到底会不会触发？**
++//
++// 做法刻意保守：
++//   - 只在页面控制台打一行诊断，走 WebLocalFrame::AddMessageToConsole；
++//   - **绝不读取输入框的 value**（连长度都不读）——探针不该碰凭据；
++//   - 不上行到浏览器进程、不新增 mojom、不改任何产品行为；
++//   - 每行以 [baop-probe] 开头，便于从主进程 console-message 过滤。
++//
++// 判定与移除方式见 docs/reports/2026-12-06-autofill-signal-probe.md。
++// 产品实现在 M2 收口后另立补丁，不复用本段代码。
++// ===================================================================
++namespace {
++
++// FormControlType 压成短标签，避免探针日志里出现枚举全名。
++const char* ProbeFieldKind(blink::mojom::FormControlType type) {
++  using blink::mojom::FormControlType;
++  switch (type) {
++    case FormControlType::kInputPassword:
++      return "password";
++    case FormControlType::kInputEmail:
++      return "email";
++    case FormControlType::kInputTelephone:
++      return "tel";
++    case FormControlType::kInputText:
++      return "text";
++    case FormControlType::kInputSearch:
++      return "search";
++    case FormControlType::kInputSubmit:
++      return "submit";
++    case FormControlType::kInputHidden:
++      return "hidden";
++    default:
++      return "other";
++  }
++}
++
++}  // namespace
++
++void AutofillAgent::ProbeLog(const char* event,
++                             const blink::WebFormControlElement* element,
++                             const char* extra) {
++  blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
++  if (!frame)
++    return;
++
++  // frame 身份是判定 OOPIF 覆盖的关键：top=1 主框架、top=0 子框架。
++  const bool is_top = frame->Parent() == nullptr;
++
++  std::string line = "[baop-probe] event=";
++  line += event;
++  line += " top=";
++  line += is_top ? "1" : "0";
++
++  if (element) {
++    line += " type=";
++    line += ProbeFieldKind(element->FormControlTypeForAutofill());
++    line += " enabled=";
++    line += element->IsEnabled() ? "1" : "0";
++    line += " readonly=";
++    line += element->IsReadOnly() ? "1" : "0";
++    // 刻意不读 value、不读长度。
++    const blink::WebString name = element->NameForAutofill();
++    if (!name.IsEmpty()) {
++      line += " name=";
++      // NameForAutofill 是站点可控字符串，截断到 32 防止刷屏。
++      std::string narrow(name.Utf8());
++      if (narrow.size() > 32)
++        narrow.resize(32);
++      line += narrow;
++    }
++  }
++
++  if (extra && *extra) {
++    line += " ";
++    line += extra;
++  }
++
++  // 防刷屏：一个爆炸式上报的子帧会让日志淹没真信号。
++  static thread_local int emitted = 0;
++  if (++emitted > 500)
++    return;
++
++  render_frame()->GetWebFrame()->AddMessageToConsole(
++      blink::WebConsoleMessage(blink::mojom::ConsoleMessageLevel::kInfo,
++                               blink::WebString::FromUtf8(line)));}
++
++void AutofillAgent::TextFieldCleared(
++    const blink::WebFormControlElement& element) {
++  ProbeLog("TextFieldCleared", &element, nullptr);
++}
++
++void AutofillAgent::JavaScriptSetValue(blink::WebFormControlElement element,
++                                       const blink::WebString& old_value,
++                                       bool was_autofilled,
++                                       bool value_changed) {
++  // old_value 不记录（它是旧密码）。只记录两个布尔。
++  std::string extra = std::string("was_autofilled=") +
++                      (was_autofilled ? "1" : "0") + " value_changed=" +
++                      (value_changed ? "1" : "0") + " had_old=" +
++                      (old_value.IsEmpty() ? "0" : "1");
++  ProbeLog("JavaScriptSetValue", &element, extra.c_str());
++}
++
++void AutofillAgent::PasswordFieldReset(const blink::WebInputElement& element) {
++  ProbeLog("PasswordFieldReset", &element, nullptr);
++}
++
++void AutofillAgent::DidChangeFormRelatedElementDynamically(
++    const blink::WebElement& element,
++    blink::WebFormRelatedChangeType type) {
++  const char* kind = "change=?";
++  switch (type) {
++    case blink::WebFormRelatedChangeType::kAdd:
++      kind = "change=add";
++      break;
++    case blink::WebFormRelatedChangeType::kRemove:
++      kind = "change=remove";
++      break;
++    case blink::WebFormRelatedChangeType::kReassociate:
++      kind = "change=reassociate";
++      break;
++    case blink::WebFormRelatedChangeType::kHide:
++      // kHide 是「先插入后显示」登录层（7k7k #union）的关键信号：
++      // 老项目用 MutationObserver 观察 style/class 才拿到同一件事。
++      kind = "change=hide";
++      break;
++  }
++  // WebElement 可能不是 form control（例如整个容器），只报类型。
++  ProbeLog("DidChangeFormRelatedElementDynamically", nullptr, kind);
++}
++
++void AutofillAgent::AjaxSucceeded() {
++  ProbeLog("AjaxSucceeded", nullptr, nullptr);
++}
++
++void AutofillAgent::UserGestureObserved() {
++  ProbeLog("UserGestureObserved", nullptr, nullptr);
++}
++
+ void AutofillAgent::ShowSuggestions(const blink::WebFormControlElement& element,
+                                     const ShowSuggestionsOptions& options) {
+   if (!element.IsEnabled() || element.IsReadOnly())

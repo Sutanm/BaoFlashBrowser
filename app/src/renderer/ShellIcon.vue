@@ -8,7 +8,7 @@
 defineProps<{
   name: 'lock' | 'chevron' | 'flash' | 'ruffle' | 'check' | 'error' | 'close' | 'gear'
   | 'palette' | 'shield' | 'home' | 'gauge' | 'translate' | 'info'
-  | 'star' | 'star-filled' | 'page' | 'folder' | 'bookmarks' | 'search' | 'history' | 'trash' | 'more'
+  | 'star' | 'star-filled' | 'page' | 'open-page' | 'folder' | 'bookmarks' | 'search' | 'history' | 'download' | 'pin' | 'pin-filled' | 'trash' | 'more'
 }>()
 </script>
 
@@ -69,6 +69,7 @@ defineProps<{
       <path d="M7 3.6h6.4L18 8.2v12.2H7z" />
       <path d="M13.4 3.6v4.6H18" />
     </g>
+    <path v-else-if="name === 'open-page'" d="M14 4h6v6m0-6-9 9m8-1v7H5V5h7" />
     <!-- 文件夹：收藏夹里的文件夹（本轮只展示，不可新建/拖动） -->
     <path v-else-if="name === 'folder'" d="M4 7.6A1.6 1.6 0 0 1 5.6 6h3.6l1.7 2.1h7.5a1.6 1.6 0 0 1 1.6 1.6v7.3a1.6 1.6 0 0 1-1.6 1.6H5.6A1.6 1.6 0 0 1 4 17z" />
     <!-- 收藏夹（书签带 + 列表）：工具栏那颗打开收藏夹树的按钮（星标在地址栏里，是另一件事） -->
@@ -85,6 +86,11 @@ defineProps<{
     <g v-else-if="name === 'history'">
       <path d="M4.6 8.2V4.5m0 0h3.7M4.8 4.8A9 9 0 1 1 3.2 14" />
       <path d="M12 7.2v5.1l3.4 2" />
+    </g>
+    <path v-else-if="name === 'download'" d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" />
+    <g v-else-if="name === 'pin' || name === 'pin-filled'">
+      <path d="M8 4h8m-7 0v6l-3 4h12l-3-4V4" :fill="name === 'pin-filled' ? 'currentColor' : 'none'" />
+      <path d="M12 14v6" />
     </g>
     <g v-else-if="name === 'trash'">
       <path d="M5 7h14M9 7V4h6v3m2 0-1 13H8L7 7m3 3v7m4-7v7" />
