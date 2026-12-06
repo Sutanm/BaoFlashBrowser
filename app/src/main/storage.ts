@@ -11,7 +11,7 @@ import { deleteDownloadRecords, recoverDownloads, writeDownload } from './db/dow
 import type { StoredDownload } from './db/downloads'
 import {
   addBookmark, clearBookmarks, clearEngineRules, clearSession, deleteBookmark, deleteRule, importBookmarks, moveBookmark, openStore,
-  readBookmarks, renameBookmark, updateBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting,
+  readBookmarks, renameBookmark, resetSettings, updateBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting,
   clearHistory, historyUrlForVisit, queryHistory, recordHistoryVisit, removeHistoryVisits, updateHistoryFavicon, updateHistoryTitle
 } from './db/store'
 import type { AddBookmarkInput, OpenedStore, SessionExitState } from './db/store'
@@ -447,6 +447,19 @@ export function setSetting(key: unknown, value: unknown): SettingWriteResult {
     const code = toDatabaseError(error).code
     if (code === 'INVALID_PARAM' || code === 'INVALID_SETTING' || code === 'SQLITE_CONSTRAINT') return 'invalid'
     console.error('[storage] 设置写入失败，已保留原值。', error)
+    return 'save-failed'
+  }
+}
+
+export function resetSettingsData(): Exclude<SettingWriteResult, 'invalid'> {
+  if (!store) return 'unavailable'
+  try {
+    store.settings = resetSettings(store.db)
+    memorySettings = store.settings
+    applyThemeSource()
+    return 'ok'
+  } catch (error) {
+    console.error('[storage] 恢复默认设置失败。', error)
     return 'save-failed'
   }
 }

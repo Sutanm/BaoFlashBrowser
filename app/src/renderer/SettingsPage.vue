@@ -15,6 +15,7 @@ import type { BrowserEngine } from '../shared/engine'
 import { engineLabels } from '../shared/engine'
 import ShellIcon from './ShellIcon.vue'
 import { applyShellTheme } from './theme'
+import './overlay-panel.css'
 
 /**
  * 内部设置页（`bao://settings`，对齐 Edge/Chrome 的设置页）。
@@ -119,6 +120,10 @@ const runtime = computed(() => snapshot.value?.runtime ?? { app: '—', electron
 const sessionClearing = ref(false)
 const bookmarksClearing = ref(false)
 const historyClearing = ref(false)
+const cacheClearing = ref(false)
+const resetting = ref(false)
+const resetDialog = ref<HTMLDialogElement>()
+const resetFailed = ref(false)
 const dataNotice = ref('')
 
 /** 「引擎」分区第三档：站点引擎规则（列表 + 单条忘记 + 全部清除，都不重载已打开的标签）。 */
@@ -278,6 +283,40 @@ async function clearHistory(): Promise<void> {
     dataNotice.value = t('清除失败，历史记录未改动')
   } finally {
     historyClearing.value = false
+  }
+}
+
+async function clearCache(): Promise<void> {
+  if (cacheClearing.value) return
+  cacheClearing.value = true
+  dataNotice.value = ''
+  try {
+    dataNotice.value = await window.baoSettings.clearCache() ? '已清除网页缓存。' : '未能完整清除网页缓存，请重试。'
+  } catch {
+    dataNotice.value = '未能完整清除网页缓存，请重试。'
+  } finally {
+    cacheClearing.value = false
+  }
+}
+
+async function resetPreferences(): Promise<void> {
+  if (resetting.value || busy.value) return
+  resetting.value = true
+  resetFailed.value = false
+  dataNotice.value = ''
+  try {
+    const result = await window.baoSettings.reset()
+    if (!result.ok) {
+      resetFailed.value = true
+      return
+    }
+    apply(result.snapshot)
+    dataNotice.value = '已恢复默认设置。'
+    resetDialog.value?.close()
+  } catch {
+    resetFailed.value = true
+  } finally {
+    resetting.value = false
   }
 }
 
@@ -955,7 +994,7 @@ function goFlashSection(): void {
       <section class="setting-section" :hidden="section !== 'privacy'" aria-labelledby="privacy-title">
         <header class="section-heading">
           <h2 id="privacy-title">{{ t('浏览数据') }}</h2>
-          <p class="section-caption">{{ t('清除保存在本机上的浏览会话、历史记录与收藏') }}</p>
+          <p class="section-caption">{{ t('管理保存在本机的浏览数据和浏览器设置') }}</p>
         </header>
         <div class="setting-card">
           <div class="select-row">
@@ -978,9 +1017,34 @@ function goFlashSection(): void {
             <button type="button" class="action" :aria-label="t('清除全部收藏')" :disabled="bookmarksClearing" @click="clearBookmarks">{{ t('清除') }}</button>
           </div>
           <p class="lead">{{ t('删除收藏夹里的全部网址与文件夹。「收藏夹栏」与「其他收藏夹」两个根保留，删掉的收藏无法恢复。') }}</p>
-          <p v-if="dataNotice" role="status">{{ dataNotice }}</p>
+          <div class="preference-divider" aria-hidden="true"></div>
+          <div class="select-row">
+            <span>{{ t('网页缓存') }}</span>
+            <button type="button" class="action" :aria-label="t('清除缓存')" :disabled="cacheClearing" @click="clearCache">{{ t('清除缓存') }}</button>
+          </div>
+          <p class="lead">{{ t('清除缓存在本机的网页资源与生成的代码，保留网站登录状态。') }}</p>
+          <div class="preference-divider" aria-hidden="true"></div>
+          <div class="select-row">
+            <span>{{ t('浏览器设置') }}</span>
+            <button type="button" class="action" :aria-label="t('恢复默认设置')" :disabled="busy || resetting || !snapshot || snapshot.storage !== 'ready'"
+              @click="dataNotice = ''; resetFailed = false; resetDialog?.showModal()">{{ t('恢复默认设置') }}</button>
+          </div>
+          <p class="lead">{{ t('将主题、语言、下载偏好等恢复为默认值，保留书签、历史记录、下载记录和站点引擎规则。') }}</p>
+          <p v-if="dataNotice" role="status">{{ t(dataNotice) }}</p>
         </div>
       </section>
+
+      <dialog ref="resetDialog" class="overlay-card settings-reset-dialog" role="alertdialog"
+        aria-labelledby="reset-settings-title" aria-describedby="reset-settings-desc"
+        @cancel.prevent="!resetting && resetDialog?.close()">
+        <h2 id="reset-settings-title">{{ t('恢复默认设置？') }}</h2>
+        <p id="reset-settings-desc">{{ t('浏览器偏好将恢复默认值。已打开的标签页和浏览数据会保留。') }}</p>
+        <p v-if="resetFailed" class="overlay-error" role="status">{{ t('恢复默认设置失败，已保留原设置。') }}</p>
+        <div class="settings-reset-actions">
+          <button type="button" class="overlay-button" autofocus :disabled="resetting" @click="resetDialog?.close()">{{ t('取消') }}</button>
+          <button type="button" class="overlay-button danger" :disabled="resetting" @click="resetPreferences">{{ t('恢复默认设置') }}</button>
+        </div>
+      </dialog>
 
       <section class="setting-section" :hidden="section !== 'about'" aria-labelledby="about-title">
         <header class="section-heading">
@@ -1437,6 +1501,17 @@ button:disabled { cursor: default; opacity: 0.6; }
   color: inherit;
   font: inherit;
 }
+
+.settings-reset-dialog {
+  box-sizing: border-box;
+  width: min(420px, calc(100vw - 32px));
+  padding: 20px;
+}
+.settings-reset-dialog::backdrop { background: rgb(0 0 0 / 25%); }
+.settings-reset-dialog h2 { margin: 0 0 8px; font-size: 18px; }
+.settings-reset-dialog p { color: var(--text-secondary); }
+.settings-reset-dialog p.overlay-error { color: var(--text-error); margin-inline: 0; }
+.settings-reset-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 
 .select-row {
   display: flex;

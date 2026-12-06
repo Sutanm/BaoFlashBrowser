@@ -137,6 +137,19 @@ export function getPageSession(): Session {
   return pageSession
 }
 
+/** 网站资源缓存和生成的代码缓存都属于网页分区。 */
+export async function clearPageCaches(): Promise<boolean> {
+  const pages = getPageSession()
+  try {
+    await pages.clearCache()
+    await pages.clearCodeCaches({})
+    return true
+  } catch (error) {
+    console.error('[session] 未能清除全部网页缓存。', error)
+    return false
+  }
+}
+
 export function getShellSession(): Session {
   shellSession ??= denyDownloads(applyPermissionPolicy(session.fromPartition(SHELL_PARTITION)))
   return shellSession

@@ -1,19 +1,15 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { mkdtemp, rm } = require('node:fs/promises')
+const { once } = require('node:events')
+const { mkdtemp, readFile, rm } = require('node:fs/promises')
+const { createServer } = require('node:http')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
 const { launchAppAt, page, pressShortcut, sessionBubbleState, startFixtureServer, waitFor } = require('./helpers.cjs')
 
 /**
- * 存储清理（M2）：「设置 → 数据 → 已保存的会话 → 清除」。
- *
- * 这条用例只验证**分类清理**这一档：会话载荷与退出标记被删掉，本次运行不再记录，
- * 下次启动不会拿旧会话弹恢复提示。站点规则、设置本身不在本次范围。
- *
- * 为什么用真库断言：清理是"删了没有"的问题，只有直接看库才可信；
- * 页面上的提示文案只能证明 UI 收到了结果。
+ * 从设置页触发分类清理，并用实际数据库和重启后的界面验证结果。
  */
 
 const dbFile = (profilePath) => join(profilePath, 'db', 'browser.sqlite3')
@@ -45,6 +41,169 @@ async function inSettings(app, code) {
 }
 
 const snapshot = (shell) => shell.evaluate(() => window.baoBrowser.run({ type: 'snapshot' })).then((result) => result.state)
+
+async function openPrivacy(running) {
+  await pressShortcut(running.app, ',', ['control'])
+  await waitFor(() => inSettings(running.app, `(() => {
+    const button = [...document.querySelectorAll('.settings-nav button')]
+      .find(element => element.textContent.trim() === '隐私、搜索和服务')
+    if (!button) return false
+    button.click()
+    return true
+  })()`), { message: '设置页没有隐私分区入口' })
+}
+
+function clickSetting(app, label, scope = 'document') {
+  return inSettings(app, `(() => {
+    const button = [...(${scope}?.querySelectorAll('button') ?? [])]
+      .find(element => (element.getAttribute('aria-label') || element.textContent.trim()) === ${JSON.stringify(label)})
+    if (!button || button.disabled) return false
+    button.click()
+    return true
+  })()`)
+}
+
+async function hardExit(running) {
+  const process = running.app.process()
+  const exited = once(process, 'exit')
+  assert.equal(process.kill('SIGKILL'), true, '未能硬杀测试浏览器进程')
+  await exited
+  await running.close()
+}
+
+test('清理网页缓存保留登录数据，重置设置有确认和写失败保护，硬杀后默认设置仍生效', { timeout: 100_000 }, async () => {
+  let assetRequests = 0
+  const server = createServer((request, response) => {
+    if (request.url === '/asset') {
+      response.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'public, max-age=600' })
+      response.end('asset-' + ++assetRequests)
+    } else if (request.url === '/download') {
+      response.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': 'attachment; filename="keep.txt"'
+      })
+      response.end('keep download')
+    } else {
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Set-Cookie': 'test-login=preserved; Path=/; Max-Age=600'
+      })
+      response.end(page('缓存样本', '<a href="/download">下载样本</a>'))
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const url = 'http://127.0.0.1:' + server.address().port + '/home'
+  const profilePath = await mkdtemp(join(tmpdir(), 'bao-next-cache-reset-'))
+  let running
+  const site = (script, userGesture = false) => running.app.evaluate(({ webContents }, { url, script, userGesture }) =>
+    webContents.getAllWebContents().find((view) => view.getURL() === url).executeJavaScript(script, userGesture),
+  { url, script, userGesture })
+  try {
+    running = await launchAppAt(profilePath)
+    const defaults = (await snapshot(running.shell)).settings
+    const address = running.shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(url)
+    await address.press('Enter')
+    await running.shell.getByRole('button', { name: '缓存样本', exact: true }).waitFor()
+    assert.equal(await site('localStorage.setItem("account", "kept"); fetch("/asset").then(r => r.text())'), 'asset-1')
+    assert.equal(await site('fetch("/asset").then(r => r.text())'), 'asset-1')
+    assert.equal(assetRequests, 1, '测试资源应来自 HTTP 缓存')
+    await openPrivacy(running)
+    assert.equal(await clickSetting(running.app, '清除缓存'), true)
+    await waitFor(() => inSettings(running.app, 'document.body.textContent.includes("已清除网页缓存。")'))
+    assert.equal(await site('fetch("/asset").then(r => r.text())'), 'asset-2', '清理后应重新请求网页资源')
+    assert.equal(await site('localStorage.getItem("account")'), 'kept')
+    assert.match(await site('document.cookie'), /test-login=preserved/)
+
+    await running.app.evaluate(async ({ dialog, webContents }, directory) => {
+      const original = dialog.showOpenDialog
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] })
+      try {
+        const settings = webContents.getAllWebContents().find((view) => view.getURL() === 'bao://settings/')
+        await settings.executeJavaScript('window.baoSettings.chooseDownloadDirectory()')
+      } finally {
+        dialog.showOpenDialog = original
+      }
+    }, profilePath)
+    await site('document.querySelector("a").click()', true)
+    await waitFor(() => inspect(profilePath, 'SELECT state FROM downloads WHERE name = ?', 'keep.txt')[0]?.state === 'completed')
+
+    const changed = await inSettings(running.app, 'window.baoSettings.write("theme.mode", "dark")')
+    assert.equal(changed.snapshot.settings.themeMode, 'dark')
+    assert.equal(await clickSetting(running.app, '恢复默认设置'), true)
+    const lock = new DatabaseSync(dbFile(profilePath))
+    try {
+      lock.exec('BEGIN IMMEDIATE')
+      assert.equal(await clickSetting(running.app, '恢复默认设置', 'document.querySelector(".settings-reset-dialog")'), true)
+      await waitFor(() => inSettings(running.app, 'document.querySelector(".settings-reset-dialog").textContent.includes("失败，已保留原设置")'))
+      assert.equal((await snapshot(running.shell)).settings.themeMode, 'dark')
+    } finally {
+      lock.exec('ROLLBACK')
+      lock.close()
+    }
+    assert.equal(await clickSetting(running.app, '取消', 'document.querySelector(".settings-reset-dialog")'), true)
+    assert.equal(await clickSetting(running.app, '恢复默认设置'), true)
+    assert.equal(await clickSetting(running.app, '恢复默认设置', 'document.querySelector(".settings-reset-dialog")'), true)
+    await waitFor(() => inSettings(running.app, 'document.body.textContent.includes("已恢复默认设置。")'))
+    assert.deepEqual((await snapshot(running.shell)).settings, defaults)
+    assert.deepEqual(inspect(profilePath, 'SELECT key FROM settings'), [])
+    assert.equal(await readFile(join(profilePath, 'keep.txt'), 'utf8'), 'keep download')
+    assert.equal(inspect(profilePath, 'SELECT name FROM downloads WHERE name = ?', 'keep.txt').length, 1)
+    assert.equal(inspect(profilePath, 'SELECT url FROM history_urls WHERE url = ?', url).length, 1)
+    await hardExit(running)
+    running = await launchAppAt(profilePath)
+    assert.deepEqual((await snapshot(running.shell)).settings, defaults)
+    assert.equal(inspect(profilePath, 'SELECT name FROM downloads WHERE name = ?', 'keep.txt').length, 1)
+    assert.equal(inspect(profilePath, 'PRAGMA quick_check')[0].quick_check, 'ok')
+  } finally {
+    await running?.close()
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(profilePath, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
+
+test('清理会话和历史后硬杀，旧记录不复现，新访问和收藏仍在', { timeout: 100_000 }, async () => {
+  const profilePath = await mkdtemp(join(tmpdir(), 'bao-next-clear-crash-'))
+  const server = await startFixtureServer({ '/before': page('清除前'), '/after': page('清除后') })
+  const before = server.baseUrl + '/before'
+  const after = server.baseUrl + '/after'
+  let running
+  async function navigate(url, title) {
+    const address = running.shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(url)
+    await address.press('Enter')
+    await running.shell.getByRole('button', { name: title, exact: true }).waitFor()
+  }
+  try {
+    running = await launchAppAt(profilePath)
+    await navigate(before, '清除前')
+    assert.equal((await running.shell.evaluate(() => window.baoBrowser.run({ type: 'bookmark-page' }))).ok, true)
+    await waitFor(() => inspect(profilePath, 'SELECT payload FROM session')[0]?.payload.includes(before))
+    await openPrivacy(running)
+    assert.equal(await clickSetting(running.app, '清除全部历史记录'), true)
+    await waitFor(() => inSettings(running.app, 'document.body.textContent.includes("已清除全部浏览历史记录。")'))
+    assert.equal(await clickSetting(running.app, '清除已保存的会话'), true)
+    await waitFor(() => inSettings(running.app, 'document.body.textContent.includes("下次启动恢复记录。") && document.querySelector("[role=status]")?.textContent.includes("已清除已保存")'))
+    await navigate(after, '清除后')
+    await waitFor(() => inspect(profilePath, 'SELECT url FROM history_urls WHERE url = ?', after).length === 1)
+    // 让正常的 800ms 会话保存节流有机会执行，确认清理后的挂起仍生效。
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    assert.deepEqual(inspect(profilePath, 'SELECT payload FROM session'), [])
+    await hardExit(running)
+    running = await launchAppAt(profilePath)
+    assert.equal((await snapshot(running.shell)).sessionPrompt, undefined)
+    assert.equal(await sessionBubbleState(running.app), null)
+    assert.deepEqual(inspect(profilePath, 'SELECT url FROM history_urls').map(({ url }) => url), [after])
+    assert.equal(inspect(profilePath, 'SELECT url FROM bookmarks WHERE url = ?', before).length, 1)
+    assert.equal(inspect(profilePath, 'PRAGMA quick_check')[0].quick_check, 'ok')
+  } finally {
+    await running?.close()
+    await server.close()
+    await rm(profilePath, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
 
 test('设置页「隐私、搜索和服务 → 清除会话」：删掉会话与退出标记，本次不再记录，重启不提示恢复', { timeout: 180_000 }, async () => {
   const server = await startFixtureServer({ '/one': page('清理测试页') })
@@ -396,8 +555,8 @@ test('设置页「浏览数据 → 清除收藏」：只清内容、保留两个
       })()`)
       assert.equal(placed.found, true, '「浏览数据」里没有「清除全部收藏」按钮')
       assert.equal(placed.hidden, false)
-      assert.deepEqual(placed.rows, ['已保存的会话', '历史记录', '收藏夹'],
-        '会话、历史与收藏应并列在同一张浏览数据卡里')
+      assert.deepEqual(placed.rows, ['已保存的会话', '历史记录', '收藏夹', '网页缓存', '浏览器设置'],
+        '所有浏览数据清理入口应并列在同一张卡里')
 
       const clicked = await waitFor(async () => {
         const value = await inSettings(first.app, `(() => {

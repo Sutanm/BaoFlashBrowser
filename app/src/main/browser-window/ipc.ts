@@ -4,7 +4,8 @@ import { browserChannels } from '../../shared/browser'
 import type { BrowserCommand } from '../../shared/browser'
 import { heartbeatChannels } from '../../shared/heartbeat'
 import * as engineRules from '../engine-rules'
-import { clearBookmarksData, clearEngineRulesData, clearHistoryData, queryHistoryData, removeHistoryVisitsData, setSetting, settings } from '../storage'
+import { clearBookmarksData, clearEngineRulesData, clearHistoryData, queryHistoryData, removeHistoryVisitsData, resetSettingsData, setSetting, settings } from '../storage'
+import { clearPageCaches } from '../sessions'
 import { translate } from '../../shared/i18n'
 import { settingsChannels } from '../../shared/settings'
 import { ntpChannels } from '../../shared/ntp'
@@ -176,6 +177,19 @@ export function registerBrowserIpc(): void {
     const controller = controllerFor(event)
     if (!controller || !controller.internalSender(event)) return false
     return clearHistoryData()
+  })
+
+  ipcMain.handle(settingsChannels.cacheClear, (event) =>
+    controllerFor(event)?.internalSender(event) ? clearPageCaches() : false)
+
+  ipcMain.handle(settingsChannels.reset, (event) => {
+    const controller = controllerFor(event)
+    if (!controller?.internalSender(event)) return { ok: false, code: 'forbidden-sender' }
+    const outcome = resetSettingsData()
+    if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
+    if (outcome === 'save-failed') return { ok: false, code: 'settings-save-failed' }
+    refreshAllWindows()
+    return { ok: true, snapshot: controller.internalSnapshot() }
   })
 
   /**

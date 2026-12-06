@@ -282,6 +282,8 @@ export const bookmarkBarHint = '横条在工具栏下方占一行，列出「收
 export const SETTINGS_DOWNLOADS_HASH = '#downloads'
 
 export const settingsChannels = {
+  cacheClear: 'settings:cache-clear',
+  reset: 'settings:reset',
   localeChanged: 'settings:locale-changed',
   read: 'settings:read',
   write: 'settings:write',
@@ -387,6 +389,8 @@ export type SettingsWriteResult =
   | { ok: false; code: SettingsWriteFailure }
 
 export interface SettingsBridge {
+  clearCache(): Promise<boolean>
+  reset(): Promise<SettingsWriteResult>
   read(): Promise<SettingsSnapshot | undefined>
   write(key: SettingKey, value: SettingValue[SettingKey]): Promise<SettingsWriteResult>
   chooseDownloadDirectory(): Promise<SettingsWriteResult | undefined>

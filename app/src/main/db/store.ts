@@ -401,6 +401,12 @@ export function writeSetting(db: Database, key: SettingKey, value: unknown): Set
   return readSettings(db)
 }
 
+/** 删除用户写入的偏好，读取时自然回落到当前版本的默认值。 */
+export function resetSettings(db: Database): Settings {
+  db.run('DELETE FROM settings')
+  return settingsFromRows([])
+}
+
 export function readRules(db: Database): EngineRules {
   const rules: Record<string, BrowserEngine> = {}
   for (const row of db.all('SELECT host, engine FROM engine_rules')) {
