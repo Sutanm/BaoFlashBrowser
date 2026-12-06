@@ -1,9 +1,10 @@
 const { spawnSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
-const { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs')
+const { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs')
 const { dirname, join, resolve } = require('node:path')
 const { build } = require('./build.cjs')
 const runtimeLayout = require('./runtime-layout.cjs')
+const { compareWithManifest } = require('./runtime-versions.cjs')
 
 build()
 
@@ -17,8 +18,27 @@ mkdirSync(dist, { recursive: true })
  * 之前每次用 `mkdtempSync` 生成 `win-preview-<随机>`，每条打包验证都留下 ~450MB，
  * 开发几天就攒到几 GB。固定目录 + 打包前清空，保证磁盘上最多只有一份。
  * 历史遗留的随机目录一并清掉。
+ *
+ * **但产物先落在暂存目录**（2026-12-05 审计 P1）：旧实现让 electron-builder 直接写发布目录，
+ * 于是"签名门禁拒绝"发生在 EXE 已经写进 `dist/win-preview/` 之后——拒绝归拒绝，一份
+ * 未签名、没有本次清单的成品照样躺在发布目录里等人误用。现在所有校验都在暂存目录上做完，
+ * 只有全部通过才整体移入发布目录。
  */
 const output = join(dist, 'win-preview')
+/**
+ * 暂存目录：与发布目录同盘（`rename` 才是原子的），但不在 `dist/` 里——
+ * `dist/` 下只要出现 `win-preview*` 就会被成品冒烟当成"可测产物"（见 `packaged.test.cjs`
+ * 的 `latestPackagedExecutable()`）。留在 `.cache/` 下，半成品不可能被误认成发布物。
+ */
+const stagingRoot = join(root, '.cache', 'pack-staging')
+const stagingOutput = join(stagingRoot, PROFILE_DIST_DIR_NAME())
+
+/** 打包 profile 的目录名（暂存目录按 profile 分开，两个包可以交替打而不互相踩）。 */
+function PROFILE_DIST_DIR_NAME() {
+  return (process.argv.includes('--public') || process.env.BAO_PACK_PROFILE === 'public')
+    ? 'public'
+    : 'internal'
+}
 
 function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex').toUpperCase()
@@ -86,7 +106,14 @@ function verifyProvenance() {
 
 const manifestSource = verifyProvenance()
 
-rmSync(output, { recursive: true, force: true })
+/**
+ * **不再**在开头删发布目录（2026-12-05 审计 P1）。
+ *
+ * 旧实现先 `rmSync(output)` 再打包：本次如果在中途失败（来源不符 / 往返失败 / 签名拒绝），
+ * 发布目录里既没有新产物、也没有上一次那份可用产物，只留一堆历史随机目录。
+ * 现在发布目录只在最后一步被整体替换（见 `publish()`），失败时它保持原样。
+ */
+rmSync(stagingOutput, { recursive: true, force: true })
 for (const entry of readdirSync(dist, { withFileTypes: true })) {
   if (entry.isDirectory() && /^win-preview-/.test(entry.name) && entry.name !== 'win-preview') {
     rmSync(join(dist, entry.name), { recursive: true, force: true })
@@ -196,7 +223,8 @@ if (dropped.length > 0) {
 const result = spawnSync(process.execPath, [
   require.resolve('electron-builder/cli.js'),
   '--config', 'electron-builder.config.cjs',
-  `--config.directories.output=${output}`,
+  // **写暂存目录**：发布目录只在全部校验通过之后才被替换（见文件头与末尾的 `publish()`）。
+  `--config.directories.output=${stagingOutput}`,
   '--win', '--x64', '--dir', '--publish', 'never'
 ], {
   cwd: root,
@@ -216,7 +244,7 @@ process.exitCode = result.status ?? 1
 if (result.status !== 0) process.exit()
 
 /** 产物自检：内核来源、插件唯一性、许可文件、白名单黑名单。 */
-const unpacked = join(output, 'win-unpacked')
+const unpacked = join(stagingOutput, 'win-unpacked')
 const packaged = join(unpacked, 'BaoFlashBrowser Next.exe')
 const runtimeSize = stagedSize
 const packagedSize = statSync(packaged).size
@@ -282,16 +310,81 @@ if (PROFILE === 'public') {
 }
 
 const notice = join(unpacked, 'NOTICE.md')
-const licenseFiles = [join(unpacked, 'licenses', 'LICENSES.chromium.html'), join(unpacked, 'licenses', 'LICENSE.electron')]
 if (!existsSync(notice)) {
   console.error('包内缺少 NOTICE.md（第三方组件与许可说明）。')
   process.exit(1)
 }
-for (const file of licenseFiles) {
-  if (!existsSync(file) || statSync(file).size === 0) {
-    console.error(`包内缺少许可文件：${file}`)
-    process.exit(1)
+
+/**
+ * 许可文件：**按来源锚校验，不是"存在且非空"**（2026-12-05 审计 P1）。
+ *
+ * 旧实现只查 `size > 0`，于是「142 的 Chromium credits 打进了 156 的包」这件事完全看不见
+ * ——那正是上一轮的实际产物。现在 `licenses/PROVENANCE.json` 记着两份文件的 SHA-256 与
+ * 它们所属的内核版本，这里三条一起核：
+ * 1. 文件哈希与来源锚一致（文件确实是锚里那份，不是被随手替换的近似物）；
+ * 2. 来源锚声明的内核版本与 `runtime-manifest.json` 的 `kernel.versions` 一致；
+ * 3. 来源锚声明的内核版本与**这次实际打包的二进制**报出来的版本一致（`runtime-versions`）。
+ */
+function verifyLicenses(unpackedDir, expectedVersions, actualVersions) {
+  const problems = []
+  const provenancePath = join(root, 'licenses', 'PROVENANCE.json')
+  if (!existsSync(provenancePath)) {
+    problems.push('缺少 licenses/PROVENANCE.json：许可文件没有来源锚，无法证明它属于当前内核')
+    return problems
   }
+  const provenance = JSON.parse(readFileSync(provenancePath, 'utf8'))
+  const anchored = provenance?.kernel?.versions
+  if (!anchored || typeof anchored !== 'object') {
+    problems.push('licenses/PROVENANCE.json 没有 kernel.versions')
+  } else if (expectedVersions) {
+    if (anchored.electron !== expectedVersions.electron || anchored.chromium !== expectedVersions.chromium) {
+      problems.push(
+        '许可来源锚与运行时清单的内核版本不一致：' +
+        `锚 ${String(anchored.electron)}/${String(anchored.chromium)}，` +
+        `清单 ${String(expectedVersions.electron)}/${String(expectedVersions.chromium)}`
+      )
+    }
+  }
+  if (actualVersions && anchored) {
+    if (anchored.electron !== actualVersions.electron || anchored.chromium !== actualVersions.chromium) {
+      problems.push(
+        '许可来源锚与**实际打包的二进制**版本不一致（许可不是这个内核的）：' +
+        `锚 ${String(anchored.electron)}/${String(anchored.chromium)}，` +
+        `实测 ${actualVersions.electron}/${actualVersions.chromium}`
+      )
+    }
+  }
+  for (const [name, entry] of Object.entries(provenance.files ?? {})) {
+    const packed = join(unpackedDir, 'licenses', name)
+    if (!existsSync(packed) || statSync(packed).size === 0) {
+      problems.push(`包内缺少许可文件：licenses/${name}`)
+      continue
+    }
+    const expected = String(entry.sha256 ?? '').toUpperCase()
+    if (!expected) {
+      problems.push(`licenses/PROVENANCE.json 没有声明 ${name} 的 sha256`)
+      continue
+    }
+    const actual = sha256(packed)
+    if (actual !== expected) problems.push(`许可文件与来源锚不符：licenses/${name}\n  期望 ${expected}\n  实际 ${actual}`)
+  }
+  return problems
+}
+
+/** 产物里实际运行的那些文件报出的版本（E45.6.1 / Chromium 156.0.8078.129）。 */
+const packedVersions = compareWithManifest(packaged, manifestSource)
+if (!packedVersions.ok) {
+  console.error(`[pack] 产物版本校验失败：\n${packedVersions.problems.map((line) => `  ✘ ${line}`).join('\n')}`)
+  console.error('[pack] 版本只有一处权威：runtime-manifest.json 的 kernel.versions。换内核时三处（清单、启动器、成品断言）必须同源。')
+  process.exit(1)
+}
+console.log(`[pack] 产物版本校验通过：Electron ${packedVersions.actual.electron} / Chromium ${packedVersions.actual.chromium}`)
+
+const licenseProblems = verifyLicenses(unpacked, manifestSource.kernel?.versions, packedVersions.actual)
+if (licenseProblems.length > 0) {
+  console.error(`[pack] 许可文件校验失败：\n${licenseProblems.map((line) => `  ✘ ${line}`).join('\n')}`)
+  console.error('[pack] 换内核后要重新生成 licenses/ 下的文件，并同步 licenses/PROVENANCE.json 与 runtime-manifest.json。')
+  process.exit(1)
 }
 
 /**
@@ -359,12 +452,11 @@ const manifest = {
     notice: 'NOTICE.md',
     electron: 'licenses/LICENSE.electron',
     chromium: 'licenses/LICENSES.chromium.html',
-    chromiumNote: '取自官方 Electron 39.8.10 发行包（同版本近似），非本内核构建产物',
+    chromiumNote: '由当前自编译内核源码树的 Chromium credits 生成',
     ruffle: ['vendor/ruffle/LICENSE_MIT', 'vendor/ruffle/LICENSE_APACHE']
   },
   releaseBlockers: [
     '代码签名未完成（未提供 WIN_CSC_LINK / CSC_LINK）',
-    'Chromium 许可为同版本近似，需由内核构建生成替换',
     ...(PROFILE === 'internal'
       ? ['内部包携带 Adobe Flash 插件：仅限内部验证，不得对外分发']
       : []),
@@ -374,14 +466,76 @@ const manifest = {
 }
 writeFileSync(join(unpacked, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8')
 
-console.log('Win x64 验证版：', packaged)
+/**
+ * 发布：把暂存产物整体换进发布目录（2026-12-05 审计 P1）。
+ *
+ * 顺序刻意如此：
+ * 1. 之前的每一步（来源、往返、白名单、插件、许可、签名、清单）**都对着暂存目录**；
+ * 2. 只有全部通过才走到这里——所以"拒绝发布"不会再在 `dist/win-preview/` 里留下半成品；
+ * 3. 换目录用 `rename`（同盘、原子）：要么是完整的旧产物，要么是完整的新产物，
+ *    不存在"复制到一半"的中间态被成品冒烟捡走。
+ */
+/**
+ * 目录改名，对"刚被写满、还被扫描进程短暂持有"的瞬时占用重试。
+ *
+ * 实测（2026-12-05）：electron-builder 刚写完 464 个文件 / 479 MB 的 `win-unpacked`，
+ * 紧接着 `rename` 到发布目录会偶发 `EPERM`（杀毒/索引服务还在扫那棵新树）。这**不是**
+ * 权限问题也不是跨盘问题——同一进程稍后再试就成功。旧实现直接抛，于是"打包成功但产物
+ * 没进发布目录"看起来像门禁失败。
+ *
+ * 只对 `EPERM` / `EBUSY` / `EACCES` 重试，别的错误立刻抛：不要用重试掩盖真正的失败。
+ */
+function renameWithRetry(from, to, attempts = 20) {
+  let lastError
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (error) {
+      lastError = error
+      if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150 + attempt * 50)
+    }
+  }
+  throw lastError
+}
+
+function publish() {
+  mkdirSync(dist, { recursive: true })
+  const previous = join(dist, `win-preview-previous-${Date.now()}`)
+  const hadPrevious = existsSync(output)
+  if (hadPrevious) renameWithRetry(output, previous)
+  try {
+    renameWithRetry(stagingOutput, output)
+  } catch (error) {
+    if (hadPrevious) {
+      try { renameWithRetry(previous, output) } catch { /* 尽力恢复，下面的提示足够定位 */ }
+    }
+    throw error
+  }
+  if (hadPrevious) rmSync(previous, { recursive: true, force: true })
+  // 暂存父目录也清掉：它只在一次失败的重试里可能有残留。
+  rmSync(stagingRoot, { recursive: true, force: true })
+}
+/**
+ * 发布前的最后读数（必须在 `publish()` **之前**取）。
+ *
+ * 为什么：publish 会把暂存目录整体 rename 走，之后任何对着
+ * `.cache/pack-staging/...` 读文件的操作都会 ENOENT（2026-12-05 实测踩到：日志里
+ * 算插件哈希用的是暂存路径，结果打包成功后崩在最后一行日志上）。
+ */
+const pluginDigest = PROFILE === 'public' ? '' : sha256(pluginCopies[0])
+publish()
+
+const published = join(output, 'win-unpacked', 'BaoFlashBrowser Next.exe')
+console.log('Win x64 验证版：', published)
 console.log(`profile=${PROFILE}；内核校验：运行时 ${runtimeSize} 字节 / 产物 ${packagedSize} 字节`)
 if (PROFILE === 'public') {
   console.log('Flash：未随包（BYOP），用户放到 <exe目录>\\flash\\pepflashplayer64.dll')
 } else {
-  console.log(`Flash：1 份，SHA-256 ${sha256(pluginCopies[0]).slice(0, 16)}…（仅限内部验证）`)
+  console.log(`Flash：1 份，SHA-256 ${pluginDigest.slice(0, 16)}…（仅限内部验证）`)
 }
-console.log('许可：NOTICE.md + licenses/ 已随包')
+console.log('许可：NOTICE.md + licenses/ 已随包（来源锚校验通过）')
 console.log(`[pack] 签名状态：${signature.status}${signature.signed ? '' : '（发布门禁）'}`)
 console.log(
   PROFILE === 'public'

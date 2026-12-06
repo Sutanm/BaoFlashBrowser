@@ -1,5 +1,7 @@
 # 内核迁移：142 / Electron 39.8.10 → 156 / Electron 45.5.0
 
+> 收尾补记：第 8 节记录修复后 136 条冒烟全通过。基线决策已写入 [ADR-0006](../adr/0006-kernel-baseline-e45-156.md)，文档地图的 SSOT 与 C13 已更新。第 6、9 节保留迁移过程中的状态。后续升级见 [内核补丁记录 §0](../kernel/README.md#0-当前运行时唯一权威数值)。
+
 - 日期：2026-12-05
 - 状态：**已切换**（运行时已换、账目已改；全量冒烟验证中）
 - 前置：[156 PPAPI 移植进游戏](port/2026-12-04-156-flash-ingame.md) ·
@@ -199,3 +201,77 @@ Cannot finish Animation with an infinite target effect end.
 3. **新增 ADR**：记录"为什么换 156、`dxil.dll` 为何移除"。
 4. **142 系报告归档**：按 [归档判据](../archive/README.md) 迁 `archive/`。
 5. **`browser-window.ts` 拆分**（5353 行）——现在可以开始了，156 切换已完成，不会再改一遍。
+
+---
+
+## 10. 审计跟进（2026-12-05 第二轮）
+
+审计结论是「156 已迁移并通过**部分**成品验证，但不能算 M1 公开发布已验收」。逐项处理：
+
+### P1-1 版本只有一处权威（已做）
+
+三处各说一套是这一轮最实际的坑：公开包实测 `E45.6.1 / 156.0.8078.129`，冻结版成品断言却锁在
+`39.8.10 / 142`。现在：
+
+- `scripts/runtime-manifest.json` 的 `kernel.versions` 是**唯一**数值源；
+- `scripts/runtime-versions.cjs` 用 `ELECTRON_RUN_AS_NODE=1 electron.exe -p process.versions`
+  读**二进制自己报的版本**（与 `preload/index.ts` 给界面的 `window.baoRuntime` 同源），
+  再与清单比对；
+- `pack-win.cjs` 在打包后对产物 EXE 跑这次比对（不符即失败），`packaged.test.cjs` 的断言也从
+  `kernel.versions` 读，不再写死数字；
+- `prepare-runtime.cjs` 不再无条件把 npm Electron 的 `default_app.asar` 塞给自编译 dist：
+  版本与清单不一致时拒绝（`BAO_ALLOW_LAUNCHER_MISMATCH=1` 仅用于临时排查）。
+
+### P1-2 拒绝发布不再留下半成品（已做）
+
+`pack-win.cjs` 现在让 electron-builder 写 `.cache/pack-staging/<profile>`，**所有**校验
+（来源哈希、归档往返、白名单、插件唯一性、许可来源锚、产物版本、签名、清单）都对着暂存目录做，
+最后一步才 `rename` 进 `dist/win-preview`。签名被拒时发布目录保持原样，不会出现"未签名、没有
+本次清单"的成品。许可校验也从"存在且非空"升级成**来源锚**：`licenses/PROVENANCE.json` 记两份
+文件的 SHA-256 与所属内核版本，并与清单、产物实测版本三方对齐（这正是"142 的 credits 打进 156
+包"能被发现的地方）。
+
+`npm run gate:release` 把「公开打包 → 产物复核 → 同一份签名成品的前台冒烟」串成一条门禁：
+显式拒绝 `BAO_ALLOW_UNSIGNED_PUBLIC=1` 与 `BAO_SKIP_RUNTIME_ROUNDTRIP=1`，没有证书直接失败。
+
+### P1-3/P1-4 历史删除语义（已做）
+
+见 [历史记录交付的修订](2026-11-29-history.md#2026-12-05-审计后的修订)：全量删除一律确认；
+单行删除不再有 1000 条上限（同一事务内分批删完），查询把聚合与分页下推到 SQL。
+
+### P1-5 跨窗摘除与后台休眠的竞态（已做，静态缺陷已能确定性复现）
+
+`discardVerdict()` 现在先判**归属**（`tab.host !== controller || !tabs.includes(tab)` →
+`detached`），`discardTab()` 里再加一道同样的闸；跨窗移交不递增 binding，所以只比
+`tab.view` 判不出这段窗口。用例 `tab-discard`「扫描期间把后台标签拖到新窗口」用
+`BAO_DISCARD_PROBE_DELAY_MS` 把探测按住、用 `BAO_TEAROFF_INIT_DELAY_MS` 把接管拖长，
+并在 trace 里断言 `探测后不再合格：detached`；把这两道闸去掉后该用例**确定性失败**
+（已实测：`page.evaluate: Target page...closed`，因为页面真的被关掉了）。
+
+### P2 其余各项（已做）
+
+- **DevTools 监听跨窗解绑**：解绑函数从「窗口自己的表」改成进程级
+  `devToolsSurfaceDisposers`（键 `contents.id`，记 owner），`adoptTab()` 现在能摘掉源窗口装的
+  那一份；`schedule()` 先判归属再碰 `refreshTimer`，关窗时只摘自己装的。
+- **拖动收尾对称**：新增 `onFollowClosed()`——跟随窗口先关时同样清会话（否则 `dragFollow`
+  永久非空、后续拖出全被 `invalid-command` 拒）。用例已加并验证过"去掉修复即失败"。
+- **气泡让位后继续打开飞窗**：`showOverlay()` 在用户主动开飞窗时回答气泡后**继续往下走**，
+  不再 `return false` 吞掉这一击；`session-restore` 的用例现在断言飞窗真的画出来了。
+- **收藏改名回执**：`updateBookmarkData()` 的字符串状态改由 `bookmarkUpdateFailure()` 统一翻译，
+  管理页与命令通道共用一处；`favorites` 新增「改名失败不得回 ok:true」（旧布尔写法下实测失败）。
+- **运行时导入锚定整包来源**：除 `electron.exe` 外，仓库清单声明过的**其余关键件**也必须同哈希；
+  归档内容按 `runtime-layout.json` 的白名单/黑名单再核一遍。往返门禁在素材齐全时**同时**跑
+  internal 与 BYOP（原先默认只跑 BYOP），并修掉了一个真实偶发：大型归档刚用 PowerShell 解压完，
+  目录 `rename` 会被扫描进程短暂占用（`EPERM`），现在对瞬时占用重试。
+- **156 的部分验收结论大于实际覆盖**：`flash` 的沙箱断言不再只在隐藏模式生效（改按清单的
+  `windowsPpapiProcessSandbox`），成品用例补了「注册的插件路径必须是随包/投放的那一份」；
+  `tab-ops` 的切侧改成在 DevTools 前端里按 `Ctrl+Shift+D`（用户真实路径）并读无障碍播报文本，
+  不再用 `openDevTools({mode:'left'})` 自证，也排除了"左右配反"。
+
+### 仍然不能说的
+
+- **本次没有验证签名成品**：会话环境没有证书，`gate:release` 只做到"缺证书即拒绝"这一半。
+  公开基线仍需要一次带证书的 `npm run gate:release` 全绿。
+- **没有独立复建内核**：`electron.exe` 的哈希、补丁账目与许可来源锚都是"登记值"，不是本轮
+  重新编译出来的。独立复建要单开一轮。
+- 因此可以说 **156 已迁移并通过部分成品验证**，不能说 **M1 公开发布已验收**。

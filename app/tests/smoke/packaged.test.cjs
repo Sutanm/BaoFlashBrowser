@@ -6,6 +6,7 @@ const { dirname, join, resolve } = require('node:path')
 const { test } = require('node:test')
 const { _electron: electron } = require('playwright')
 const { nativeFlashSkip, setEngine, startFixtureServer } = require('./helpers.cjs')
+const { kernel } = require('../../scripts/runtime-manifest.json')
 
 async function waitForFacts(read, message) {
   const deadline = Date.now() + 60_000
@@ -82,6 +83,18 @@ async function assertPepperSandboxed(app, label) {
   assert.equal(pepper.sandboxed, true, `${label}：PPAPI 插件进程没有在系统沙箱里（pid ${pepper.pid}）`)
   return pepper
 }
+
+/**
+ * 进程**实际注册**的插件路径（2026-12-05 审计 P2）。
+ *
+ * 只断言"有插件进程 + 沙箱"不足以证明加载的是**这一份**：本机可能还装着系统 Flash，
+ * 自动发现会把另一份加载起来，用例于是变成在验这台机器。`--register-pepper-plugins`
+ * 是启动时写进命令行的唯一来源，读它就是读"内核实际会加载哪一个 DLL"。
+ */
+async function registeredPluginPath(app) {
+  return app.evaluate(({ app: electronApp }) =>
+    electronApp.commandLine.getSwitchValue('register-pepper-plugins') || '')
+}
 const hidden = process.env.BAO_SMOKE_HIDDEN === '1'
 
 async function launchPackaged(executablePath, profilePath) {
@@ -123,8 +136,7 @@ test('Win x64 验证包使用自编译运行时并加载 Ruffle', { timeout: 180
     const isShell = (page) => page.url().endsWith('/out/renderer/index.html')
     const shell = app.windows().find(isShell) ?? await app.waitForEvent('window', { predicate: isShell, timeout: 20_000 })
     await assertHidden(app, shell)
-    assert.deepEqual(await shell.evaluate(() => ({ ...window.baoRuntime })),
-      { electron: '39.8.10', chromium: '142.0.7444.265' })
+    assert.deepEqual(await shell.evaluate(() => ({ ...window.baoRuntime })), kernel.versions)
     const address = shell.getByRole('textbox', { name: '地址栏' })
     const openSample = async () => {
       await address.fill(`${server.baseUrl}/flash.html`)
@@ -139,10 +151,16 @@ test('Win x64 验证包使用自编译运行时并加载 Ruffle', { timeout: 180
         await tab.waitFor({ timeout: 60_000 })
         assert.equal(await tab.getAttribute('title'), 'flash:loaded bridge')
         await assertPepperSandboxed(app, '内部验证包')
+        // 加载的必须是**随包的那一份**：`<exe目录>\pepflashplayer64.dll`。
+        const registered = await registeredPluginPath(app)
+        const expected = join(dirname(executablePath), 'pepflashplayer64.dll')
+        assert.ok(registered.includes(expected),
+          `内部包注册的插件不是随包那份：\n  实际 ${registered || '(空)'}\n  期望包含 ${expected}`)
       })
       await setEngine(shell, 'ruffle')
+    } else {
+      await openSample()
     }
-    if (profile === 'public' || nativeFlashSkip) await openSample()
 
     // 验证版本固定的 Ruffle 运行时已打进 asar，并实际接管样本。
     const windowHandle = await app.browserWindow(shell)
@@ -156,9 +174,10 @@ test('Win x64 验证包使用自编译运行时并加载 Ruffle', { timeout: 180
             Boolean(player?.shadowRoot?.querySelector('canvas'))
         })()`)
       }), '验证包未加载 Ruffle 运行时。')
-    if (profile === 'public' || nativeFlashSkip) {
+    // 内部包先验证原生引擎，切到 Ruffle 后先前启动的插件进程可能仍在。
+    if (profile === 'public') {
       const processes = await app.evaluate(({ app }) => app.getAppMetrics().map((metric) => metric.type))
-      assert.ok(!processes.includes('Pepper Plugin'), '后台或公开包 Ruffle 验收启动了 PPAPI 插件')
+      assert.ok(!processes.includes('Pepper Plugin'), '公开包 Ruffle 验收启动了 PPAPI 插件')
     }
   } finally {
     await app?.close().catch(() => {})
@@ -205,6 +224,11 @@ test('BYOP：把插件放到 <exe目录>\\flash\\ 后原生引擎生效', { time
     assert.equal(await tab.getAttribute('title'), 'flash:loaded bridge', 'BYOP 插件未被加载')
     // 用户自备的插件同样必须跑在沙箱里（审计 P1）。
     await assertPepperSandboxed(app, 'BYOP 公开包')
+    // 而且必须**真的是投放目录里那一份**（审计 P2）：自动发现可能在本机找到另一个版本。
+    const registered = await registeredPluginPath(app)
+    const expected = join(dropIn, 'pepflashplayer64.dll')
+    assert.ok(registered.includes(expected),
+      `BYOP 注册的插件不是投放目录里那份：\n  实际 ${registered || '(空)'}\n  期望包含 ${expected}`)
   } finally {
     await app?.close().catch(() => {})
     await rm(dropIn, { recursive: true, force: true })

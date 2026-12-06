@@ -1,0 +1,3 @@
+# These generated license files are verified by SHA-256 during packaging.
+app/licenses/LICENSE.electron -text
+app/licenses/LICENSES.chromium.html -text

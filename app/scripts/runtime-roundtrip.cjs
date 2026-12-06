@@ -32,6 +32,7 @@ function argValue(name) {
 }
 
 const required = process.argv.includes('--require')
+/** `internal` / `public`：前者要两种归档都验，后者只验 BYOP。 */
 const requestedProfile = argValue('profile')
 const runtimeRoot = argValue('runtime-root') ? resolve(argValue('runtime-root')) : join(root, '.runtime', 'win-x64')
 
@@ -50,15 +51,26 @@ const repoManifest = JSON.parse(readFileSync(join(root, 'scripts', 'runtime-mani
 const kernelTag = repoManifest.kernel?.tag ?? 'unknown-kernel'
 const hasPlugin = existsSync(join(runtimeRoot, 'pepflashplayer64.dll'))
 
+/** `--profile=public` 显式要求只验 BYOP（公开包按定义不带插件）。 */
+const publicOnly = requestedProfile === 'public'
+
 /**
  * 要验哪几种归档。
  *
- * `internal` 需要 Adobe 插件；BYOP-only 的机器上它根本不该跑（那是"环境没有素材"，
- * 不是"归档坏了"）。`public` 包永远验 `byop`——公开包只能从这份运行时导出 BYOP。
+ * 2026-12-05 审计 P2：默认只覆盖 BYOP，而 internal 归档才是"含 Adobe 插件"的那条真正会
+ * 被装回来的路径（插件在归档里更大、更多一层校验）。现在只要素材齐全就**两种都跑**：
+ *
+ * - `--profile=public` → 只跑 byop（公开包只能是这份）；
+ * - `--profile=internal` 且机器上有插件 → internal + byop；
+ * - 没插件（BYOP-only 的机器）→ 只跑 byop，并在输出里说明 internal 被跳过及其原因
+ *   （"环境没有素材"不是"归档坏了"，但也不能静默）。
  */
-const profiles = requestedProfile === 'internal'
-  ? (hasPlugin ? ['internal', 'byop'] : ['byop'])
-  : ['byop']
+const profiles = publicOnly
+  ? ['byop']
+  : (hasPlugin ? ['internal', 'byop'] : ['byop'])
+if (!publicOnly && !hasPlugin) {
+  console.warn('[roundtrip] 本机没有 pepflashplayer64.dll，跳过 internal 往返（只验 BYOP）。')
+}
 
 function run(args) {
   const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit', windowsHide: true })

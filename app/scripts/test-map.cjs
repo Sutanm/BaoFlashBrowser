@@ -226,6 +226,12 @@ const RULES = [
     tests: ['tab-discard', 'tearoff', 'engine-switch', 'session-restore', 'tab-ops']
   },
   {
+    // 改动的路径属于"运行时/打包/发布链"：它们不改变应用行为，但成品门禁与归档往返读它们。
+    // 不跑应用冒烟（那是浪费），命中不了任何规则时也不会被当成"src 里没人管的新模块"。
+    match: [/^licenses\//, /^NOTICE\.md$/],
+    tests: []
+  },
+  {
     // 引用来源头。
     match: [/^src\/shared\/referer\.ts$/],
     tests: ['link-target']

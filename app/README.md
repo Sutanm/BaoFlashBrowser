@@ -95,7 +95,7 @@ AssertionError: 请设置 ELECTRON_EXEC_PATH 为自编译 Electron 的绝对路�
 
 ## 本地启动
 
-使用 Node.js 22.12+ 或 24.x。在本目录执行以下 PowerShell 命令，按本机路径调整自编译产物目录。
+使用 Node.js 24.x。在本目录执行以下 PowerShell 命令，按本机路径调整自编译产物目录。
 
 > **换机器 / 新成员**：本项目用自编译内核，运行时不在仓库里。先看
 > [`docs/kickoff/dev-environment.md`](../docs/kickoff/dev-environment.md)（快路径：把 `.runtime/win-x64`
@@ -103,13 +103,13 @@ AssertionError: 请设置 ELECTRON_EXEC_PATH 为自编译 Electron 的绝对路�
 
 ```powershell
 npm ci
-npm run runtime:prepare -- 'D:\electron-build-142\dist'   # 或从旧机器拷贝 .runtime/win-x64
+npm run runtime:import -- '<与运行时清单匹配的归档.zip>'
 npm run runtime:check
 $env:ELECTRON_EXEC_PATH = (Resolve-Path '.runtime/win-x64/electron.exe').Path
 npm run dev
 ```
 
-`npm ci` 安装锁定的依赖，并从同版本的 Electron 包获取默认启动器。准备命令在 `.runtime/win-x64` 组装独立开发副本，使用自编译 EXE 和运行时文件，保留原目录的探针应用。每个新 PowerShell 会话需重新设置 `ELECTRON_EXEC_PATH`。
+`npm ci` 按锁文件安装应用依赖，Electron 为 45.6.1。开发冒烟和打包使用另行准备的自编译运行时，版本和哈希见 [内核补丁记录 §0](../docs/kernel/README.md#0-当前运行时唯一权威数值)。运行 `npm run runtime:prepare -- <dist>` 会从分发目录组装开发副本，优先使用其 `resources/default_app.asar`。若分发目录缺少该文件，可先运行 `npx --no install-electron` 获取同版本启动器。每个新 PowerShell 会话需重新设置 `ELECTRON_EXEC_PATH`。
 
 环境里若存在 `ELECTRON_RUN_AS_NODE=1`（本机曾用于其它探针），Electron 会以 Node 模式启动、主进程拿不到 `app`。冒烟脚本会自行清除该变量；手工 `npm run dev` 前请先 `Remove-Item Env:\ELECTRON_RUN_AS_NODE`。
 
@@ -136,8 +136,7 @@ npm run dev
 
 ## 当前增量范围
 
-已实测（内核 tag `bao-v142-265-ppapi-sandbox+win-ppapi-process-sandbox+e39-batch4+devtools-dock-right+rtl-left+page-scroll`，
-Electron 39.8.10 / Chromium 142.0.7444.265；SHA 与补丁构成见 [内核补丁记录 §0](../docs/kernel/README.md#0-当前运行时唯一权威数值)）：
+以下是 M1/M2 的应用功能记录。156 的运行时、原生 Flash 和冒烟结果见 [内核迁移报告](../docs/reports/2026-12-05-kernel-migration-156.md)。
 
 > 本节的登记规则：每条写**当前行为**，不写变更史。哪个提交、为什么这么改，见对应的 `docs/reports/` 报告。
 > M2 阶段状态与剩余范围见 [kickoff/m2-beta](../docs/kickoff/m2-beta.md)；本文只描述「现在已经能跑成什么样」。
@@ -148,7 +147,7 @@ Electron 39.8.10 / Chromium 142.0.7444.265；SHA 与补丁构成见 [内核补�
 - **新标签页**：`bao://newtab` 是真实内部页（与设置页同会话、不同 origin），`Ctrl+T` / 「+」/ 双击标签栏 / 关闭最后一个标签都新建一个 NTP（不复用）；打开时焦点在地址栏。页面本体是 realbox（回车在本标签导航）+ 设置入口 + 原生 Flash 状态 + 主题快捷切换，快捷方式/最近访问等依赖历史与书签的板块尚未接入。**首帧由主进程注入**：`bao://` 在返回 HTML 前把 `data-theme`、整套 Fluent 变量与 `NtpSnapshot` 写进 `<head>`（`shared/internal-bootstrap.ts`），所以第一帧就是真页面、配色与数据都对——不再有 HTML 里手抄的骨架与 `--critical-*` 副本（那套副本会漂、且"骨架→真页面"两套 DOM 交接时必然跳一下）。代价是首帧只有底色、内容在 Vue 挂载后出现（暖启动实测：首绘 92 ms、首内容 144 ms）。NTP → 网页是同一个标签换视图（内部会话永不承载 http(s)）；网页的**最早一条历史后退会回到 NTP**（重建 NTP 视图，页面状态不保留），再前进会重新加载该网页。
 - **飞窗预热**：设置 → 性能 → 飞窗预热，是一个开关（**默认开**）。开=窗口创建即准备好飞窗文档，第一次点开就是热的（共享进程下**每窗口约 5–9 MB、不多一个渲染进程**）；关=不提前创建、用到才建，关掉的瞬间还会释放已经建好的那份。预热后打开 3 / 9 ms；完全不预热的键盘冷开 3 / 27 ms（端到端 144 ms）。原三档里的「自动（悬停预热 + 空闲 5 分钟回收）」已于 2026-11-26 删除：它省的就是这几 MB，却要养悬停意图/闸门/回收计时器。实测见 `docs/discussions/2026-11-25-overlay-shared-process-demo.md` §5.1 与 §7.5。
 - **齿轮快捷设置**：工具栏齿轮打开飞窗（主题 / 默认引擎 / 收藏夹入口 / 全部设置），与设置页共用同一份 store，任一侧修改两边立刻同步。视觉取 Chromium 数值（圆角 12、**收紧的**真投影 `0 1px 2px 16% / 0 2px 6px 10%`、无外描边），无关闭按钮（点外部 / Esc 关闭）。底部两行（收藏夹 / 全部设置）是直接动作、不是子菜单，所以**不画 `>`**（2026-11-26 反馈：那个箭头让人以为还要再展开一层）。飞窗**永远在窗口内**：贴着触发按钮下沿、右边缘对齐，超出内容区时面板内部滚动。飞窗的分层方式（2026-11-26 改）：卡片**没有外描边**，用真投影；投影画在视图内部，所以视图 = 卡片 + 一圈透明边距（左右 `OVERLAY_GUTTER_X`=6、底部 `OVERLAY_GUTTER_BOTTOM`=10；底部更大，因为投影整体向下偏移——Chromium `ShadowValue::GetInsets()` 就是 `左右 = blur/2`、`下 = blur/2 + 偏移`，elevation 12 的气泡是 24/24/36）。锚点贴着窗口右缘时（齿轮是最后一个按钮）视图会被往左推几个像素，卡片宽度不变。透明边距落在视图命中区里会吃掉鼠标，因此主进程把边距里的 `mouseDown`/`mouseMove` **转发给当前页面**（`shell-overlays.ts` 的 `forwardGutterMouse`，`quick-settings` 用例里有专门一条：边距里的点击必须到达页面并收起飞窗）——这是 Electron 的硬约束：`View.setBorderRadius` 的官方注释也写着 cutout 仍然捕获点击，子视图没有原生投影，换独立透明窗口则会抢激活、破坏「一个视图一个渲染进程」。
-- **Chrome 尺寸对齐（2026-11-26 第三轮）**：三行 chrome 的固定高度与控件尺寸全部照抄 Chromium 142 的布局常量（**非触摸**档，`chrome/browser/ui/layout_constants.cc`）：标签栏 **41**（`TAB_STRIP_HEIGHT` = `TAB_HEIGHT(34) + TABSTRIP_TOOLBAR_OVERLAP(1)` + `TAB_STRIP_PADDING(6)`）、工具栏 **46**（`max(location_bar, back) + TOOLBAR_INTERIOR_MARGIN.vertical()(6×2)`，`toolbar_view.cc:765`）、收藏夹横条 **34**（`BOOKMARK_BAR_BUTTON_HEIGHT(28) + 6`）；标签**标准宽 256**（`kTabWidth(232) + 2×12` 底角，`tab_style.cc:31`，原来 180 比正常浏览器窄一截）、顶部圆角 10 / 底部 12、标题左内距 8 / 右 4；工具栏按钮 **34×34**（`TOOLBAR_BUTTON_HEIGHT`，原来 32 看着比 Chrome 小一号）、地址栏高 **34**（`LOCATION_BAR_HEIGHT`）、工具栏左右内距 **5**（`TOOLBAR_INTERIOR_MARGIN` 水平 5）、元素间距 **4**（`TOOLBAR_ELEMENT_PADDING`）。页面视图的 y 因此从 84 变成 **87**（带横条 121），`shared/browser.ts` 的三个常量是唯一来源。
+- **Chrome 尺寸对齐（2026-11-26 第三轮）**：三行 chrome 的固定高度与控件尺寸全部照抄 Chromium 142 的布局常量（**非触摸**档，`chrome/browser/ui/layout_constants.cc`）：标签栏 **41**（`TAB_STRIP_HEIGHT` = `TAB_HEIGHT(34) + TABSTRIP_TOOLBAR_OVERLAP(1)` + `TAB_STRIP_PADDING(6)`）、工具栏 **46**（`max(location_bar, back) + TOOLBAR_INTERIOR_MARGIN.vertical()(6×2)`，`toolbar_view.cc:765`）、收藏夹横条 **34**（`BOOKMARK_BAR_BUTTON_HEIGHT(28) + 6`）；标签**标准宽 256**（`kTabWidth(232) + 2×12` 底角，`tab_style.cc:31`，原来 180 比正常浏览器窄一截）、**压盖 18**（`GetTabOverlap()`，所以相邻标签**步进是 238** 不是 256 —— 2026-12-06 补上，见[标签压盖](../docs/reports/2026-12-06-tab-overlap.md)）、顶部圆角 10 / 底部 12、标题左内距 8 / 右 4；工具栏按钮 **34×34**（`TOOLBAR_BUTTON_HEIGHT`，原来 32 看着比 Chrome 小一号）、地址栏高 **34**（`LOCATION_BAR_HEIGHT`）、工具栏左右内距 **5**（`TOOLBAR_INTERIOR_MARGIN` 水平 5）、元素间距 **4**（`TOOLBAR_ELEMENT_PADDING`）。页面视图的 y 因此从 84 变成 **87**（带横条 121），`shared/browser.ts` 的三个常量是唯一来源。
 - **站点图标（favicon）**：标签栏画出站点自己的图标（Chromium 的 `FaviconTabHelper` 语义）。链路是「渲染进程 `page-favicon-updated` 上报候选 URL → 主进程按**图标 URL** 去重抓取（走页面会话 `pageSession.fetch`，5 s 超时、64 KB 上限、**按魔数认类型**）→ 内联成 `data:` URL → 投影里的 `BrowserTab.favicon` → 外壳 `<img>`」。五个真实约束：① 候选**先按页面地址解析**（大量站点写 `//host/icon.ico` 或 `/static/icon.png`，直接当绝对地址会整个丢掉——bilibili 就是这样）；② **不信 `Content-Type`**（老站点把 `.ico` 发成 `text/plain` / `octet-stream` / `text/html`），按魔数认 PNG/JPEG/GIF/ICO/BMP/WEBP/SVG，认不出的一律丢弃；③ 缓存键是图标 URL 而不是 origin（同站点不同页面可以用不同图标）；④ **新文档提交时先清图标**（`did-navigate`），否则同站点"没图标"的页面会挂着上一个页面的图标；⑤ 抓取失败也缓存（`undefined`），否则每个页面都发一次注定失败的请求。**加载中转圈**（Chromium 的 `TabIcon`：转圈与图标互斥）数值照抄 `ui/gfx/paint_throbber.cc`：弧 270°、伸长期 667 ms / 一轮 1333 ms、整圈 1568 ms、2dp 描边、`cubic-bezier(.4,0,.2,1)`；`prefers-reduced-motion` 下退化成静止的 3/4 弧。注意外壳文档的 CSP 必须放行 `img-src 'self' data:`（`renderer/index.html`）：`default-src 'self'` 会把它拦成一张破图，而 `src` 有值这条假象只有断言 `naturalWidth` 才抓得住。收藏夹横条/面板里的条目按同一张表查（书签从没被打开过时按 `<origin>/favicon.ico` 兜底抓一次）。
 - **收藏夹（第二轮）：横条**：工具栏下面那第三行，高度 **34**（Chromium 的 `BOOKMARK_BAR_HEIGHT` = `BOOKMARK_BAR_BUTTON_HEIGHT(28) + 6` 居中留白，见 `shared/browser.ts`）。**显示规则只有一处**：`shared/bookmarks.ts` 的 `showsBookmarkBar(mode, internal)`，主进程按它算页面视图的 y 坐标（`41 + 46 + 34`），外壳按它决定画不画——两处各写一遍就是"条画出来了、页面压在下面一截"（2026-11-26 实测过：设置写进库了、界面也变了，就是视图没让位，根因是设置变更只走 `broadcastSettings()` 没走 `layout()`）。三档取 Edge 的「显示收藏夹栏」语义（`ntp`（默认，排第一行）/ `always` / `never`），不是 Chromium 那两个布尔 pref：拆成两个布尔会让"从不显示"和"仅新标签页"在设置页里没有名字。**横条的显示判定只有一处**（`main/browser-window.ts` 的 `bookmarkBarShown()`），规则本体仍是 `shared/bookmarks.ts` 的 `showsBookmarkBar()`，外壳只消费投影里的 `bookmarkBarShown` 布尔——因为它还带**时序**：从新标签页进网页要换 WebContents，`internal` 在导航**开始**就清了，而新页面还是白的，横条若此刻就收，观感是"横条先消失、页面才跳"。Chromium 在导航**提交**时才 `UpdateBookmarkBarState`（`bookmark_bar_controller.cc:218` 的 `DidFinishNavigation`），我们用 `Tab.barHold` 对齐：`leaveNewTab()` 置位，新视图的 `did-navigate` / `did-fail-load` / `did-stop-loading` / `destroyed` 谁先到谁放开，放开时 `layout()` + `publish()` 让横条与新页面同一帧变（`never` 档优先于按住）。两个入口：横条**右键**是原生菜单（`bookmark-bar-menu` 命令 → `Menu.popup`，「显示收藏夹栏」三档 + 「打开收藏夹」；菜单回调跑在主进程里没有命令结果可返回，写失败必须自己 `overlays.notifyFailure()` 送回外壳，否则就是"点了没反应"）、以及**设置页 → 外观 → 收藏夹栏**（**下拉框**，当前档排第一行——竖排单选把三档铺成三行，占半屏却没有信息量）。收藏夹**面板**里的两个永久根同样是可展开可关闭的行（箭头 + 缩进，默认全收起），不是"分组标题 + 分隔线"。内容 = 「收藏夹栏」根下的**一层**：网址项点一下在当前标签打开（`open-bookmark` 按 id 取地址），文件夹项打开**收藏夹面板**并锚在那颗按钮下（里层在面板里展开——横条下方的文件夹菜单需要一只独立弹出层，本版不做）。放不下的项按 Chromium 的 `first_hidden_node_idx_` 收口：排一次、量一次、把超出的用 `visibility: hidden` 藏掉（**必须保留布局**，用 `display: none` 会让第二次测量把已藏的项当成宽度 0），右侧出现 `»` 直接打开收藏夹面板（不自己画菜单，那样"其余项"就叫不准）。空态按 Edge 留一行提示条 + 「立即管理收藏夹」，不是 Chrome 的"整条消失"。**横条出现时工具栏不再画自己的下边框**（只有整条 chrome 最下面一道线，Edge 实测如此）。文件夹按钮靠左时右对齐会被夹到窗口最左边，所以 `flyoutBounds()` 在右边放不下时改成**左对齐**（卡片左缘贴住按钮左缘）。
 - **收藏夹（第一轮）**：两件事分开，按 Chromium 142 的源码对齐（`chrome/browser/ui/browser_commands.cc` 的 `BookmarkCurrentTab`、`chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc`）。**地址栏星标**（`StarView` 的位置）是页面级的：点一下**先落库**（名称=页面标题、位置=收藏夹栏），再弹出「编辑收藏夹」气泡（名称 / **文件夹下拉** / 更多 / 完成 / 删除，初始焦点在名称框并全选）；已收藏时星标实心，再点就是编辑同一条（幂等，不会攒出重复条目）。改名在**停顿 400 ms / 失焦 / 点完成**时落库——Chromium 是"关闭气泡时统一 ApplyEdits"，我们的气泡是独立文档、关闭那一刻 `quick` 角色的命令权限已经失效，所以改成更保守的"即时保存"，用户不会因为点了下页面外面就丢掉刚改的名字。**按钮的主次与 Chromium 相反**（2026-11-26 产品决定）：点星标时收藏已经写进去了，最常见的意图是"点错了撤销"，所以**删除在最右、用危险色**，「完成」退成次要按钮。**文件夹是下拉**，列出库里**所有**文件夹（两级以上缩进，不只两个永久根）；选中即移动。气泡里的「更多」打开**完整编辑器**：名称 / URL / 文件夹树 / **新建文件夹** / 保存 / 取消（取消不写库）；编辑器与气泡、收藏夹树、设置页读的是**同一份投影**，新建的文件夹立刻出现在树里。内部页不显示星标（Chromium 对 `chrome://` 页同样不显示；地址栏是弹性的，隐藏不会改工具栏宽度）。**工具栏「收藏夹」按钮**是另一件事（Edge 那颗）：打开收藏夹树（按 `position` 排序，条目可点击导航当前标签、可逐条删除，列表封顶滚动）；齿轮飞窗里的「收藏夹」入口指向同一页。四者共用**同一个飞窗视图与文档**，靠 `view` 换页（`shared/overlay.ts` 的 `QuickView`：`settings` / `bookmarks` / `bookmark-edit` / `bookmark-editor`），换页不重新挂载、不重新预热，只重新锚定到对应按钮（宽度统一 320；编辑器 400）。数据在业务库 `bookmarks` 表（v3 迁移，两个永久根 `bar`/`other` 直接落在表里），随每次状态广播投影给外壳与浮层，星标/气泡/树/编辑器都从这一份投影算。四个飞窗（快捷设置 / 引擎面板 / 收藏夹 / 编辑气泡）共用 `renderer/overlay-panel.css` 的**同一组数值**（卡片圆角 12 + inset 1px 描边、内距 6、标题 11px 灰、菜单行 36 / 圆角 7、输入框 32、动作按钮 28）——各写一份的结果就是漂移，2026-11-26 已经出现过一次（新做的两页内距 8px、标题 12px 粗体、输入 28、档位 24，和既有两页不是一套）。**本轮边界已被后续两轮补齐**：横条在第二轮补上，`bao://favorites` 管理页（增删改 / 拖动排序 / 导入 Chrome/Edge 书签 HTML）与 favicon 管道在第四轮补上（见 [管理页报告](../docs/reports/2026-11-27-favorites-page.md)、[尺寸与图标](../docs/reports/2026-11-26-chrome-metrics-favicon.md)）。数据层（树、环检测、排序位、`titleFor`、`clearBookmarks`）一直有单测。
@@ -166,20 +165,20 @@ Electron 39.8.10 / Chromium 142.0.7444.265；SHA 与补丁构成见 [内核补�
 
 ## 已知约束与待验证项
 
-- **内核要求**：原生 PPAPI 需要清单里登记的那颗内核（当前 tag 与 SHA 见 [`docs/kernel/README.md` §0](../docs/kernel/README.md#0-当前运行时唯一权威数值)）或更新。此前为了让插件实例化曾关闭页面视图的渲染进程沙箱；根因是渲染进程里的插件路径复核，已由[内核补丁](../docs/kernel/README.md)修复，外壳与页面视图现在都保持 `sandbox: true`。
+- **内核要求**：原生 PPAPI 使用[运行时清单登记的自编译内核](../docs/kernel/README.md#0-当前运行时唯一权威数值)。外壳与页面视图保持渲染进程沙箱。
 - **Ruffle 的能力边界**：`ExternalInterface` 只覆盖部分 API，PPAPI 样本里的 `PercentLoaded`/`SetVariable` 往返在 Ruffle 引擎下不保证可用；验收断言只看运行时注入与 polyfill 接管。
 - **站点规则与设置存储**：统一在 `userData/db/browser.sqlite3`（SQLite + WAL，`node:sqlite`），主进程单写者。M1 的 `userData/engine-rules.json` 在首次启动时一次性导入（事务内），成功后归档为 `engine-rules.json.migrated-1`（保留不删）。库打不开时以默认设置运行并拒绝写入，不会回头写 JSON 造成两套数据。
 - **`node:sqlite` 是实验性 API**（Node 稳定性 1.1）：绑定层由 `app/src/main/db/sqlite.ts` 隔离（拒绝 `Date`/`NaN` 静默写 NULL、显式 busy timeout、SAVEPOINT 事务、错误码归一）；启动时有 `quick_check` 自检，换内核时必须重跑 `npm run test:data`。
 - **标签合同尚未覆盖**：会话恢复、未加载占位、分组与搜索（固定/复制/静音/右键菜单已实现）。`detachTab/adoptTab` 与 `undo-close` 是这些交互的同一入口。
 - **跨窗口移交的未验证面**：失焦、全屏退出、音频继续播放、Flash 内存态在真实站点下的表现；已实测的是同一 WebContents 复用带来的页面运行时状态与导航历史保留。
 - **Ruffle 的键盘焦点**：Ruffle 0.8 需要用户**先点一次播放器**（它靠 `pointerdown` 把焦点交给内部容器），之后键盘事件才进 SWF；自动化要用 CDP 派发指针事件，`sendInputEvent({type:'mousedown'})` 不够。`ruffle-input.test.cjs` 已覆盖。
-- **快捷键**：`Ctrl+T/W/Tab/Shift+T`、`F12` 与 `Ctrl+Shift+I`（页面视图 DevTools，两个入口等价；焦点在 DevTools 里按 F12 也能关）与 `Ctrl+,`（设置页）。DevTools 的**停靠侧与界面语言都按分区记忆**（`Partitions/*/Preferences`，见 [`devtools.ts`](src/main/devtools.ts)）：语言播种为"跟随应用语言"（`language = browserLanguage`）；停靠侧每次按**本次运行实测到的那一侧**（DevTools 自己播报的"已停靠至right/left/bottom"）优先、分区偏好文件次之（偏好是异步落盘的，刚改完马上重开时常是旧值）；**运行期不改停靠侧**——那会让页面顶部一块不再重绘（4399 窗口化实测）。`right` 在 Electron 的 WCO 保护下会被强制改成"取消停靠"，现行方案是内核补丁 [`0010-devtools-dock-right-wco.patch`](../docs/kernel/0010-devtools-dock-right-wco.patch) + [`0011`](../docs/kernel/0011-devtools-dock-right-rtl-left.patch)（RTL left 保护），**已进运行时**，开关是 [`kernel-features.ts`](src/main/kernel-features.ts) 的 `KERNEL_DOCKS_DEVTOOLS_RIGHT = true`；换内核时若没带这条补丁，要把它改回 `false`（否则右侧会落回浮窗）。白边由内核 [`0012`](../docs/kernel/0012-devtools-dock-keeps-page-scroll.patch) 收口，判据是 `scrollX`，门禁 `devtools-dock-scroll.test.cjs`。决策与上游 issue 见 [ADR-0005](../docs/adr/0005-devtools-right-dock-kernel-patch.md)。标签分组、标签搜索、未加载占位仍未实现。弹窗窗口（带 `features` 的 `window.open`）目前没有任何标签级快捷键。
+- **快捷键**：`Ctrl+T/W/Tab/Shift+T`、`F12` 与 `Ctrl+Shift+I`（页面视图 DevTools，两个入口等价；焦点在 DevTools 里按 F12 也能关）与 `Ctrl+,`（设置页）。DevTools 的**停靠侧与界面语言都按分区记忆**（`Partitions/*/Preferences`，见 [`devtools.ts`](src/main/devtools.ts)）：语言播种为"跟随应用语言"（`language = browserLanguage`）；停靠侧每次按**本次运行实测到的那一侧**（DevTools 自己播报的"已停靠至right/left/bottom"）优先、分区偏好文件次之（偏好是异步落盘的，刚改完马上重开时常是旧值）；**运行期不改停靠侧**——那会让页面顶部一块不再重绘（4399 窗口化实测）。156 使用 [0001-156](../docs/kernel/0001-156-devtools-explicit-dock-side-wins.patch) 保证 WCO 下显式右停靠生效，使用 [0002-156](../docs/kernel/0002-156-devtools-dock-keeps-page-scroll.patch) 保持切换停靠侧时的页面滚动位置。回归见 [devtools-dock-scroll.test.cjs](tests/smoke/devtools-dock-scroll.test.cjs)。标签分组、标签搜索、未加载占位仍未实现。弹窗窗口（带 `features` 的 `window.open`）目前没有任何标签级快捷键。
 - **引擎相关未验证**：引擎切换失败回退（`restore()` 抛错）没有构造用例；真实站点（4399 等）在两种引擎下的对照未复测；UA、插件版本通告、`mms.cfg`、SWFObject 等站点兼容项按审计 §C7 另行验证。
 - **输入相关未验证**：Ruffle 引擎下 `ruffle-embed` 画布的键盘焦点与游戏内输入未测（PPAPI 引擎下的插件内部输入已由 `plugin-input.test.cjs` 覆盖，样本见 `tests/smoke/fixtures/README.md`）。
 - **自动化窗口模式**：测试入口默认使用 `BAO_SMOKE_HIDDEN=1`（不调用 `show()`）。成品冒烟还会传入自动化命令行开关；普通启动成品不受测试环境变量影响。需要真实窗口或焦点的用例会明确标记跳过，可用 `npm run smoke:foreground` 验收。
 - **观测量（2026-11-26，含同日修正）**：主进程每 100 ms 向**外壳渲染线程**发一次心跳——回执必须在渲染线程上发出，所以 RTT 基本等于被阻塞的时长（空闲 ~2 ms；浮层里跑 400 ms 忙循环时 ~400 ms）。**但启动期不适用**：外壳是新渲染进程，首帧之前 ping 只能排队，第一次往返必然被抬到 100–350 ms，而 Chromium 启动 tracing 显示这段时间**没有**超过 54 ms 的单个任务（解析尾部 54 ms、首次 style/layout 34 ms）——它是"进程还没起来 + 首帧还没画"，不是卡顿。所以 preload 在首帧后（两次 rAF）发 `bao:heartbeat:ready`，此前只记 `boot`（`console.info` 一行冷启动），此后才按 `stallMs` 记卡顿；RTT 里含主进程自身的一段（`mainLag` 一并统计，告警文案会写清是哪一侧）。`BAO_HEARTBEAT_TRACE` / `BAO_OVERLAY_TRACE` 指定文件时，把**每一跳**的 `sample`、冷启动 `boot`、运行期 `stall` 与浮层长任务（带 `sourceURL`）落盘。成品只在 `BAO_HEARTBEAT=1` 时启用，开发态默认开；`heartbeat.test.cjs` 三条用例覆盖空闲、被阻塞、以及浮层长任务的**跨窗口归因**（LoAF 的 `windowAttribution` 按帧树分档，浮层是另一个顶层窗口，外壳侧 observer 拿不到），单测覆盖冷启动样本不进卡顿统计。
 - **窗口出现时机（2026-11-26 实测改）**：普通窗口在 `ready-to-show`（渲染层画出首帧）之后才 `show`，不再在 `loadURL` 解析后立刻显示。此前 show 落在首帧前 200–300 ms，用户先看到一个空窗口、这段时间里点齿轮开飞窗也只能排在启动任务后面（体感"一起动就卡一下"）。兜底 1500 ms，避免隐藏窗口的首帧被节流时窗口永不出现。**例外是接管窗口**（拖出标签 / 跨窗移交通道）：那类窗口要跟手，仍然立刻 `show`。
-- **两套跑法（2026-11-25 定）**：日常用隐藏并行（快、不抢焦点、覆盖后台路径）；**每次换内核后必须跑一次前台** `npm run smoke:foreground --serial` 作为闸门（2026-11-27 实测 **115 个用例 / 113 通过 / 2 失败**，两条失败都在修复前就存在）。不把用例整体改成前台——那会丢掉后台状态覆盖并只能串行。
+- **两套跑法（2026-11-25 定）**：日常用隐藏并行（快、不抢焦点、覆盖后台路径）；**每次换内核后必须跑一次前台** `npm run smoke:foreground -- --serial` 作为闸门。156 结果见[迁移报告 §8](../docs/reports/2026-12-05-kernel-migration-156.md#8-迁移后的全量结果)。不把用例整体改成前台——那会丢掉后台状态覆盖并只能串行。
 - **flaky 排查**：`waitFor()` 超时会自动 dump 现场（进程分布、外壳页状态、标签栏文案），失败的报错里带 `[超时现场]`；
   「等标签出现」一律用 `waitForTabLabel()`（DOM 轮询）而不是 Playwright 的可见性等待。
   第一轮治理记录见 [`docs/reports/2026-11-25-smoke-flake.md`](../docs/reports/2026-11-25-smoke-flake.md)。
@@ -193,11 +192,11 @@ Electron 39.8.10 / Chromium 142.0.7444.265；SHA 与补丁构成见 [内核补�
 ### 打包产物的七条约定（2026-11-23 定，标题随条目增加更新）
 
 1. **开发不需要 `dist/`**：`dev` / `start` / `smoke` 都用 `.runtime/win-x64/electron.exe` + `out/`，`dist/` 只有 `pack:win` 与 `smoke:packaged` 用得到，随时可以整个删掉重打。
-2. **必须带自编译内核**：未设置 `ELECTRON_EXEC_PATH` 时 electron-builder 会**静默下载官方 Electron**（产物 ~210MB，自编译运行时 ~232MB），官方内核没有 PPAPI 补丁，`smoke:packaged` 会报 `flash:timeout bridge-unavailable`。`pack-win.cjs` 现在兜底设置该变量，并在结束时断言产物大小与运行时接近，不符就失败。
-3. **必须带 PPAPI 插件**：插件随内核 dist 目录进入 `win-unpacked/`（与 exe 同目录，`plugins.ts` 的第二候选路径），**不再复制到 `resources/`**——之前 extraResources 会让包里出现两份 30MB DLL。打包脚本会断言「包内有且只有一份插件」且哈希与来源一致。
+2. **必须带自编译内核**：未设置 `ELECTRON_EXEC_PATH` 时 electron-builder 会**静默下载官方 Electron**，官方内核没有 PPAPI 补丁，`smoke:packaged` 会报 `flash:timeout bridge-unavailable`。`pack-win.cjs` 现在兜底设置该变量，并在结束时断言产物大小与运行时接近，不符就失败。
+3. **PPAPI 插件按打包模式处理**：内部验证包携带一份匹配清单的插件；公开包使用 BYOP。
 4. **来源门禁**：`scripts/runtime-manifest.json` 记录内核 EXE、插件与 Ruffle 运行时的期望 SHA-256，`pack:win` 逐项校验，不匹配即失败。换内核/插件必须同步更新清单，并在提交信息里写明来源与 tag；临时放行用 `BAO_ALLOW_UNVERIFIED_RUNTIME=1`（会告警）。
 5. **成品验证不允许默认跳过**：`smoke:packaged` 找不到产物会**失败**（`BAO_SKIP_PACKAGED=1` 才显式跳过）；`BAO_PACKAGED_ROOT` 可指向 CI 本次构建的产物目录。
-6. **许可**：`NOTICE.md` 与 `licenses/`（Chromium 第三方许可 14.4 MB + Electron 许可）随包。Chromium 那份取自**官方 Electron 39.8.10 发行包**（同版本近似，见 `licenses/README.md`），最终应由内核构建生成。Flash 插件再分发授权未确认。
+6. **许可**：随包携带自编译源码树生成的 Chromium 第三方许可，以及 Electron 和 Ruffle 的许可。见 [许可文件来源](licenses/README.md)与 [NOTICE](NOTICE.md)。
 7. **签名与产物清单**：提供 `WIN_CSC_LINK` / `CSC_LINK`（+ `CSC_KEY_PASSWORD`）时打包会走 electron-builder 签名；无论是否签名，`pack:win` 都会在产物根写 `manifest.json`（组件哈希、许可文件、PE 签名块状态、内核 tag、发布门禁清单）。签名链校验仍需发布时用 signtool 另行验证。
 
 ### Flash 插件：BYOP（用户自备，并自动发现本机已有的那份）

@@ -1,13 +1,27 @@
 # 许可文件来源
 
-这两份文件从**官方 Electron 39.8.10 win32-x64 发行包**提取，用于补齐自编译内核缺失的许可文本：
+许可文件来自当前自编译 Electron 45.6.1 / Chromium 156.0.8078.129 的源码树。构建来源见[内核补丁记录](../../docs/kernel/README.md#0-当前运行时唯一权威数值)。
 
 | 文件 | 来源 | 说明 |
 | --- | --- | --- |
-| `LICENSES.chromium.html` | `electron-v39.8.10-win32-x64.zip` 内的同名文件（14.4 MB） | 自编译内核没有生成该文件（`docs/kernel/README.md`），而 Chromium 的第三方许可要求随二进制分发。本项目的 Chromium 为 **142.0.7444.265**，与官方 Electron 39.8.10 相同，因此以同版本官方文件代替，属**近似**而非构建产物 |
-| `LICENSE.electron` | 同一 zip 内的 `LICENSE` | Electron 本体许可（MIT） |
+| `LICENSES.chromium.html` | 同一源码树的 `tools/licenses/licenses.py credits --target-os=win <输出文件>` | Chromium 第三方许可 |
+| `LICENSE.electron` | 同一源码树下的 `electron/LICENSE` | Electron 本体许可（MIT） |
 
-## 提取方式（可复现）
+## 来源锚（打包门禁读这里）
+
+[`PROVENANCE.json`](PROVENANCE.json) 记着上面两份文件的 SHA-256 和它们所属的内核版本。
+Git 检出时保留两份文件的原始字节，供打包校验 SHA-256。
+`scripts/pack-win.cjs` 会三方对齐：**来源锚 ↔ 运行时清单 `kernel.versions` ↔ 产物 EXE 实测版本**，
+任何一处不一致就拒绝打包。这正是「142 的 Chromium credits 打进 156 的包」能被当场发现的地方
+（旧实现只查"文件存在且非空"）。
+
+换内核时，三处必须一起改：
+
+1. `licenses/LICENSES.chromium.html` 与 `licenses/LICENSE.electron`（重新从内核源码树生成/取出）；
+2. `licenses/PROVENANCE.json`（新的 SHA-256 与内核版本）；
+3. `scripts/runtime-manifest.json` 的 `kernel.versions`。
+
+## 142 基线许可文件的历史提取方式
 
 ```powershell
 $zip = Get-ChildItem "$env:LOCALAPPDATA\electron\Cache" -Recurse -Filter "electron-v39.8.10-win32-x64.zip" | Select-Object -First 1
@@ -23,8 +37,3 @@ foreach ($entry in $archive.Entries) {
 }
 $archive.Dispose()
 ```
-
-## 待办
-
-自编译内核应当在自己的构建流程里生成 `LICENSES.chromium.html`（Chromium 的 `credits` 产物），
-之后再替换本目录的近似文件。替换后需同步更新 `NOTICE.md` 的说明。

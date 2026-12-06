@@ -22,7 +22,7 @@
 
 | 里程碑 | 状态 | 说明 |
 | --- | --- | --- |
-| M0 · 可复现的运行时 | **已通过** | 自编译 Electron 39 / Chromium 142 运行时可供应用使用；独立复建与正式发布门禁仍是发布前遗留 |
+| M0 · 可复现的运行时 | **已通过** | 验收时使用自编译 Electron 39 / Chromium 142；应用基线已迁移到 156；独立复建与正式发布门禁仍是发布前遗留 |
 | M1 · 浏览器薄切片 | **已验收**（2026-11-23） | 验收对象 `70edb64`；外壳、标签、双引擎、输入、焦点、恢复和成品 smoke 已结项 |
 | M2 · 测试版 | **实施中，尚未整体验收** | `70edb64` 之后的设置、叠加层、插件发现、标签休眠、收藏夹、DevTools 收口等属于 M2 增量；剩余范围见 [m2-beta §3](kickoff/m2-beta.md#3-剩余范围) |
 | M3 · 专项能力 | **未立项、未验收** | CDP Hub、Page Map、自动化运行时和 Agent Host 从本阶段按独立闸门推进 |
@@ -36,7 +36,7 @@ M0–M3 是唯一项目里程碑。本文后面的 A0–A6 是 Agent/自动化�
 
 Next 已实现的主要能力是：
 
-- Electron 39 / Chromium 142 自编译运行时（11 条内核补丁，见[内核补丁记录](kernel/README.md)）；
+- Electron 45 / Chromium 156 自编译运行时，版本与补丁见[内核补丁记录](kernel/README.md)；
 - Vue 外壳、WebContentsView 标签、窗口与弹窗；
 - PPAPI / Ruffle 双引擎及切换（两阶段切换，切换过程可见）；
 - 全局稳定的标签业务 ID 和 WebContents 绑定代际；
@@ -862,7 +862,7 @@ A1 退出条件：UI 已通过统一 Capability API 调用关键标签动作；�
 - domain 生命周期；
 - OOPIF auto-attach；
 - detach、崩溃、引擎切换和休眠探针；
-- 在 Electron 39 / Chromium 142 实测 debugger、DevTools 与其他客户端的共存/失效行为，并分别记录 DOM 操作、截图、输入的 CDP/native 选路依据。
+- 在目标自编译内核上实测 debugger、DevTools 与其他客户端的共存/失效行为，并分别记录 DOM 操作、截图、输入的 CDP/native 选路依据。
 
 ### A3：Page Map 与坐标
 

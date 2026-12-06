@@ -8,7 +8,7 @@
 
 | 判据 | 说明 |
 | --- | --- |
-| 内核基线已过 | 写的是 138 / 140（Electron 37 / 38）之类的旧基线，当前运行时是 **Electron 45.5.0 / Chromium 156.0.8078.109**（2026-12-05 起；[内核补丁记录](../kernel/README.md) §0 是唯一权威）（[ADR-0003](../adr/0003-kernel-baseline-e39-142.md)） |
+| 内核基线已过 | 写的是 138、140、142 等旧基线。现行版本查 [内核补丁记录 §0](../kernel/README.md#0-当前运行时唯一权威数值)，切换决策见 [ADR-0006](../adr/0006-kernel-baseline-e45-156.md) |
 | 结论已被推翻 | 后出的报告/ADR 明确否证了本文的根因、判据或方案 |
 | 前提已消失 | 文中讨论的「待验证方向」「待选方案」已经全部被实测否证或实现 |
 | 不再作为入口 | 不是任何现行流程的必读项，留着只会让人误以为要按它做 |
@@ -23,7 +23,7 @@
 
 | 文档 | 原位置 | 归档理由 | 现行替代 |
 | --- | --- | --- | --- |
-| [Electron 37 / Chromium 138 Flash 移植历程](2026-11-14-electron138-flash-port.md) | `specs/` | 138 基线的移植历程；当前基线 E39/142 | [ADR-0003](../adr/0003-kernel-baseline-e39-142.md)、[内核补丁记录](../kernel/README.md) |
+| [Electron 37 / Chromium 138 Flash 移植历程](2026-11-14-electron138-flash-port.md) | `specs/` | 138 基线的移植历程 | [ADR-0006](../adr/0006-kernel-baseline-e45-156.md)、[内核补丁记录](../kernel/README.md) |
 | [Flash 接入复现手册（AI 版，138）](2026-11-14-flash-port-ai-runbook.md) | `specs/` | 面向 138 的分步 runbook，按它做会重建一棵 138 树 | [重建内核](../kernel/README.md)、[开发环境 §5](../kickoff/dev-environment.md#5-慢路径自己重建内核) |
 | [Chromium 140 / Electron 38 PPAPI 复活手册](2026-11-17-chromium140-ppapi-revival-ai-guide.md) | `specs/` | 140 为跳板，已越过；逐文件清单对 142 不成立 | 同上 |
 | [Electron 11 → 38/39 模块影响评估](2026-11-17-electron-upgrade-module-impact.md) | `specs/` | 迁移前评估，迁移早已完成；文中「`BrowserView` 130 处」等盘点针对老项目 | [ADR-0002](../adr/0002-next-stack-baseline.md)、[ADR-0003](../adr/0003-kernel-baseline-e39-142.md) |
