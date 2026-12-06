@@ -13,6 +13,7 @@ import type { ImportedNode as ParsedNode, ParsedBookmarks } from '../../shared/b
 import type { SessionSnapshot } from '../../shared/session'
 import type { HistoryEntry, HistoryQuery, HistoryQueryResult } from '../../shared/history'
 import { Database, DatabaseError, toDatabaseError } from './sqlite'
+import type { Row } from './sqlite'
 
 /**
  * 业务库：文件布局、PRAGMA、迁移器与各表的读写原语（架构 §4 数据）。
@@ -524,71 +525,141 @@ export function updateHistoryFavicon(db: Database, url: string, favicon: string)
   db.run('UPDATE history_urls SET favicon = ? WHERE url = ?', clean, url.trim().slice(0, 8_192))
 }
 
+/**
+ * 历史查询（2026-12-05 审计 P1/P2 重做）。
+ *
+ * 两条不变量：
+ * 1. **一行 = 同一本地自然日 + 同一 URL**（与 Chromium `BrowsingHistoryService` 一致），
+ *    分页游标也按"行"走——在 visit 层先 `LIMIT` 会把一行拆到两页，删掉其中一页就不再是
+ *    「删掉这一行代表的全部访问」。
+ * 2. **图标只读一次**：`favicon` 存在 `history_urls` 上，旧实现在 visit 层 JOIN 后再在 JS 里
+ *    聚合，于是同一个图标随每次访问被物化一次（实测 1001 条访问、约 87 KB 图标时单次查询
+ *    堆增量 83 MiB）。现在聚合在 SQL 里做，`GROUP BY` 之后每个 URL 的图标只出现一次，
+ *    而且页外行根本不会被物化。
+ *
+ * `visitIds` / `timestamps` 仍然只按**本页的行**补齐：删除需要整行语义（见
+ * `removeHistoryVisits`），但没必要为 200 行之外的数据付内存。
+ */
 export function queryHistory(db: Database, input: HistoryQuery = {}): HistoryQueryResult {
   const limit = Math.max(1, Math.min(500, Math.trunc(Number(input.limit) || 200)))
   const before = Number.isFinite(input.before) ? Math.trunc(input.before as number) : Number.MAX_SAFE_INTEGER
   const beforeId = Number.isFinite(input.beforeId) ? Math.trunc(input.beforeId as number) : Number.MAX_SAFE_INTEGER
   const search = typeof input.search === 'string' ? input.search.trim().slice(0, 256) : ''
   const pattern = `%${search.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
+  /**
+   * `date(v.visited_at/1000, 'unixepoch', 'localtime')` 与 `historyDayKey()` 是**同一个口径**
+   * （本地自然日）。`HAVING` 里拿聚合后的 `last_visit_at` / `last_visit_id` 做游标比较，
+   * 与 JS 层原来的 `lastVisitedAt < before || (=== before && id < beforeId)` 逐字对应。
+   */
   const rows = db.all(
-    `SELECT v.id, v.visited_at, u.url, u.title, u.favicon
+    `SELECT u.id AS url_id,
+            u.url,
+            u.title,
+            u.favicon,
+            MAX(v.visited_at) AS last_visit_at,
+            MAX(v.id) AS last_visit_id
      FROM history_visits v JOIN history_urls u ON u.id = v.url_id
      WHERE (? = '' OR u.title LIKE ? ESCAPE '\\' OR u.url LIKE ? ESCAPE '\\')
-     ORDER BY v.visited_at DESC, v.id DESC`,
+     GROUP BY date(v.visited_at / 1000, 'unixepoch', 'localtime'), u.id
+     HAVING last_visit_at < ? OR (last_visit_at = ? AND last_visit_id < ?)
+     ORDER BY last_visit_at DESC, last_visit_id DESC
+     LIMIT ?`,
     search,
     pattern,
-    pattern
+    pattern,
+    before,
+    before,
+    beforeId,
+    limit + 1
   )
-
-  const entries: HistoryEntry[] = []
-  const grouped = new Map<string, HistoryEntry>()
-  for (const row of rows) {
-    const visitedAt = Number(row.visited_at)
-    const url = String(row.url ?? '')
-    const key = `${historyDayKey(visitedAt)}\n${url}`
-    let entry = grouped.get(key)
-    if (!entry) {
-      entry = {
-        id: Number(row.id),
-        url,
-        title: String(row.title ?? '') || url,
-        ...(typeof row.favicon === 'string' && row.favicon ? { favicon: row.favicon } : {}),
-        lastVisitedAt: visitedAt,
-        visitIds: [],
-        timestamps: []
-      }
-      grouped.set(key, entry)
-      entries.push(entry)
-    }
-    entry.visitIds.push(Number(row.id))
-    entry.timestamps.push(visitedAt)
-  }
-  // 先完整聚合再分页：若在 visit 层先 LIMIT，同日同 URL 会被拆到两页，
-  // 删除其中一页就不再是“删除这一行代表的全部访问”。库内最多 5000 visits，扫描有界。
-  const remaining = entries.filter((entry) =>
-    entry.lastVisitedAt < before || (entry.lastVisitedAt === before && entry.id < beforeId))
-  const page = remaining.slice(0, limit)
-  const reachedBeginning = remaining.length <= limit
-  const last = reachedBeginning ? undefined : page.at(-1)
+  // 多取一行只为判断"还有没有下一页"，绝不把它返回给调用方。
+  const reachedBeginning = rows.length <= limit
+  const page = reachedBeginning ? rows : rows.slice(0, limit)
+  const entries: HistoryEntry[] = page.map((row) => ({
+    id: Number(row.last_visit_id),
+    url: String(row.url ?? ''),
+    title: String(row.title ?? '') || String(row.url ?? ''),
+    ...(typeof row.favicon === 'string' && row.favicon ? { favicon: row.favicon } : {}),
+    lastVisitedAt: Number(row.last_visit_at),
+    visitIds: [],
+    timestamps: []
+  }))
+  attachVisitIds(db, page, entries)
+  const last = reachedBeginning ? undefined : entries.at(-1)
   return {
-    entries: page,
+    entries,
     reachedBeginning,
     ...(last ? { nextBefore: last.lastVisitedAt, nextBeforeId: last.id } : {}),
     storage: 'ready'
   }
 }
 
-/** 删除一行历史所代表的全部 visits；只接受已归一化的正整数 id。 */
+/**
+ * 给本页的行补上它代表的全部 visit id（删除要用）。
+ *
+ * 只查本页出现的 `url_id`，再在 JS 里按**本地自然日**归到对应的行：库内 visits 总量有上限
+ * （`MAX_HISTORY_VISITS`），而这里只取这些 URL 的访问，代价与页大小同阶。
+ */
+function attachVisitIds(db: Database, page: readonly Row[], entries: readonly HistoryEntry[]): void {
+  if (entries.length === 0) return
+  const urlIds = [...new Set(page.map((row) => Number(row.url_id)))].filter(Number.isInteger)
+  if (urlIds.length === 0) return
+  const placeholders = urlIds.map(() => '?').join(',')
+  const visits = db.all(
+    `SELECT id, url_id, visited_at FROM history_visits
+     WHERE url_id IN (${placeholders})
+     ORDER BY visited_at DESC, id DESC`,
+    ...urlIds
+  )
+  const byUrl = new Map<number, Array<{ id: number; visitedAt: number }>>()
+  for (const visit of visits) {
+    const urlId = Number(visit.url_id)
+    const bucket = byUrl.get(urlId)
+    const item = { id: Number(visit.id), visitedAt: Number(visit.visited_at) }
+    if (bucket) bucket.push(item)
+    else byUrl.set(urlId, [item])
+  }
+  for (const [index, entry] of entries.entries()) {
+    const urlId = Number(page[index]?.url_id)
+    const bucket = byUrl.get(urlId)
+    if (!bucket) continue
+    const day = historyDayKey(entry.lastVisitedAt)
+    for (const visit of bucket) {
+      if (historyDayKey(visit.visitedAt) !== day) continue
+      entry.visitIds.push(visit.id)
+      entry.timestamps.push(visit.visitedAt)
+    }
+  }
+}
+
+/** 一次 `IN (...)` 里最多绑多少个 id：远低于 SQLite 的变量上限，也够快。 */
+const HISTORY_DELETE_BATCH = 400
+
+/**
+ * 删除一行历史所代表的**全部** visits；只接受已归一化的正整数 id。
+ *
+ * 语义是"整行删除"，所以**不能有上限**：旧实现 `.slice(0, 1_000)` 之后仍返回 `true`，
+ * 而界面把整行移除了——1001 次访问的那一行删完还留 1 条（2026-12-05 审计实测复现）。
+ * 现在按批处理，所有 id 都在**同一个事务**里删完，中途失败整体回滚。
+ *
+ * 分批而不是一条巨型 `IN`：`MAX_HISTORY_VISITS` 是 5000，一条语句绑 5000 个变量虽然能跑，
+ * 但把上限交给 SQLite 的 `SQLITE_MAX_VARIABLE_NUMBER` 会变成"换个绑定就悄悄失败"。
+ * 受影响 URL 用集合收齐，每个 URL 只在最后重算一次聚合值。
+ */
 export function removeHistoryVisits(db: Database, input: readonly number[]): boolean {
-  const ids = [...new Set(input.filter((id) => Number.isInteger(id) && id > 0))].slice(0, 1_000)
+  const ids = [...new Set(input.filter((id) => Number.isInteger(id) && id > 0))]
   if (ids.length === 0) return false
   return db.transaction(() => {
-    const placeholders = ids.map(() => '?').join(',')
-    const affected = db.all(
-      `SELECT DISTINCT url_id FROM history_visits WHERE id IN (${placeholders})`,
-      ...ids
-    ).map((row) => Number(row.url_id)).filter(Number.isInteger)
-    db.run(`DELETE FROM history_visits WHERE id IN (${placeholders})`, ...ids)
+    const affected = new Set<number>()
+    for (let offset = 0; offset < ids.length; offset += HISTORY_DELETE_BATCH) {
+      const batch = ids.slice(offset, offset + HISTORY_DELETE_BATCH)
+      const placeholders = batch.map(() => '?').join(',')
+      for (const row of db.all(`SELECT DISTINCT url_id FROM history_visits WHERE id IN (${placeholders})`, ...batch)) {
+        const urlId = Number(row.url_id)
+        if (Number.isInteger(urlId)) affected.add(urlId)
+      }
+      db.run(`DELETE FROM history_visits WHERE id IN (${placeholders})`, ...batch)
+    }
     for (const urlId of affected) refreshHistoryUrl(db, urlId)
     return true
   })

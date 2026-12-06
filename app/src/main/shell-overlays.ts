@@ -551,10 +551,14 @@ export function createShellOverlays(
      * 气泡被顶掉有两种截然不同的含义，必须分开（2026-11-28 审计 P1）：
      * - 用户主动开飞窗/面板 → 视为已回答（丢弃会话），沿用 Chromium 口径；
      * - 程序化 toast/notice → 不回答，排队等气泡有结论。
+     *
+     * 用户那一路**回答完要继续打开**（2026-12-05 审计 P2）：旧实现在 `answerBubble()`
+     * 成功时直接 `return false`，于是"气泡在的时候点齿轮"的结果是气泡消失、飞窗没出现——
+     * 用户得点第二次。Chromium 里那一击既确认了提示、也真的把菜单打开了。
      */
     if (flyout?.kind === 'bubble' && kind !== 'bubble') {
       if (origin === 'user') {
-        if (answerBubble(false)) return false
+        answerBubble(false)
       } else {
         // 文字在 `set-toast` 里已经写进同一个 HostedView：这里必须**拷走**，
         // 因为 `hide()` 收起气泡时会把 `item.text` 清掉。

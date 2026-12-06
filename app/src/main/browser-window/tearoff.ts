@@ -451,6 +451,29 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
     }
   }
 
+  /**
+   * 跟随窗口先关（2026-12-05 审计 P2）。
+   *
+   * 拖动中用户把跟随窗口关掉（或它崩溃/被系统销毁）时，`pointerup` / `pointercancel`
+   * 可能再也不会到达：渲染层那份手势状态随窗口一起没了。只处理源窗口的话，`dragFollow`
+   * 会永久非空——之后**任何**一次合法拖出都被 `invalid-command` 拒掉，用户体感是
+   * "拖出功能坏了，重启才好"。
+   *
+   * 语义：窗口没了，标签也就没了（它的标签属于那个窗口），所以**不回挂**、只清会话。
+   * 建窗还在飞的那一段不在这里处理：`runDragFollow` 的 `catch` 会按建窗失败分支收尾。
+   */
+  function onFollowClosed(controller: WindowController): void {
+    if (dragFollow?.follow !== controller) return
+    const session = stopDragFollow()
+    traceDragFollow(`follow window closed during follow tab=${session?.tabId ?? '-'}; session cleared`)
+  }
+
+  /** 任一窗口关闭：源窗口与跟随窗口两种归属都要收尾（两条语义不同，别合并）。 */
+  function onWindowClosed(controller: WindowController): void {
+    onSourceClosed(controller)
+    onFollowClosed(controller)
+  }
+
   function diagnostics() {
     return dragFollow === undefined
       ? null
@@ -461,7 +484,7 @@ export function createTabTransfer(createBrowserWindow: (options: BrowserWindowOp
         }
   }
 
-  return { tearOffTab, runDragFollow, onSourceClosed, traceDragFollow, diagnostics }
+  return { tearOffTab, runDragFollow, onSourceClosed, onWindowClosed, traceDragFollow, diagnostics }
 }
 
 /**

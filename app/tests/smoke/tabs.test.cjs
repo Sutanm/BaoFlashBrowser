@@ -272,10 +272,21 @@ async function releaseDragPath(shell) {
 }
 
 /**
- * 换位判据与 Chromium 对齐的回归：**与被拖标签矩形比，重叠一半就换**，不是等指针压过邻居中线。
+ * 换位判据与 Chromium 对齐的回归：**被拖标签的左缘越过「相邻候选槽的中点」才换位**。
  *
- * 抓点在标签中心时，被拖标签左缘 = 指针 − 半个标签宽，所以"越过第二个标签左缘 1px"就该换位；
- * 差 1px 则不该换。旧实现要指针走到第二个标签中线上才换，这两条都会挂。
+ * Chromium 的判据是"取离被拖矩形最近的候选槽"（`tab_strip.cc:976` `min_distance`），
+ * 所以分界就是两个候选左缘的中点，不是指针坐标、也不是邻居中线。
+ *
+ * 候选槽按"被拖项已从布局里摘掉"来算（`CalculateIdealX` 里
+ * `ideal_x -= dragged_bounds.width() - tab_overlap`，`tab_strip.cc:1094`）。
+ * 三个标签、盒宽 256、压盖 18（步进 238）时：
+ *
+ *   原布局：  tab0 @12        tab1 @250       tab2 @488
+ *   摘掉 tab0 后：tab1 → 12   tab2 → 250
+ *   候选槽左缘：k=0 → 12      k=1 → 250       （中点 = 131）
+ *
+ * 抓点在标签中心 → 被拖左缘 = 指针 − 128。所以指针 259 对应左缘 131（平手，仍取靠前），
+ * 指针 260 对应 132 → 换位。压盖前的步进是 256，同样的判据会落在 140，差 9 = 压盖/2。
  */
 test('拖拽换位按「与目标槽重叠一半」判定，落在 + 号区域仍是排序', { timeout: 180_000 }, async () => {
   const server = await startFixtureServer({
@@ -298,11 +309,21 @@ test('拖拽换位按「与目标槽重叠一半」判定，落在 + 号区域�
         return { left: rect.left, width: rect.width }
       }
       const tabs = [...document.querySelectorAll('.tab')]
-      return { second: box(tabs[1]), plus: box(document.querySelector('.add-tab-slot')) }
+      // 实际压盖 = 盒宽 − 相邻左缘间距；候选槽中点 = 第一个候选左缘 + 步进/2。
+      const step = tabs[1].getBoundingClientRect().left - tabs[0].getBoundingClientRect().left
+      const first = tabs[0].getBoundingClientRect()
+      return {
+        second: box(tabs[1]),
+        plus: box(document.querySelector('.add-tab-slot')),
+        step,
+        // 被拖标签左缘的分界（源码里的中点判据）。
+        boundary: first.left + step / 2,
+        grabOffset: first.width / 2
+      }
     })
 
-    // 差 1px：被拖标签还没盖住第二个的一半 → 顺序不变。
-    await dragTabToClientX(shell, '第一个页面', boxes.second.left - 1)
+    // 差 1px：被拖左缘还没到中点 → 顺序不变。
+    await dragTabToClientX(shell, '第一个页面', boxes.grabOffset + boxes.boundary - 1)
     // 这里断言的是"没发生变化"，只能等一次落定再读。
     await new Promise((resolve) => setTimeout(resolve, 300))
     assert.deepEqual(
@@ -312,7 +333,7 @@ test('拖拽换位按「与目标槽重叠一半」判定，落在 + 号区域�
     )
 
     // 越过 1px：与第二个换位。
-    await dragTabToClientX(shell, '第一个页面', boxes.second.left + 1)
+    await dragTabToClientX(shell, '第一个页面', boxes.grabOffset + boxes.boundary + 1)
     await waitForOrder(shell, ['第二个页面', '第一个页面', '第三个页面'])
 
     // 指针压在 + 号上松手：仍按排序处理（落到末尾），且不会拖出窗口。
@@ -321,13 +342,13 @@ test('拖拽换位按「与目标槽重叠一半」判定，落在 + 号区域�
     assert.equal((await snapshot(shell)).tabs.length, 3, '+ 号区域松手不该把标签拖出窗口')
 
     // 指针还在 41px 的标签栏带里（只是偏下）：仍算排序。
-    await dragTabToClientX(shell, '第一个页面', boxes.second.left - 1, 12)
+    await dragTabToClientX(shell, '第一个页面', boxes.grabOffset + boxes.boundary - 1, 12)
     await waitForOrder(shell, ['第一个页面', '第二个页面', '第三个页面'])
     assert.equal((await snapshot(shell)).tabs.length, 3, '标签栏带内松手不该走 tearoff')
 
     // 落到工具栏（`chrome` 分区）：取消 —— 顺序不变，也不建新窗。
-    // 落点特意取"如果按排序处理就会换位"的位置（越过第二个标签中线），才能区分二者。
-    await dragTabToClientX(shell, '第一个页面', boxes.second.left + boxes.second.width * 0.8, 40)
+    // 落点特意取"如果按排序处理就会换位"的位置（越过候选槽中点），才能区分二者。
+    await dragTabToClientX(shell, '第一个页面', boxes.grabOffset + boxes.boundary + 20, 40)
     await new Promise((resolve) => setTimeout(resolve, 300))
     assert.deepEqual(
       (await snapshot(shell)).tabs.map((tab) => tab.title),

@@ -365,6 +365,16 @@ test('气泡显示时打开齿轮飞窗：气泡让位，会话按「忽略」�
         await waitForSessionBubbleGone(second.app)
         assert.equal(state.tabs.length, 1, '顶掉气泡不应恢复任何标签')
         assert.equal(state.tabs[0].internal, 'newtab')
+        /**
+         * **这一击同时要把飞窗打开**（2026-12-05 审计 P2）。
+         *
+         * 旧实现只看"提示消失"，那一条在"气泡让位但飞窗没开"时也成立——用户点了一次齿轮，
+         * 屏幕上什么都没出现，必须再点一次。断言飞窗真的画出来了，才是用户看到的那个结果。
+         */
+        await waitFor(() => overlayEval(second.app, `(() => {
+          const panel = document.querySelector('#quick-settings')
+          return Boolean(panel && panel.offsetParent)
+        })()`).catch(() => false), { timeout: 15_000, message: '气泡让位后飞窗没有跟着打开（第一次点击被吞）' })
       } finally {
         await second.close()
       }

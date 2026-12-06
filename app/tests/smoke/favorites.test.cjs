@@ -571,6 +571,48 @@ async function inSettings(app, code) {
   return internalEval(app, 'bao://settings', code)
 }
 
+/**
+ * 改名失败的回执不能报成成功（2026-12-05 审计 P2）。
+ *
+ * `updateBookmarkData()` 的返回值从布尔收敛成了字符串状态
+ * （`'ok' | 'placement' | 'invalid-url' | 'invalid-title' | 'unavailable'`），
+ * 而管理页那条 IPC 仍写 `if (!updateBookmarkData(...))`——**任何非空字符串都是真值**，
+ * 于是"存储不可用""标题非法"也会回 `{ ok: true }`，界面当成功提示。
+ *
+ * 走管理页那条窄通道（`window.baoFavorites.run`）发一个必然失败的改名：
+ * 用一个不存在的 id，这样它过了形状校验、在存储层以 `BOOKMARK_MISSING` 失败。
+ */
+test('收藏夹管理页：改名失败不得回 ok:true', { timeout: 120_000 }, async () => {
+  const server = await startFixtureServer({ '/receipt': page('回执测试页') })
+  const { app, shell, close } = await launchApp()
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${server.baseUrl}/receipt`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: '回执测试页', exact: true }).waitFor({ timeout: 30_000 })
+    assert.equal((await shell.evaluate(() => window.baoBrowser.run({ type: 'bookmark-page' }))).ok, true)
+    await shell.evaluate(() => window.baoBrowser.run({ type: 'open-favorites' }))
+    await waitFor(async () => internalUrlOf(app, FAV), { message: '没有打开收藏夹管理页' })
+    const id = await waitFor(async () => internalEval(app, FAV,
+      `document.querySelector('.fav-row')?.dataset.bookmarkId ?? null`), { message: '管理页没有渲染收藏行' })
+
+    const missing = await internalEval(app, FAV,
+      `window.baoFavorites.run({ type: 'rename', id: 'no-such-bookmark-id', title: '新名字' })`)
+    assert.equal(missing?.ok, false, `改名失败却回了成功：${JSON.stringify(missing)}`)
+    assert.ok(missing?.code, '失败回执没有稳定错误码')
+
+    // 守卫不能把正常路径也挡掉：真实 id 的改名必须成功并落盘。
+    const renamed = await internalEval(app, FAV,
+      `window.baoFavorites.run({ type: 'rename', id: ${JSON.stringify(id)}, title: '回执改名成功' })`)
+    assert.equal(renamed?.ok, true, `正常改名失败：${JSON.stringify(renamed)}`)
+    const after = await snapshot(shell)
+    assert.equal(after.bookmarks.find((node) => node.id === id)?.title, '回执改名成功')
+  } finally {
+    await close()
+    await server.close()
+  }
+})
+
 test('收藏夹：展开状态持久化（重启还在）＋ 设置页里的管理入口', { timeout: 240_000 }, async () => {
   const profilePath = await mkdtemp(join(tmpdir(), 'bao-next-fav-expand-'))
   try {

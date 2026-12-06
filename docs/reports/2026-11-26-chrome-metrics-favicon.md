@@ -18,6 +18,12 @@
 | 工具栏高 | 44 | **46** | `max(location_bar 34, back 34) + TOOLBAR_INTERIOR_MARGIN.vertical()(6×2)`（`toolbar_view.cc:765`） |
 | 收藏夹横条 | 32 | **34** | `BOOKMARK_BAR_BUTTON_HEIGHT(28) + 6`（居中留白） |
 | 标签宽 | 180 | **256**（可缩到 88） | `kTabWidth(232) + 2×底角(12)`（`tab_style.cc:31`） |
+
+> ⚠ **修正（2026-12-06）**：上表的 256 是**盒宽**（`GetStandardWidth`），不是相邻标签的**步进**。
+> Chromium 还有 `GetTabOverlap() = 18` 的压盖，实际步进是 `256 − 18 = 238`。
+> 那次只抄了盒宽、漏了压盖，于是每个标签多占 18 DIP。详见
+> [标签压盖](2026-12-06-tab-overlap.md)。
+
 | 标签高 | 34 | **35** | `TAB_HEIGHT` |
 | 标签圆角 | 8 / 6 | **10 / 12** | `TabStyle::GetTopCornerRadius/GetBottomCornerRadius` |
 | 标题内距 | 12 / 4 | **8 / 4** | `TAB_PRE_TITLE_PADDING` / `TAB_AFTER_TITLE_PADDING` |

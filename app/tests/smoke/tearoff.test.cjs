@@ -908,3 +908,59 @@ test('实时拖出：拖动中关闭源窗口，跟随窗口留下但不置顶�
     await server.close()
   }
 })
+
+/**
+ * 跟随窗口**先**关（2026-12-05 审计 P2）。
+ *
+ * 拖动收尾原本只处理"源窗口关闭"这一侧：用户把跟随窗口关掉（或它崩了）之后，
+ * `pointerup` / `pointercancel` 不会再到达，`dragFollow` 于是永久非空——
+ * 之后**每一次**合法拖出都被 `invalid-command` 拒掉，用户体感是"拖出坏了，只能重启"。
+ */
+test('实时拖出：拖动中关闭跟随窗口，会话被清掉且后续拖出还能用', { timeout: 180_000 }, async () => {
+  const server = await startFixtureServer({ '/one': page('ONE'), '/two': page('TWO') })
+  const { app, shell, close } = await launchApp()
+  try {
+    const { oneId } = await twoTabs(server, shell)
+    const handle = await app.browserWindow(shell)
+    const bounds = await handle.evaluate((window) => window.getBounds())
+    const detached = await shell.evaluate(({ id, x, y }) =>
+      window.baoBrowser.run({ type: 'drag-detach', id, screenX: x, screenY: y }),
+    { id: oneId, x: bounds.x + bounds.width + 300, y: bounds.y + 80 })
+    assert.equal(detached.ok, true, `拖出失败：${detached.code ?? ''}`)
+
+    const follow = await waitFor(async () => {
+      for (const candidate of await shellPages(app)) {
+        if (candidate === shell) continue
+        const result = await candidate.evaluate(() => window.baoBrowser.run({ type: 'snapshot' })).catch(() => null)
+        if (result?.state?.tabs?.some((tab) => tab.id === oneId)) return candidate
+      }
+      return null
+    }, { message: '跟随窗口没有接管被拖出的标签' })
+
+    // 反过来：关掉**跟随**窗口。标签跟着它一起没了，但会话必须被清掉。
+    const followHandle = await app.browserWindow(follow)
+    await followHandle.evaluate((window) => window.close())
+    await waitFor(async () => (await dragSessionOf(app)) === null ? true : null,
+      { message: '跟随窗口关闭后拖动会话没有被清掉（后续拖出会一直被拒）' })
+
+    /**
+     * 正向对照：紧接着再审一次拖出请求。
+     *
+     * 此时源窗口只剩一个标签，所以它**必然**被 `tearoff-last-tab` 拒——这正是我们要的：
+     * 被"窗口只有最后一个标签"拒，说明会话已经清掉了；如果僵尸会话还在，拒的理由会是
+     * `invalid-command`（`dragFollow || dragFollowStarting` 非空）。用错误码区分两者，
+     * 不需要再造一个能真拖出去的窗口还把用例拖长。
+     */
+    const remaining = (await snapshotOf(shell)).tabs
+    assert.equal(remaining.length, 1, '关掉跟随窗口后源窗口应当只剩一个标签')
+    const again = await shell.evaluate(({ id, x, y }) =>
+      window.baoBrowser.run({ type: 'drag-detach', id, screenX: x, screenY: y }),
+    { id: remaining[0].id, x: bounds.x + bounds.width + 300, y: bounds.y + 80 })
+    assert.equal(again.ok, false)
+    assert.equal(again.code, 'tearoff-last-tab',
+      `清掉僵尸会话后，拖出请求被拒的理由不对（${again.code}）：若为 invalid-command 说明会话仍卡着`)
+  } finally {
+    await close()
+    await server.close()
+  }
+})

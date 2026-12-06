@@ -180,3 +180,78 @@ test('历史记录：完整页可继续读取超过首页的记录', { timeout: 
     await close()
   }
 })
+
+/**
+ * 全量删除必须**总是**确认（2026-12-05 审计 P1）。
+ *
+ * 旧实现用 `entries.value.length` 决定要不再问一句，而 `entries` 是**当前搜索结果**：
+ * 搜索一个不存在的词 → 列表为空 → 点「清除浏览数据」一句不问就删掉整库。
+ *
+ * `window.confirm` 在冒烟里弹不出来（Playwright 也接不到 Electron 的同步 confirm），
+ * 所以这里把它换成一个**记录调用并返回 false** 的桩：判据是「点了清除之后有没有问」，
+ * 以及「用户点了取消，库里是否一条没少」。这比断言"库被清空"更接近缺陷本身。
+ */
+test('历史记录：搜索无结果时点清除也必须确认，取消后一条不删', { timeout: 120_000 }, async () => {
+  const { app, shell, profilePath, close } = await launchApp()
+  try {
+    const db = new DatabaseSync(join(profilePath, 'db', 'browser.sqlite3'), { timeout: 2_000 })
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      const insertUrl = db.prepare(
+        'INSERT INTO history_urls(url, title, visit_count, typed_count, last_visit_at) VALUES(?, ?, 1, 0, ?)')
+      const insertVisit = db.prepare('INSERT INTO history_visits(url_id, visited_at) VALUES(?, ?)')
+      const visitedAt = Date.now() - 5_000
+      const inserted = insertUrl.run('https://kept.example/', '保留的页面', visitedAt)
+      insertVisit.run(inserted.lastInsertRowid, visitedAt)
+      db.exec('COMMIT')
+    } finally {
+      db.close()
+    }
+
+    await waitFor(async () => {
+      const result = await shell.evaluate(() => window.baoHistory.query({ limit: 10 }))
+      return result.entries.some((entry) => entry.url.includes('kept.example')) ? true : null
+    }, { message: '历史没有入库（前置条件不成立）' })
+
+    // 打开完整历史页（Ctrl+H），并搜索一个**没有结果**的词。
+    await pressShortcut(app, 'h', ['control'])
+    await waitFor(() => internalUrlOf(app, 'bao://history/'), { message: 'Ctrl+H 没有打开 bao://history/' })
+    await waitFor(() => internalEval(app, 'bao://history/', `(() => {
+      const input = document.querySelector('.history-search input')
+      if (!input) return false
+      input.value = '绝对搜不到的词'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    })()`), { message: '历史页没有搜索框' })
+    await waitFor(() => internalEval(app, 'bao://history/', `(() => {
+      const empty = document.querySelector('.history-empty')
+      return empty && empty.textContent.includes('没有匹配') ? true : null
+    })()`), { message: '搜索无结果的空状态没有出现（前置条件不成立）' })
+
+    // 装一个"问了但用户点取消"的 confirm 桩，然后点清除。
+    await internalEval(app, 'bao://history/', `(() => {
+      window.__baoConfirmCalls = []
+      window.confirm = (message) => { window.__baoConfirmCalls.push(message); return false }
+      return true
+    })()`)
+    const clicked = await internalEval(app, 'bao://history/', `(() => {
+      const button = document.querySelector('.history-actions button[aria-label="清除浏览数据"]')
+      if (!button) return false
+      button.click()
+      return true
+    })()`)
+    assert.equal(clicked, true, '历史页里没有「清除浏览数据」按钮')
+    const calls = await waitFor(async () => {
+      const value = await internalEval(app, 'bao://history/', `window.__baoConfirmCalls.length`)
+      return value > 0 ? value : null
+    }, { message: '列表为空时点「清除浏览数据」**没有确认**就直接清了（审计 P1）' }).catch(() => 0)
+    assert.ok(calls > 0, '列表为空时点「清除浏览数据」没有确认就清了整库')
+
+    // 取消之后库里必须一条没少。
+    const stillThere = await shell.evaluate(() => window.baoHistory.query({ limit: 10 }))
+    assert.ok(stillThere.entries.some((entry) => entry.url.includes('kept.example')),
+      '确认框点了取消，历史却被清掉了')
+  } finally {
+    await close()
+  }
+})

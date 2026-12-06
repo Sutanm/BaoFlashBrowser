@@ -41,7 +41,7 @@ import { controllers, refreshAllWindows } from './browser-window/controllers'
 import { createEngineSwitch } from './browser-window/engine-switch'
 import { createWindowFavicons, faviconProjection } from './browser-window/favicons'
 import { currentTheme, fail, nextNoticeId, safe } from './browser-window/helpers'
-import { createInternalUi, expandedProjection } from './browser-window/internal-ui'
+import { bookmarkUpdateFailure, createInternalUi, expandedProjection } from './browser-window/internal-ui'
 import { recordClosedSessionWindow, releaseSessionHold, scheduleSessionSave, sessionIsQuitting, setSessionRestorePending } from './browser-window/session'
 import { authorizeShellCommand, toCapabilityInvocation, uiContext } from './browser-window/shell-commands'
 import { createTabTransfer, injectAdoptFault } from './browser-window/tearoff'
@@ -112,7 +112,20 @@ const capabilityCalls = new CapabilityCallLog()
 /** 全局标签 ID 序列：跨窗口唯一（架构 §3「每个标签有稳定业务 ID」）。 */
 let nextTabId = 1
 
-const { tearOffTab, runDragFollow, onSourceClosed, traceDragFollow, diagnostics } = createTabTransfer(createBrowserWindow)
+/**
+ * DevTools 摘挂自愈的监听登记：**进程级**一张表，键是 `webContents.id`。
+ *
+ * 为什么不能放在窗口自己的闭包里（2026-12-05 审计 P2）：监听器挂在 WebContents 上，
+ * 标签跨窗口移交时跟着走，但解绑函数记在**建窗时的那个窗口**的表里。`adoptTab()` 去新
+ * 窗口的表里查，什么也查不到，于是源窗口那份监听永远不被摘掉：同一次 `devtools-opened`
+ * 有两个窗口各自跑一遍，源窗口那个还会在校验归属前一拍重置自己的定时器。
+ * 进程级单例让"后绑定的一方摘掉前一份"这件事与窗口无关。
+ *
+ * `owner` 是**最后**装这条监听的那个窗口：关窗时只摘自己装的，别去摘已经移交出去的那份。
+ */
+const devToolsSurfaceDisposers = new Map<number, { owner: WindowController; dispose: () => void }>()
+
+const { tearOffTab, runDragFollow, onWindowClosed, traceDragFollow, diagnostics } = createTabTransfer(createBrowserWindow)
 
 /**
  * 解析 window.open 的 features（归档审计 P2：「弹窗窗口固定 1024×768」）。
@@ -792,8 +805,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   const { applyFavicon, ensureBookmarkFavicons } = createWindowFavicons(pageSession, publish, bindingOf, navigationOf)
-  /** 每个页面视图的 DevTools 摘挂绑定（`contents.id → 解绑`）：重复绑定前先摘掉旧的。 */
-  const devToolsSurfaceBindings = new Map<number, () => void>()
+  /** 本窗口给视图装过的 DevTools 摘挂绑定（只记本窗口装的，解绑走进程级表）。 */
+  const devToolsSurfaceBindings = new Set<number>()
   /**
    * 合并同一窗口内的连续触发：`devtools-opened` 在 Electron 里**可能连发两次**
    * （2026-11-28 实测同一次打开打出两行 `opened` 日志），而每次刷新都要摘挂视图 + 还焦点，
@@ -836,8 +849,13 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
      * 唯一能定论的办法就是"开/关它各测一次"。默认不设，生产行为不变。
      */
     if (process.env.BAO_NO_DEVTOOLS_SURFACE_REFRESH === '1') return
-    // 同一视图可能被绑定多次（`bind` 之后又跨窗口 `adoptTab`）：先摘掉旧的一对监听器。
-    devToolsSurfaceBindings.get(contents.id)?.()
+    /**
+     * 同一视图可能被绑定多次（`bind` 之后又跨窗口 `adoptTab`）：先摘掉旧的一对监听器。
+     *
+     * 检索走**进程级**表（`devToolsSurfaceDisposers`），所以"旧的那一对"哪怕是别的窗口
+     * 装的也能摘掉——这正是跨窗移交后旧监听仍在跑的那个缺陷（2026-12-05 审计 P2）。
+     */
+    devToolsSurfaceDisposers.get(contents.id)?.dispose()
     /**
      * 这一拍还该不该由本窗口代劳：视图/归属/账本/窗口都还在，且标签仍是活动标签。
      *
@@ -849,6 +867,14 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       tab === active && !contents.isDestroyed() && !window.isDestroyed()
 
     const schedule = (reason: string): void => {
+      /**
+       * **先判归属再动定时器**（2026-12-05 审计 P2）。
+       *
+       * 旧实现在这里无条件清掉本窗口的 `refreshTimer`：一个已经不属于本窗口的标签（摘除
+       * 待接管 / 已移交）只要触发一次 `devtools-opened`，就会把**本窗口另一个合法标签**
+       * 排好的那一拍撤掉。归属不对时连定时器都不该碰。
+       */
+      if (!owns()) return
       if (refreshTimer) clearTimeout(refreshTimer)
       refreshTimer = setTimeout(() => {
         refreshTimer = undefined
@@ -883,9 +909,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const dispose = (): void => {
       contents.off('devtools-opened', onOpened)
       contents.off('devtools-closed', onClosed)
-      if (devToolsSurfaceBindings.get(contents.id) === dispose) devToolsSurfaceBindings.delete(contents.id)
+      devToolsSurfaceBindings.delete(contents.id)
+      if (devToolsSurfaceDisposers.get(contents.id)?.dispose === dispose) devToolsSurfaceDisposers.delete(contents.id)
     }
-    devToolsSurfaceBindings.set(contents.id, dispose)
+    devToolsSurfaceBindings.add(contents.id)
+    devToolsSurfaceDisposers.set(contents.id, { owner: controller, dispose })
     // 视图销毁（关标签、引擎切换取消、窗口关闭）时把登记摘掉，避免 map 随会话无限增长。
     contents.once('destroyed', dispose)
     contents.on('devtools-opened', onOpened)
@@ -1483,7 +1511,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   const flashPresence = new FlashPresenceCache()
 
   function flashContentOf(tab: Tab, contents: WebContents): Promise<boolean> {
-    return detectFlashContent({
+    const probe = detectFlashContent({
       tabId: tab.id,
       binding: bindingOf(tab),
       cache: flashPresence,
@@ -1496,10 +1524,32 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         }
       }
     })
+    /**
+     * 冒烟专用旁路：把跨帧探测的结果**延后**交付。
+     *
+     * 这条竞态的时间窗（摘除标签 → 目标窗口接管）在真机上只有几十毫秒，而探测本身是
+     * `executeJavaScript` 的往返——用例不可能稳定地"正好卡在中间"。用
+     * `BAO_DISCARD_PROBE_DELAY_MS` 把结果按住，就能确定性地在窗口内做跨窗移交、
+     * 再放行那次探测。默认不设，生产行为完全不变。
+     */
+    const delay = Number(process.env.BAO_DISCARD_PROBE_DELAY_MS ?? 0)
+    if (!Number.isFinite(delay) || delay <= 0) return probe
+    return probe.then((hit) => new Promise<boolean>((done) => setTimeout(() => done(hit), delay)))
   }
 
   /** 让标签进入休眠：销毁它的视图（省掉一整个渲染进程），只保留元数据。 */
   function discardTab(tab: Tab): void {
+    /**
+     * 第二道闸：**销毁是不可逆的**，所以在这里再核一次归属（2026-12-05 审计 P1）。
+     *
+     * `discardVerdict()` 已经挡住"探测期间被摘除/移交"的那一路，但这条函数的破坏性太强，
+     * 不能只靠调用方纪律——只要标签已经不属于本窗口（摘除待接管、已移交、已被移除），
+     * 就绝不能把它的视图关掉。
+     */
+    if (tab.host !== controller || !tabs.includes(tab)) {
+      traceDiscard(`tab=${tab.id} 跳过休眠：标签不属于本窗口`)
+      return
+    }
     cancelEngineSwitch(tab)
     const view = tab.view
     if (!view) return
@@ -1586,6 +1636,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     | 'no-background-since'
     | 'ttl'
     | 'navigated'
+    /** 标签已经不属于本窗口了（摘除待接管 / 已移交别处）。 */
+    | 'detached'
 
   /**
    * 休眠资格的**唯一**判据（2026-11-28 审计 P2）。
@@ -1601,6 +1653,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   function discardVerdict(tab: Tab, contents: WebContents | undefined, now: number): DiscardRefusal | undefined {
     if (closing || closeRequested || window.isDestroyed()) return 'closing'
     if (currentSettings().tabDiscard === 'never') return 'discard-off'
+    /**
+     * **归属判定必须在这里，不能只比视图**（2026-12-05 审计 P1）。
+     *
+     * `detachTab()` 先把标签从 `tabs` 摘掉、`tab.host` 置空，**保留** `view` 与
+     * `WebContents`，然后目标窗口在异步间隙里 `adoptTab()`。跨窗移交**不递增 binding**
+     * （身份与代际都不变），所以仅凭 `tab.view?.webContents === contents` 判不出这段窗口：
+     * 源窗口在探测返回后仍会走 `discardTab()`，把「已经属于另一个窗口」的页面销毁，
+     * 用户看到的是拖出去之后页面被重载（Flash 游戏进度直接丢失）。
+     *
+     * 判据用**现解析**的宿主与成员关系：标签必须仍在本窗口的 `tabs` 里、`host` 仍是本窗口。
+     */
+    if (tab.host !== controller || !tabs.includes(tab)) return 'detached'
     // 视图被重建/移交（`tab.view` 换人）时，手上这个 contents 已经不是该睡的那个。
     if (!contents || tab.view?.webContents !== contents) return 'replaced'
     if (tab === active) return 'active'
@@ -1660,6 +1724,10 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         // ADR-0004 硬门禁②：含 Flash 内容的标签永不自动休眠。
         // 只有**真要睡**的标签才付这次跨帧探测：探测放在 TTL 之后，才不会被"早期阴性"骗过
         // （页面可以在首次探测之后才插入播放器）。阳性结果由绑定代际粘住。
+        //
+        // 这一行是**时序证据**（`BAO_DISCARD_TRACE`）：探测是异步的，探针在飞的那段时间里
+        // 标签可能被摘除/移交，跨窗休眠竞态的用例靠它判断"现在正在探谁"。
+        traceDiscard(`tab=${tab.id} 开始 Flash 探测`)
         if (await flashContentOf(tab, contents)) {
           noteDiscardBlocked(tab, 'flash-content', ` url=${safe(() => contents.getURL(), '')}`)
           continue
@@ -2709,13 +2777,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         if (outcome !== 'ok') {
           // 分清楚「哪里不对」：一次提交三个字段时，"整体失败"必须能被用户理解成
           // "什么都没改" + 具体原因（2026-11-28 审计 P1）。
-          return fail(outcome === 'placement'
-            ? 'bookmark-placement'
-            : outcome === 'invalid-url'
-              ? 'bookmark-url-kind'
-              : outcome === 'invalid-title'
-                ? 'invalid-command'
-                : 'bookmark-save-failed')
+          // 映射函数与管理页共用一处（`bookmarkUpdateFailure`），避免两边各写一份后走偏。
+          return fail(bookmarkUpdateFailure(outcome))
         }
         publishBookmarks()
         break
@@ -2953,10 +3016,23 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     clearInterval(mainLagTimer)
     stopHeartbeat()
     closing = true
-    onSourceClosed(controller)
+    onWindowClosed(controller)
     controllers.delete(shellContentsId)
     overlays.dispose()
     nativeTheme.off('updated', onNativeThemeUpdated)
+    /**
+     * DevTools 自愈的监听解绑：本窗口装过的那些必须显式摘掉。
+     *
+     * 它们挂在 WebContents 上，窗口关了但 WebContents 的 `destroyed` 未必立刻到（拖出中的
+     * 标签还会活到新窗口里）——不摘就会留下"闭包持有已销毁窗口"的监听，`owns()` 只能挡行为、
+     * 挡不住泄漏（2026-12-05 审计 P2）。
+     */
+    for (const contentsId of devToolsSurfaceBindings) {
+      // 只摘**本窗口装的**那一条：移交出去的已经被新窗口重新绑定，那份登记归新窗口。
+      const entry = devToolsSurfaceDisposers.get(contentsId)
+      if (entry?.owner === controller) entry.dispose()
+    }
+    devToolsSurfaceBindings.clear()
     for (const tab of tabs) {
       cancelEngineSwitch(tab)
       tabRegistry.close(tab.id)

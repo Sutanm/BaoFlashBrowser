@@ -124,7 +124,14 @@ async function remove(entry: HistoryEntry): Promise<void> {
 }
 
 async function clearAll(): Promise<void> {
-  if (entries.value.length && !window.confirm('要清除全部浏览历史记录吗？')) return
+  /**
+   * 全量删除**永远**要确认（2026-12-05 审计 P1）。
+   *
+   * 旧写法用 `entries.value.length` 决定要不要问，而 `entries` 是**当前搜索结果**：
+   * 搜索无结果时列表为空 → 一句不问就删掉了整库历史。主进程的 `clear` 清的是全库、不是
+   * 筛选结果，所以"列表空"与"库为空"是两件事，不能用前者代替后者。
+   */
+  if (!window.confirm('要清除全部浏览历史记录吗？')) return
   if (!await window.baoHistory.clear()) {
     status.value = '历史记录存储不可用'
     return
@@ -146,7 +153,16 @@ watch(query, () => {
 })
 
 onMounted(() => {
-  void load(true)
+  /**
+   * **按需查询**（2026-12-05 审计 P2）：飞窗里的各页用 `v-show` 常驻挂载，宿主预热
+   * （`overlay.prewarm=always`）会在窗口还没显示、用户没点任何东西时就把这些组件挂出来。
+   * 旧实现在 `onMounted` 里无条件 `load()`，于是"预热一次"就等于"提前查一遍历史库"——
+   * 带上图标物化时这是一笔白付的开销，而且没有任何画面收益（列表还不可见）。
+   *
+   * 现在只在这一页真的被打开时才查：`paused` 由宿主按 `active && view === 'history'` 给。
+   * 完整页（`mode === 'page'`）没有这个维度，照旧立即加载。
+   */
+  if (props.mode === 'page' || !props.paused) void load(true)
   if (props.mode === 'flyout') {
     detach = window.baoOverlay.subscribe((event) => {
       if (event.type === 'quick-opened' && event.view === 'history') void load(true)
@@ -154,6 +170,11 @@ onMounted(() => {
     resize = new ResizeObserver(measure)
     if (root.value) resize.observe(root.value)
   }
+})
+
+/** 从隐藏变为可见时补一次查询（预热/上一次打开留下的空列表都要在这里补上）。 */
+watch(() => props.paused, (paused) => {
+  if (!paused && entries.value.length === 0 && !loading.value) void load(true)
 })
 
 onBeforeUnmount(() => {

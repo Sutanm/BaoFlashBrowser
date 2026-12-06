@@ -3,8 +3,10 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { readFileSync } from 'node:fs'
 import { resolveNavigation, sameDocument } from '../address'
 import type { BrowserResult } from '../../shared/browser'
+import type { BrowserFailureCode } from '../../shared/browser'
 import * as engineRules from '../engine-rules'
 import { bookmarkNodes, bookmarksExpanded, createBookmarkFolderData, historyUrlData, importBookmarksData, moveBookmarkData, removeBookmarkData, setBookmarksExpanded, setSetting, settings as currentSettings, storageStatus, updateBookmarkData } from '../storage'
+import type { BookmarkUpdateResult } from '../storage'
 import { BOOKMARK_BAR_ROOT, expandedIds } from '../../shared/bookmarks'
 import { decodeBookmarkFile } from '../../shared/bookmark-import'
 import { isFavoritesUrl, isHistoryUrl, isNewTabUrl, isSettingsUrl } from '../internal-pages'
@@ -31,6 +33,20 @@ export function expandedProjection(): string[] | undefined {
   if (!stored) return undefined
   const folders = bookmarkNodes().filter((node) => node.kind === 'folder')
   return expandedIds(new Set(stored), folders)
+}
+
+/**
+ * 收藏更新失败原因 → 稳定错误码。
+ *
+ * 命令通道（外壳/编辑气泡）与管理页（`bao://favorites`）**必须用同一套映射**：两处各写一份
+ * 就会有一处把失败报成成功——2026-12-05 审计 P2 抓到的正是管理页那条还按布尔判。
+ */
+export function bookmarkUpdateFailure(outcome: BookmarkUpdateResult): BrowserFailureCode {
+  if (outcome === 'placement') return 'bookmark-placement'
+  if (outcome === 'invalid-url') return 'bookmark-url-kind'
+  if (outcome === 'invalid-title') return 'invalid-command'
+  if (outcome === 'unavailable') return 'storage-unavailable'
+  return 'bookmark-save-failed'
 }
 
 interface InternalUiHost {
@@ -208,7 +224,15 @@ export function createInternalUi({
       case 'rename': {
         if (!id) return { ok: false, code: 'invalid-command' }
         if (!title.trim()) return { ok: false, code: 'invalid-command' }
-        if (!updateBookmarkData(id, { title })) return { ok: false, code: 'bookmark-save-failed' }
+        /**
+         * **按字符串状态判**（2026-12-05 审计 P2）：`updateBookmarkData()` 早先返回布尔，
+         * 审计之后收敛成 `'ok' | 'placement' | 'invalid-url' | 'invalid-title' | 'unavailable'`。
+         * 这里还留在 `if (!updateBookmarkData(...))`，而**任何非空字符串都是真值**——
+         * `'unavailable'`、`'invalid-title'` 也会被当成成功，回 `{ ok: true }` 给界面。
+         * 现在把失败原因原样翻译成稳定错误码（与命令通道那一份逐条对应）。
+         */
+        const outcome = updateBookmarkData(id, { title })
+        if (outcome !== 'ok') return { ok: false, code: bookmarkUpdateFailure(outcome) }
         publishBookmarks()
         return { ok: true, snapshot: favoritesSnapshot() }
       }

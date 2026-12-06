@@ -1633,7 +1633,14 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   min-width: var(--tab-min-width);
   width: var(--tab-width);
   height: var(--tab-height);
-  padding-inline-end: var(--space-xs);
+  /*
+   * 左右内距 = Chromium 的 `GetContentsInsets()` 水平值 20（底角 12 + `TAB_HORIZONTAL_PADDING` 8）。
+   *
+   * 这个值必须 > 压盖 18，否则标签自己的内容（关闭按钮）会钻到右邻身下被盖住。
+   * 原来写的是 `padding-inline-end: var(--space-xs)`（4），压盖一加就实测被盖 13.33 px。
+   * 现在改成左右各 20，关闭按钮贴 `padding box` 右缘，距离盒子右缘还有 20 > 18 的余量。
+   */
+  padding-inline: var(--tab-inset);
   border: var(--shell-stroke) solid transparent;
   border-bottom: 0;
   border-radius: var(--tab-radius) var(--tab-radius) 0 0;
@@ -1641,12 +1648,35 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   font-size: var(--size-caption);
 }
 
+/*
+ * 压盖：把每个标签（第一个除外）左移 18，于是相邻标签的**步进** = 256 − 18 = 238。
+ *
+ * 盒子宽度一点没变 —— 变的是间距。两个 12 宽的底脚在 6 宽的缺口里咬合（见
+ * `tokens.css` 的 `--tab-overlap`），底边因此连成一条线，选中态的外扩轮廓也正好
+ * 盖住左右各 6。
+ *
+ * 为什么不改 `--tab-width` 而是加负外边距：`--tab-width` 同时是**盒宽**，画脚的
+ * `--tab-foot`（12）与 `calc(100% - …)` 都按盒子算；改窄会让脚缩、顶部圆弧错位。
+ * Chromium 也是分开的：`GetStandardWidth()` 给盒宽、`GetTabOverlap()` 给步进。
+ */
+.tab + .tab { margin-inline-start: calc(-1 * var(--tab-overlap)); }
+
 .tab:hover { background: var(--surface-hover); }
 
-/* 标签之间的小竖线：选中/悬停时让位（Edge、Chrome 同款处理） */
+/*
+ * 标签之间的小竖线：选中/悬停时让位（Edge、Chrome 同款处理）。
+ *
+ * 位置跟压盖走：这条线是**本标签的 leading separator**，Chromium 把它画在标签框
+ * 内、x = 底角(12) − 右留白(2) − 线宽(2) = 8（`horizontal_tab_style_views.cc:492`
+ * 的 `GetSeparatorBounds`）。压盖之后本标签的左缘正好压在左邻的右底脚上，所以
+ * 8 这个内缩值把线送进两个底脚咬合的那 6 宽缺口中央 —— 视觉上就是"分界"，而不是
+ * 贴在某个盒子的边上。
+ *
+ * 不能再用 `left: -0.5px`：那是"两盒相切"时代的写法，压盖之后它会跑到左邻身上去。
+ */
 .tab-separator {
   position: absolute;
-  left: -0.5px;
+  left: var(--tab-separator-inset);
   top: 50%;
   translate: 0 -50%;
   width: 1px;
@@ -1694,7 +1724,18 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 
   position: absolute;
   z-index: -1;
-  inset: calc(-1 * var(--shell-stroke)) calc(-1 * (var(--tab-foot) + var(--shell-stroke))) 0;
+  /*
+   * 只向上外扩 1px（描边），左右**不出盒子**。
+   *
+   * 出处：Chromium 的标签路径整体画在 view bounds 之内 —— `tab_left = left + extension`、
+   * `tab_right = right - extension`（`horizontal_tab_style_views.cc:198-203`），其中
+   * `extension` 就是底角 12。也就是说那两个 12 宽的"底脚"是**从盒宽里占的**，不是画到
+   * 盒子外面（这正是 `GetStandardWidth = kTabWidth(232) + 2×12` 的由来）。
+   *
+   * 原来是 `inset: -1px calc(-1*(12px+1px)) 0`，左右各外扩 12 —— 压盖一加，多出来的
+   * 12 就正好盖住左邻的关闭按钮（实测第 3 个标签被盖 10.33 px）。现在收回盒内。
+   */
+  inset: calc(-1 * var(--shell-stroke)) 0 0;
   pointer-events: none;
   background: var(--tab-outline, var(--stroke-divider));
   content: "";
@@ -1719,13 +1760,21 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 .tab-title {
   display: flex;
   align-items: center;
+  /*
+   * 图标与标题的间距：Chromium 的 `TAB_PRE_TITLE_PADDING` = 8，是「图标右缘 → 标题左缘」
+   * 的距离（`tab.cc:612` 的 `after_favicon`）。放在 flex 的 gap 上正好等价。
+   */
   gap: var(--space-s);
   flex: 1;
   min-width: 0;
   height: 100%;
   text-align: start;
-  /* Chromium：标题左内距 `TAB_PRE_TITLE_PADDING` = 8、右 `TAB_AFTER_TITLE_PADDING` = 4。 */
-  padding: 0 var(--space-xs) 0 var(--space-s);
+  /*
+   * 水平内距不再在这里给：左右各 20 的外框内距已经由 `.tab` 的 `padding-inline` 提供，
+   * 也就是 Chromium 的 `GetContentsInsets()`（底角 12 + 8）。这里再加一层会让内容
+   * 右移，关闭按钮离盒子边缘超过 20 —— 那就跟压盖 18 的对齐关系脱节了。
+   */
+  padding: 0;
   border-radius: var(--tab-radius) 0 0 0;
 }
 

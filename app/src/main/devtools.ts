@@ -150,7 +150,13 @@ function dockModeForOpen(side: DockSide): DockSide {
  */
 const observedSides = new Map<string, DockSide>()
 
-/** 从 DevTools 的播报文本里认停靠侧（中英文都含 right/left/bottom 这几个词）。 */
+/**
+ * 从 DevTools 的播报文本里认停靠侧（中英文都含 right/left/bottom 这几个词）。
+ *
+ * 只作为 `READ_DOCK_SIDE_SCRIPT` 的**兜底**判据：156 的文档 `innerText` 开头是 CSS，
+ * 真正可靠的是 `document.body` 上的 dock 类名。留在这里是因为早期 142 前端确实只有文案
+ * 可靠，而且单元层可以直接测这两个纯函数。
+ */
 function sideOfAnnouncement(text: string): DockSide | undefined {
   if (/取消停靠|undocked/i.test(text)) return undefined
   if (/\bright\b|至right/i.test(text)) return 'right'
@@ -162,14 +168,38 @@ function sideOfAnnouncement(text: string): DockSide | undefined {
 /** 关闭前的读取与"正在关闭"标记：连按 F12 时避免重复读写。 */
 const closingSides = new WeakSet<WebContents>()
 
-/** 关掉 DevTools 之前先把当前停靠侧记下来（读不到就退回偏好文件，见 `observedSides` 的说明）。 */
+/**
+ * 读出 DevTools 前端**自称**的停靠侧（只用于诊断日志，不写回记忆值）。
+ *
+ * 为什么不能用它决定"关掉重开用哪一侧"（2026-12-05 实测）：Electron 的
+ * `InspectorFrontendHost.setIsDocked` 只有**布尔**参数（`inspectable_web_contents.cc:785`
+ * `SetIsDocked(callback, docked)`），停靠侧根本不在那条通道上。156 的 DevTools 前端按下
+ * 自己的"切换停靠侧"快捷键后，**只会改它自己的状态与播报文本，面板并不会移动**（实测连续
+ * 按 8 次，页面视口一直在 1100×375 与 1100×375 之间不变，只有 body 类名与播报在
+ * `right` / `bottom` 之间来回）。
+ *
+ * 旧实现拿这段播报当权威去覆盖记忆值，于是用户按过 DevTools 里的切侧之后，关闭再打开会被
+ * 带去一个**它其实没停过**的侧——正是"设成右侧关闭再开又变成下侧"这一类报告的另一半。
+ * 现在只在关闭时读一次、写进诊断日志，记忆值以"我们实际用哪一侧打开的"为准。
+ */
+const READ_DOCK_SIDE_SCRIPT = `(() => {
+  const text = document.body ? String(document.body.innerText || '') : ''
+  if (/取消停靠|undocked/i.test(text)) return 'undocked'
+  const match = /(?:已停靠至|docked to)\\s*(left|right|bottom)/i.exec(text)
+  return match ? match[1].toLowerCase() : ''
+})()`
+
+/**
+ * 关掉 DevTools 之前读一次前端的说法（诊断 + 兜底）。
+ *
+ * 记忆值在**打开时**就已经记下（见 `togglePageDevTools`），这里只在"读到的侧与记忆值一致"
+ * 时保持不变、不一致时**不覆盖**：前端可能报出一个它无法真正应用的侧（见
+ * `READ_DOCK_SIDE_SCRIPT` 的说明）。
+ */
 function closeAfterRemembering(contents: WebContents, front: WebContents | null): void {
   if (closingSides.has(contents)) return
   closingSides.add(contents)
-  // 当前前端实例即将销毁：先丢弃旧的运行期观测值，避免原生 X 关闭或
-  // 读不到播报文本时把上一次运行的侧永久覆盖分区 Preferences。
   const partition = sessionPartition(contents.session) ?? ''
-  observedSides.delete(partition)
   const done = (): void => {
     closingSides.delete(contents)
     if (!contents.isDestroyed() && contents.isDevToolsOpened()) contents.closeDevTools()
@@ -178,14 +208,17 @@ function closeAfterRemembering(contents: WebContents, front: WebContents | null)
     done()
     return
   }
-  void front.executeJavaScript(
-    'JSON.stringify((document.body ? document.body.innerText : "").trim().slice(0, 80))', true)
+  void front.executeJavaScript(READ_DOCK_SIDE_SCRIPT, true)
     .then((raw: unknown) => {
-      const text = typeof raw === 'string' ? raw : ''
-      const side = sideOfAnnouncement(text)
-      if (side) observedSides.set(sessionPartition(contents.session) ?? '', side)
+      const announced = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+      const remembered = observedSides.get(partition)
+      if (announced && remembered && announced !== remembered) {
+        // 不覆盖：前端能播报一个它自己应用不了的侧（上面解释过）。
+        console.info(`[devtools] 前端播报 ${announced}，与实际打开侧 ${remembered} 不一致；沿用实际侧`)
+      }
+      if (announced === 'undocked') observedSides.delete(partition)
     })
-    .catch(() => { /* 读不到就算了，下一次按偏好文件走 */ })
+    .catch(() => { /* 读不到就保留打开时的记忆值 */ })
     .then(done)
 }
 
@@ -204,6 +237,15 @@ export function togglePageDevTools(contents: WebContents): void {
   }
   const partition = sessionPartition(contents.session) ?? ''
   const side = observedSides.get(partition) ?? desiredSide(readPrefs(contents.session).dockState)
+  /**
+   * 打开这一侧的同时把它记进本次运行的观测值。
+   *
+   * 为什么在这里就记（2026-12-05）：关闭那一刻的读取依赖 DevTools 前端**还活着**并且
+   * 报出了播报文本；那条路在"原生 X 关闭""前端重载中"等情况下读不到。记住"我们是用哪一侧
+   * 打开的"是零成本、且与用户此刻看到的一致——这样「关掉重开沿用同一侧」不再取决于一次
+   * 跨进程脚本能否成功。
+   */
+  observedSides.set(partition, side)
   contents.openDevTools({ mode: dockModeForOpen(side) })
 }
 

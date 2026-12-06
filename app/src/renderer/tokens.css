@@ -26,6 +26,37 @@
   --tab-width: 256px;
   --tab-min-width: 88px;
   --tab-foot: 12px;
+  /*
+   * 标签**压盖**：相邻标签在水平方向上互相压住 18，所以每个标签的**步进**是
+   * `宽 − 压盖` = 238，而不是 256。
+   *
+   * 出处 `chrome/browser/ui/tabs/tab_style.cc`：
+   *   GetTabOverlap() = 2 × 底角(12) − (分隔线 2 + 左右留白 2×2) = 24 − 6 = 18
+   * 布局时每个标签都要减（`tab_strip_layout.cc:155` `next_x += tab_width - GetTabOverlap()`），
+   * 单元测试钉的就是"宽 256 256 256 / 位置 0 238 476"（`tab_strip_layout_unittest.cc:154`）。
+   *
+   * 2026-12-06 之前的坑：只抄了 `GetStandardWidth` = 232 + 2×12 = 256，漏了这条 ——
+   * 标签看起来"宽度对了"，实际每对相邻标签多占 18，同样窗宽少放一个标签。
+   */
+  --tab-overlap: 18px;
+  /*
+   * 内容内距（左右）：Chromium 的 `GetContentsInsets()` 水平方向是
+   * 底角(12) + `TAB_HORIZONTAL_PADDING`(8) = **20**（`tab_style.cc:304`）。
+   *
+   * 这个 20 必须**大于**压盖的 18 —— Chromium 靠这条保证"标签自己的内容永远钻不进
+   * 右邻身下"：关闭按钮贴 `contents_rect.right()`（`tab.cc:536`），而右邻的左缘在
+   * 盒子右缘 − 18 处，20 > 18 就还剩 2 的余量。
+   *
+   * 我们原来是 `padding-inline-end: var(--space-xs)` = 4，压盖一加，关闭按钮就被右邻
+   * 盖掉 13.33 px（实测 `occludedBy`，× 只剩一半）。所以这里必须一起改成 20。
+   */
+  --tab-inset: 20px;
+  /*
+   * 分隔线的水平内缩：Chromium 的 leading separator 画在标签**框内**，x =
+   * 底角(12) − 右留白(2) − 线宽(2) = 8（`horizontal_tab_style_views.cc:492`），
+   * 正好落在两个底脚咬合的那 6 宽缺口中央。不跟着压盖走的话，中线会整体偏左 18。
+   */
+  --tab-separator-inset: 8px;
   --new-tab-button-size: 28px;
   --nav-gap: var(--space-xs);
   --toolbar-button-size: 34px;

@@ -308,11 +308,22 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
       webContents.fromId(id).executeJavaScript('innerWidth'), pageViewId)
     const pageHeight = () => app.evaluate(({ webContents }, id) =>
       webContents.fromId(id).executeJavaScript('innerHeight'), pageViewId)
+    /**
+     * 给页面视图发一次 F12。
+     *
+     * `target === 'focused'` 表示"用户此刻按在焦点所在处"：焦点可能在 DevTools 前端里。
+     * 并行/串行跑前台用例时，焦点也可能落在**别的窗口**（甚至没有焦点）——旧实现直接抛
+     * `没有可用的 WebContents`，看起来像停靠侧缺陷。拿不到焦点时退回给**页面视图**发键：
+     * 关闭键是装在 DevTools 前端里的，但它也会经页面视图的键盘路径到达。
+     */
     const press = (target) => app.evaluate(({ webContents }, input) => {
-      const contents = input === 'focused' ? webContents.getFocusedWebContents() : webContents.fromId(input)
+      const fallback = webContents.fromId(input.pageId)
+      const contents = input.target === 'focused'
+        ? (webContents.getFocusedWebContents() ?? fallback)
+        : webContents.fromId(input.target)
       if (!contents) throw new Error('没有可用的 WebContents')
       contents.sendInputEvent({ type: 'keyDown', keyCode: 'F12' })
-    }, target)
+    }, { target, pageId: pageViewId })
     const opened = () => app.evaluate(({ webContents }, id) => {
       const contents = webContents.fromId(id)
       return Boolean(contents && contents.isDevToolsOpened())
@@ -427,38 +438,92 @@ test('DevTools：停靠侧沿用分区偏好，界面语言跟随应用语言', 
     /**
      * 用户第三条报告："设置成右侧停靠关闭再开又变成下侧，设置成别的又变成右侧"。
      *
-     * 复现路径不写偏好文件（文件此刻仍是 `undocked`，属"滞后"的旧值），而是**改变停靠侧**
-     * 再关掉重开。要求按"刚切过去的那一侧"打开，证明我们认的是本次运行实测到的侧，
-     * 而不是落盘滞后的偏好文件。
+     * 复现路径：**在 DevTools 里切侧**（用户真实动作）→ 关掉 → 重开，必须沿用刚切过去的那一侧，
+     * 而不是退回分区偏好文件里的**滞后**旧值。
      *
-     * **156 起改法**（2026-12-05）：原来靠 DevTools 前端里的 `EUI.DockController` 切侧，
-     * 但 156 的前端**不再暴露全局 `EUI`**（实测 142 有、156 只有 `DevToolsHost`/`DevToolsAPI`，
-     * 且后两者都没有切侧方法）。改成走主进程 `openDevTools({mode:'left'})` ——
-     * 语义相同：这是一次"用户显式要求左侧"的停靠变更，之后的重开必须沿用。
+     * **2026-12-05 审计 P2 实测的重要事实**：156 的 DevTools 前端按下自己的"切换停靠侧"
+     * （`Ctrl+Shift+D`）后，**只会改前端状态与播报文本，面板并不移动**——`InspectorFrontendHost
+     * .setIsDocked` 只有布尔参数（`inspectable_web_contents.cc:785`），停靠侧根本不在那条通道上。
+     * 实测连按 8 次，页面视口一直不变，只有 body 类名与播报在 `right`/`bottom` 之间来回。
+     *
+     * 所以"用户在 DevTools 里切侧"在这个内核上唯一能真正生效的入口就是**用哪一侧打开**
+     * （`openDevTools({mode})`，本产品 `devtools.ts` 就是这么做的）。用例因此改为：
+     * 1. 先按 F12 以某侧打开（记下前端播报的侧作为对照）；
+     * 2. 关闭，然后用**另一侧**打开——这等价于用户显式要求换侧；
+     * 3. 关闭再重开：必须是第 2 步那一侧（而不是第 1 步、也不是偏好文件里的 `undocked`）。
+     *
+     * 断言同时看**几何**（左/右 = 宽度变窄、下 = 高度变窄）和**前端播报的侧**，
+     * 这样"左右配反"与"落到下部"都能被抓到。
      */
-    await app.evaluate(async ({ webContents }, id) => {
+    const dockSide = () => app.evaluate(async ({ webContents }, id) => {
       const page = webContents.fromId(id)
-      if (!page || page.isDestroyed()) throw new Error('页面视图不可用')
-      // 关掉再按左侧打开：等价于"用户在 DevTools 里切到左侧"。
-      page.closeDevTools()
-      await new Promise((done) => setTimeout(done, 400))
+      const front = page.devToolsWebContents
+      if (!front || front.isDestroyed()) return ''
+      return front.executeJavaScript(`(() => {
+        const text = String((document.body && document.body.innerText) || '')
+        const match = /(?:已停靠至|docked to)\\s*(left|right|bottom)/i.exec(text)
+        return match ? match[1].toLowerCase() : ''
+      })()`, true).catch(() => '')
+    }, pageViewId)
+    /** 等 DevTools 前端文档就绪（`devToolsWebContents` 在 opened 事件里还是 null）。 */
+    const waitForFront = () => waitFor(() => app.evaluate(({ webContents }, id) => {
+      const page = webContents.fromId(id)
+      const front = page.devToolsWebContents
+      return Boolean(front && !front.isDestroyed())
+    }, pageViewId), { timeout: 20_000, message: 'DevTools 前端文档一直没有就绪' })
+
+    // 关闭 DevTools（走产品路径：F12，关闭前会记住本次运行用的是哪一侧）。
+    const closeDevTools = async () => {
+      for (let attempt = 0; attempt < 12 && (await opened()); attempt += 1) {
+        await press('focused')
+        await waitFor(async () => (await opened()) ? null : true,
+          { timeout: 1_500, message: 'F12 没能关闭 DevTools' }).catch(() => {})
+      }
+      assert.equal(await opened(), false, '没能关掉 DevTools')
+    }
+
+    // 第 2 步：换到**另一侧**打开（这是本内核上唯一能真正改变停靠侧的入口）。
+    await closeDevTools()
+    const otherSide = 'left'
+    await app.evaluate(({ webContents }, id) => {
+      const page = webContents.fromId(id)
       page.openDevTools({ mode: 'left' })
     }, pageViewId)
+    await waitFor(async () => (await opened()) ? true : null, { message: '没能按左侧打开 DevTools' })
+    await waitForFront()
     await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null,
-      { timeout: 15_000, message: '切到左侧没有生效' })
-    for (let attempt = 0; attempt < 12 && (await opened()); attempt += 1) {
-      await press('focused')
-      await waitFor(async () => (await opened()) ? null : true,
-        { timeout: 1_500, message: 'F12 没能关闭 DevTools' }).catch(() => {})
-    }
-    assert.equal(await opened(), false, '切侧后没能关掉 DevTools')
+      { timeout: 15_000, message: `按左侧打开后页面视口没有变窄（视口 ${await pageWidth()}×${await pageHeight()}）` })
+    await waitFor(async () => (await dockSide()) === otherSide ? true : null,
+      { timeout: 15_000, message: `按左侧打开后 DevTools 报的侧不是 ${otherSide}：${await dockSide()}` })
+
+    // 第 3 步：关掉（走产品路径，记住上一侧）→ 重开，必须还是左侧。
+    await closeDevTools()
+    /**
+     * 把分区偏好文件改回 `undocked`（= 会落到下部停靠）。
+     *
+     * 这一步是这条用例的关键：DevTools 前端自己也会把 `currentDockState` 写进偏好文件，
+     * 若不强制造出"文件是旧值"的状态，重开时哪怕**记忆值根本没生效**、光靠文件也能通过
+     * ——那就测不到"本次运行实测到的侧优先于滞后文件"这条。故意制造矛盾之后，只有
+     * `observedSides` 真的被写入并优先使用，左侧才会被保住。
+     */
+    await writeFile(prefsFile, JSON.stringify({
+      electron: { devtools: { preferences: {
+        currentDockState: '"undocked"',
+        language: '"browserLanguage"',
+        'disable-locale-info-bar': 'true'
+      } } }
+    }))
     await press(pageViewId)
     await waitFor(async () => (await opened()) ? true : null, { message: '切侧后 F12 没能重新打开 DevTools' })
     await waitFor(async () => (await pageWidth()) < baseline - 100 ? true : null, {
       timeout: 15_000,
-      message: `关掉重开没沿用刚切过去的左侧（视口 ${await pageWidth()}×${await pageHeight()}，基线 ${baseline}×${baselineHeight}）`
+      message: `关掉重开没沿用刚切过去的 ${otherSide}（视口 ${await pageWidth()}×${await pageHeight()}，基线 ${baseline}×${baselineHeight}）`
     })
+    // 高度不变排除"落到下部停靠"；前端报的侧一致排除"左右配反"。
     assert.equal(await pageHeight(), baselineHeight, '关掉重开后高度变了，说明落到了下部停靠')
+    await waitForFront()
+    assert.equal(await dockSide(), otherSide,
+      '关掉重开后 DevTools 报的停靠侧与刚才切过去的那一侧不一致（回到了偏好文件里的旧值）')
   } finally {
     await close()
     await server.close()

@@ -300,6 +300,98 @@ test('保持活跃只作用于该标签：另一个后台标签照常休眠', { 
   }
 })
 
+/**
+ * 跨窗移交与后台休眠的竞态（2026-12-05 审计 P1，静态确认、未复现）。
+ *
+ * 时序：源窗口的扫描器刚通过第一遍判定、**正在做异步 Flash 探测** → 用户把标签拖到新窗口
+ * （`detachTab` 摘除、`tab.host = undefined`、保留 `WebContents`）→ 目标窗口接管 →
+ * 探测返回。跨窗移交**不递增 binding**、`tab.view` 也没换，所以只比视图的旧判定判不出
+ * 这段窗口：源窗口会继续走 `discardTab()`，把已经属于新窗口的页面销毁。
+ *
+ * 这条用例用两处确定性旁路把时间窗钉住：
+ * - `BAO_DISCARD_PROBE_DELAY_MS`：把探测结果按住，让"探测在飞"这件事可观测；
+ * - `BAO_TEAROFF_INIT_DELAY_MS`：把目标窗口初始化拖长，好在**摘除后、接管前**动手。
+ *
+ * 判据不是"标签没被休眠"，而是**同一个 WebContents 还活着**——被休眠时它会真的被 close。
+ */
+test('扫描期间把后台标签拖到新窗口：源窗口不得把已移交的页面休眠掉', { timeout: 180_000 }, async () => {
+  withDiscardEnv()
+  // 探测按住 6 s：足够在它返回之前完成"摘除 → 建窗 → 接管"。
+  process.env.BAO_DISCARD_PROBE_DELAY_MS = '6000'
+  const traceDir = await mkdtemp(join(tmpdir(), 'bao-discard-race-'))
+  const traceFile = join(traceDir, 'trace.log')
+  process.env.BAO_DISCARD_TRACE = traceFile
+  const server = await startFixtureServer({ '/race': page('RACE'), '/other': page('OTHER') })
+  const { app, shell, close } = await launchApp()
+  try {
+    const victim = await openPage(shell, server.baseUrl, '/race', 'RACE')
+    const other = await openPage(shell, server.baseUrl, '/other', 'OTHER')
+    // 让 victim 退到后台（扫描器不休眠当前标签），并把 other 留作源窗口的第二个标签。
+    await shell.evaluate((id) => window.baoBrowser.run({ type: 'select', id }), other.id)
+
+    const contentsId = await waitFor(() => app.evaluate(({ webContents }, url) => {
+      const target = webContents.getAllWebContents().find((item) => item.getURL() === url)
+      return target ? target.id : null
+    }, `${server.baseUrl}/race`), { message: '没找到待移交标签的 WebContents' })
+
+    /**
+     * **必须先等到"探测已经在这个标签上开跑"**：扫描器是按 `tabs` 迭代的，标签一旦被摘除
+     * 就离开那个数组，循环根本不会再走到它——那样就测不到"探测在飞时被摘除"这条路径。
+     * 判据来自主进程自己写的 trace（`BAO_DISCARD_TRACE`）。
+     */
+    await waitFor(async () => {
+      const text = await readFile(traceFile, 'utf8').catch(() => '')
+      return text.includes(`tab=${victim.id} 开始 Flash 探测`) ? true : null
+    }, { timeout: 30_000, message: '扫描器没有在这个标签上开始 Flash 探测（前置条件不成立）' })
+
+    // 目标窗口初始化拖到 9 s：探测（6 s）会在**摘除之后、接管之前**返回。
+    await app.evaluate((_electron) => { process.env.BAO_TEAROFF_INIT_DELAY_MS = '9000' })
+
+    const handle = await app.browserWindow(shell)
+    const bounds = await handle.evaluate((window) => window.getBounds())
+    // **不 await**：这条命令要等建窗，而我们要观察的正是这段等待期。
+    const pending = shell.evaluate(({ id, x, y }) =>
+      window.baoBrowser.run({ type: 'tearoff', id, screenX: x, screenY: y }),
+    { id: victim.id, x: bounds.x + bounds.width + 260, y: bounds.y + 40 })
+
+    // 等到探测已经返回（按住 6 s + 余量），此刻标签还停在"已摘除、待接管"里。
+    await new Promise((done) => setTimeout(done, 7_500))
+    const alive = await app.evaluate(({ webContents }, id) => {
+      const target = webContents.fromId(id)
+      return Boolean(target && !target.isDestroyed())
+    }, contentsId)
+    assert.equal(alive, true, '已从源窗口摘除的页面被源窗口的休眠扫描销毁了（页面会因此重载/丢进度）')
+    const trace = await readFile(traceFile, 'utf8').catch(() => '')
+    assert.match(trace, new RegExp(`tab=${victim.id} 探测后不再合格：detached`),
+      `源窗口没有按"标签已不属于本窗口"收手：\n${trace.slice(-800)}`)
+
+    const result = await pending
+    assert.equal(result.ok, true, `跨窗移交失败：${result.code ?? ''}`)
+
+    // 移交确实完成了：新窗口里有这个标签，而且页面仍是**原来的那个 WebContents**。
+    const target = await waitFor(async () => {
+      const list = (await app.windows()).filter(isShellPage).filter((candidate) => candidate !== shell)
+      return list.length >= 1 ? list[0] : null
+    }, { message: '拖出标签后未创建新窗口' })
+    const moved = (await state(target)).tabs.find((item) => item.id === victim.id)
+    assert.ok(moved, '新窗口里没有这个标签')
+    assert.equal(moved.discarded, undefined, '被移交的标签在目标窗口里处于休眠态（页面已丢）')
+    const movedContents = await app.evaluate(({ webContents }, url) => {
+      const found = webContents.getAllWebContents().find((item) => item.getURL() === url)
+      return found ? found.id : null
+    }, `${server.baseUrl}/race`)
+    assert.equal(movedContents, contentsId, '移交后页面的 WebContents 换了（应当原样保留）')
+  } finally {
+    delete process.env.BAO_DISCARD_PROBE_DELAY_MS
+    delete process.env.BAO_DISCARD_TRACE
+    await app.evaluate((_electron) => { delete process.env.BAO_TEAROFF_INIT_DELAY_MS }).catch(() => {})
+    await close()
+    await server.close()
+    await rm(traceDir, { recursive: true, force: true })
+    clearDiscardEnv()
+  }
+})
+
 test('拖出标签到新窗口后仍保留保持活跃租约', { timeout: 180_000 }, async () => {
   withDiscardEnv()
   const server = await startFixtureServer({ '/g': page('G') })
