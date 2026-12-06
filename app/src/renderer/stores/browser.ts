@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import type { BrowserCommand, BrowserState } from '../../shared/browser'
+import { setUiLocale, t } from '../locale'
 
 /**
  * 浏览器投影状态（架构 §3 外壳：Vue 3 + Pinia，瞬态交互留在组件内）。
@@ -16,6 +17,7 @@ export const useBrowserStore = defineStore('browser', () => {
   function apply(update: BrowserState): void {
     if (snapshot.value && update.revision < snapshot.value.revision) return
     snapshot.value = update
+    setUiLocale(update.settings.locale)
   }
 
   async function run(command: BrowserCommand): Promise<boolean> {
@@ -26,9 +28,9 @@ export const useBrowserStore = defineStore('browser', () => {
         apply(result.state)
         return true
       }
-      message.value = result.message
+      message.value = t(result.message)
     } catch {
-      message.value = '浏览器操作失败'
+      message.value = t('浏览器操作失败')
     }
     return false
   }

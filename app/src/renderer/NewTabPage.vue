@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { engineLabels } from '../shared/engine'
 import type { ThemeMode } from '../shared/settings'
@@ -37,11 +38,11 @@ const failureText: Record<string, string> = {
 
 const flashReady = computed(() => snapshot.value?.flash === true)
 const flashTitle = computed(() => snapshot.value
-  ? (flashReady.value ? '原生 Flash 已就绪' : '尚未检测到 Flash')
-  : '正在检测 Flash')
-const flashDetail = computed(() => flashReady.value ? 'PPAPI 插件可以直接运行经典内容' : '可在设置中导入本地插件')
+  ? (flashReady.value ? t('原生 Flash 已就绪') : t('尚未检测到 Flash'))
+  : t('正在检测 Flash'))
+const flashDetail = computed(() => flashReady.value ? t('PPAPI 插件可以直接运行经典内容') : t('可在设置中导入本地插件'))
 const defaultEngine = computed(() => snapshot.value?.settings.defaultEngine)
-const defaultEngineLabel = computed(() => defaultEngine.value ? engineLabels[defaultEngine.value] : '正在读取')
+const defaultEngineLabel = computed(() => defaultEngine.value ? t(engineLabels[defaultEngine.value]) : t('正在读取'))
 const themeMode = computed<ThemeMode>(() => snapshot.value?.settings.themeMode ?? 'system')
 const storageWarning = computed(() => snapshot.value?.storage === 'unavailable')
 
@@ -88,10 +89,10 @@ async function submit(): Promise<void> {
   error.value = ''
   try {
     const result = await window.baoNtp.run({ type: 'navigate', address: value })
-    if (!result.ok) error.value = failureText[result.code] ?? '无法打开这个地址'
+    if (!result.ok) error.value = failureText[result.code] ?? t('无法打开这个地址')
     else address.value = ''
   } catch {
-    error.value = '无法打开这个地址'
+    error.value = t('无法打开这个地址')
   } finally {
     busy.value = false
   }
@@ -101,9 +102,9 @@ async function openSettings(): Promise<void> {
   error.value = ''
   try {
     const result = await window.baoNtp.run({ type: 'open-settings' })
-    if (!result.ok) error.value = failureText[result.code] ?? '无法打开设置'
+    if (!result.ok) error.value = failureText[result.code] ?? t('无法打开设置')
   } catch {
-    error.value = '无法打开设置'
+    error.value = t('无法打开设置')
   }
 }
 
@@ -113,9 +114,9 @@ async function chooseTheme(mode: ThemeMode): Promise<void> {
   error.value = ''
   try {
     const result = await window.baoNtp.run({ type: 'set-theme', mode })
-    if (!result.ok) error.value = failureText[result.code] ?? '无法切换主题'
+    if (!result.ok) error.value = failureText[result.code] ?? t('无法切换主题')
   } catch {
-    error.value = '无法切换主题'
+    error.value = t('无法切换主题')
   } finally {
     themeBusy.value = false
   }
@@ -129,7 +130,7 @@ async function chooseTheme(mode: ThemeMode): Promise<void> {
         <span class="brand-mark" aria-hidden="true">BF</span>
         <div>
           <h1 id="ntp-title" class="wordmark">BaoFlashBrowser Next</h1>
-          <p class="tagline">为经典网页与 Flash 内容而生</p>
+          <p class="tagline">{{ t('为经典网页与 Flash 内容而生') }}</p>
         </div>
       </div>
 
@@ -140,27 +141,27 @@ async function chooseTheme(mode: ThemeMode): Promise<void> {
           v-model="address"
           type="text"
           name="address"
-          aria-label="搜索或输入网址"
-          placeholder="搜索或输入网址"
+          :aria-label="t('搜索或输入网址')"
+          :placeholder="t('搜索或输入网址')"
           autocomplete="off"
           spellcheck="false"
           :disabled="busy"
           @keydown.esc="blurInput"
         >
-        <button type="submit" class="go" :disabled="busy || !address.trim()">打开</button>
+        <button type="submit" class="go" :disabled="busy || !address.trim()">{{ t('打开') }}</button>
       </form>
-      <p class="message" :class="{ visible: error }" role="status">{{ error || '占位' }}</p>
+      <p class="message" :class="{ visible: error }" role="status">{{ error || '\u00a0' }}</p>
     </section>
 
-    <section v-if="snapshot" class="theme-shortcut" aria-label="主题快捷切换">
+    <section v-if="snapshot" class="theme-shortcut" :aria-label="t('主题快捷切换')">
       <div class="theme-shortcut-copy">
-        <strong>界面主题</strong>
-        <small>让新标签页跟着你的心情变换</small>
+        <strong>{{ t('界面主题') }}</strong>
+        <small>{{ t('让新标签页跟着你的心情变换') }}</small>
       </div>
       <ThemeSwitch :mode="themeMode" :busy="themeBusy" @select="chooseTheme" />
     </section>
 
-    <section v-if="snapshot" class="utility-grid" aria-label="浏览器状态与快捷操作">
+    <section v-if="snapshot" class="utility-grid" :aria-label="t('浏览器状态与快捷操作')">
       <article class="utility-card">
         <span class="utility-icon" :class="{ ready: flashReady }">
           <ShellIcon :name="flashReady ? 'check' : 'error'" />
@@ -169,7 +170,7 @@ async function chooseTheme(mode: ThemeMode): Promise<void> {
           <strong>{{ flashTitle }}</strong>
           <small>{{ flashDetail }}</small>
         </span>
-        <button v-if="!flashReady" type="button" class="card-action" @click="openSettings">导入</button>
+        <button v-if="!flashReady" type="button" class="card-action" @click="openSettings">{{ t('导入') }}</button>
       </article>
 
       <article class="utility-card">
@@ -177,26 +178,26 @@ async function chooseTheme(mode: ThemeMode): Promise<void> {
           <ShellIcon :name="defaultEngine === 'ppapi' ? 'flash' : 'ruffle'" />
         </span>
         <span class="utility-copy">
-          <strong>默认引擎 · {{ defaultEngineLabel }}</strong>
-          <small>新页面将优先使用此渲染方式</small>
+          <strong>{{ t('默认引擎 ·') }} {{ defaultEngineLabel }}</strong>
+          <small>{{ t('新页面将优先使用此渲染方式') }}</small>
         </span>
       </article>
 
       <button type="button" class="utility-card settings-card" :disabled="busy" @click="openSettings">
         <span class="utility-icon"><ShellIcon name="gear" /></span>
         <span class="utility-copy">
-          <strong>浏览器设置</strong>
-          <small>主题、引擎与会话偏好</small>
+          <strong>{{ t('浏览器设置') }}</strong>
+          <small>{{ t('主题、引擎与会话偏好') }}</small>
         </span>
         <span class="card-arrow" aria-hidden="true">›</span>
       </button>
     </section>
 
     <button type="button" class="keyboard-hint" @click="focusRealbox">
-      按 <kbd>Ctrl</kbd> + <kbd>L</kbd> 随时输入网址
+      {{ t('按') }} <kbd>Ctrl</kbd> + <kbd>L</kbd> {{ t('随时输入网址') }}
     </button>
 
-    <p v-if="storageWarning" class="warn" role="alert">设置存储不可用：改动不会保存。</p>
+    <p v-if="storageWarning" class="warn" role="alert">{{ t('设置存储不可用：改动不会保存。') }}</p>
   </main>
 </template>
 

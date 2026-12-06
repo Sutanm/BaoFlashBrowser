@@ -1,5 +1,7 @@
 import { shellCssText } from './shell-tokens'
 import type { ShellTheme } from './shell-theme'
+import type { Locale } from './settings'
+import { isLocale } from './settings'
 
 /**
  * 内部页的**首帧引导数据**（渲染层文档与主进程之间的窄合同，只走 HTML，不走 IPC）。
@@ -26,6 +28,7 @@ export const BOOTSTRAP_STYLE_ID = 'bao-first-paint'
 
 export interface InternalBootstrap {
   theme: ShellTheme
+  locale?: Locale
   /** 首屏快照（`SettingsSnapshot` / `NtpSnapshot`），JSON 可序列化。 */
   snapshot: unknown
 }
@@ -54,7 +57,8 @@ export function injectInternalBootstrap(html: string, bootstrap: InternalBootstr
   // 主题标记钉在 <html> 上：CSS（`:root[data-theme='dark']`）与渲染层都以它为准。
   const withTheme = html.replace(/<html([^>]*)>/i, (_match, attributes: string) => {
     const withoutTheme = attributes.replace(/\sdata-theme="[^"]*"/i, '')
-    return `<html${withoutTheme} data-theme="${bootstrap.theme}">`
+    const localized = bootstrap.locale ? withoutTheme.replace(/\slang="[^"]*"/i, '') + ` lang="${bootstrap.locale}"` : withoutTheme
+    return `<html${localized} data-theme="${bootstrap.theme}">`
   })
   /**
    * 变量之外再给两条**首帧规则**：`html, body` 的底色与文字色。
@@ -86,7 +90,10 @@ export function readInternalBootstrap(): InternalBootstrap | undefined {
   try {
     const parsed = JSON.parse(meta.content) as Partial<InternalBootstrap>
     if (parsed.theme !== 'light' && parsed.theme !== 'dark') return undefined
-    return { theme: parsed.theme, snapshot: parsed.snapshot }
+    return {
+      theme: parsed.theme, snapshot: parsed.snapshot,
+      ...(isLocale(parsed.locale) ? { locale: parsed.locale } : {})
+    }
   } catch {
     return undefined
   }

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import { settingsChannels } from '../shared/settings'
-import type { SettingsBridge, SettingsSnapshot, SettingsWriteResult } from '../shared/settings'
+import type { Locale, SettingsBridge, SettingsSnapshot, SettingsWriteResult } from '../shared/settings'
 import { ntpChannels } from '../shared/ntp'
 import type { NtpBridge, NtpCommandResult, NtpSnapshot } from '../shared/ntp'
 import { favoritesChannels } from '../shared/favorites'
@@ -77,6 +77,13 @@ const history: HistoryBridge = {
 }
 
 contextBridge.exposeInMainWorld('baoSettings', settings)
+contextBridge.exposeInMainWorld('baoLocale', {
+  subscribe(listener: (locale: Locale) => void): () => void {
+    const relay = (_event: IpcRendererEvent, locale: Locale) => listener(locale)
+    ipcRenderer.on(settingsChannels.localeChanged, relay)
+    return () => ipcRenderer.removeListener(settingsChannels.localeChanged, relay)
+  }
+})
 contextBridge.exposeInMainWorld('baoNtp', ntp)
 contextBridge.exposeInMainWorld('baoFavorites', favorites)
 contextBridge.exposeInMainWorld('baoHistory', history)

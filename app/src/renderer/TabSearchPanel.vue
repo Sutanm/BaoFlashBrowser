@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import ShellIcon from './ShellIcon.vue'
 import { useBrowserStore } from './stores/browser'
@@ -49,25 +50,25 @@ function keydown(event: KeyboardEvent): void {
 
 <template>
   <div class="search-frame">
-    <section class="overlay-card overlay-menu quick search-card" role="dialog" aria-label="搜索标签页">
+    <section class="overlay-card overlay-menu quick search-card" role="dialog" :aria-label="t('搜索标签页')">
       <label class="search-field">
         <ShellIcon name="search" />
-        <input ref="input" v-model="query" type="search" role="combobox" aria-label="搜索标签页"
-          aria-expanded="true" aria-controls="tab-search-results" autocomplete="off" placeholder="输入标题或网址"
+        <input ref="input" v-model="query" type="search" role="combobox" :aria-label="t('搜索标签页')"
+          aria-expanded="true" aria-controls="tab-search-results" autocomplete="off" :placeholder="t('输入标题或网址')"
           :aria-activedescendant="tabs[selection] ? 'tab-search-' + tabs[selection].id : undefined" @keydown="keydown">
       </label>
-      <ul id="tab-search-results" class="search-results" role="listbox" aria-label="已打开的标签页">
+      <ul id="tab-search-results" class="search-results" role="listbox" :aria-label="t('已打开的标签页')">
         <li v-for="(tab, index) in tabs" :id="'tab-search-' + tab.id" :key="tab.id" role="option"
           :aria-selected="index === selection" class="search-result" @click="activate(tab.id)">
           <img v-if="tab.favicon" :src="tab.favicon" alt="">
           <ShellIcon v-else name="page" />
           <span class="search-label">
-            <strong>{{ tab.title || tab.address || '新标签页' }}</strong>
+            <strong>{{ tab.title || tab.address || t('新标签页') }}</strong>
             <span v-if="tab.address" class="overlay-meta" :title="tab.address">{{ siteLabel(tab.address) }}</span>
           </span>
         </li>
       </ul>
-      <p v-if="!tabs.length" class="overlay-empty">没有匹配的标签页</p>
+      <p v-if="!tabs.length" class="overlay-empty">{{ t('没有匹配的标签页') }}</p>
     </section>
   </div>
 </template>

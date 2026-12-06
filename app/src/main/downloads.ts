@@ -8,6 +8,7 @@ import type { DownloadItem, WebContents } from 'electron'
 import { DOWNLOAD_HISTORY_LIMIT, EMPTY_DOWNLOAD_TOOLBAR, downloadFailures } from '../shared/downloads'
 import type { DownloadEntry, DownloadFailure, DownloadFileResult, DownloadFileUnavailable, DownloadStartResult, DownloadState, DownloadToolbarState, DownloadsSnapshot } from '../shared/downloads'
 import type { DownloadResumeData, StoredDownload } from './db/downloads'
+import { translate } from '../shared/i18n'
 import { isWebAddress } from './address'
 import { overlayChannels } from '../shared/overlay'
 import { controllers } from './browser-window/controllers'
@@ -202,7 +203,7 @@ function notifyCompletion(record: DownloadRecord): void {
       owner.window.webContents.send(overlayChannels.event, { type: 'download-completed', name })
     }
     if (!foreground && Notification.isSupported()) {
-      new Notification({ title: '下载已完成', body: name }).show()
+      new Notification({ title: translate(settings().locale, '下载已完成'), body: name }).show()
     }
   } catch (error) {
     console.warn('[downloads] 无法显示完成提醒。', error)
@@ -304,7 +305,7 @@ export async function chooseResumableDownload(window: BrowserWindow, url: URL, p
   }
   if (!filePath) {
     const choice = await dialog.showSaveDialog(window, {
-      title: '保存可续传下载', defaultPath: defaultDownloadPath(suggested)
+      title: translate(settings().locale, '保存可续传下载'), defaultPath: defaultDownloadPath(suggested)
     })
     if (choice.canceled) return 'cancelled'
     filePath = choice.filePath
@@ -345,7 +346,7 @@ function configureNativeLocation(item: DownloadItem): DownloadReservation | unde
       // 配置目录不可用时仍允许用户用原生对话框选取位置。
     }
   }
-  item.setSaveDialogOptions({ title: '保存下载文件', defaultPath: defaultDownloadPath(item.getFilename()) })
+  item.setSaveDialogOptions({ title: translate(settings().locale, '保存下载文件'), defaultPath: defaultDownloadPath(item.getFilename()) })
 }
 
 function activeState(item: DownloadItem): DownloadState {

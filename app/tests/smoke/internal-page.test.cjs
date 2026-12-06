@@ -1,6 +1,77 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { launchApp, page, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
+const { mkdtemp, rm } = require('node:fs/promises')
+const { join } = require('node:path')
+const { tmpdir } = require('node:os')
+const { launchApp, launchAppAt, internalEval, internalUrlOf, overlayEval, page, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
+
+test('界面语言切换立即更新已打开的界面、原生菜单和重启后的设置', { timeout: 90_000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'bao-locale-'))
+  let running
+  try {
+    running = await launchAppAt(profile)
+    const { app, shell } = running
+    const downloads = 'bao://downloads/'
+    await pressShortcut(app, 'J', ['control'])
+    await waitFor(() => internalUrlOf(app, downloads))
+    const downloadsTitle = () => internalEval(app, downloads, 'document.querySelector("h1")?.textContent.trim()')
+    await waitFor(async () => await downloadsTitle() === '下载')
+    const opened = await shell.evaluate(() => window.baoBrowser.run({ type: 'open-settings' }))
+    assert.ok(opened.ok)
+    await waitFor(() => inSettings(app, `(() => {
+      const nav = [...document.querySelectorAll('.settings-nav button')].find(button => button.textContent.trim() === '语言')
+      if (!nav) return false
+      nav.click()
+      const select = document.querySelector('.language-select')
+      if (!select || select.disabled) return false
+      select.value = 'en-US'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    })()`), { message: '设置页没有可操作的语言选项' })
+    await shell.getByRole('button', { name: 'Search tabs', exact: true }).waitFor()
+    await waitFor(async () => await downloadsTitle() === 'Downloads', { message: '已经打开的下载页没有切换语言' })
+    await waitFor(() => inSettings(app, 'document.documentElement.lang === "en-US" && document.querySelector("h1").textContent.trim() === "Settings"'))
+    assert.equal(await inSettings(app, 'window.baoSettings.read().then(({ settings }) => settings.locale)'), 'en-US')
+    const search = shell.getByRole('button', { name: 'Search tabs', exact: true })
+    await search.click()
+    await waitFor(() => overlayEval(app, `document.querySelector('.search-field input')?.placeholder === 'Enter a title or URL'`))
+    await search.click()
+
+    const tabId = opened.state.tabs.find(({ internal }) => internal === 'downloads').id
+    await app.evaluate(({ Menu }) => {
+      const original = Menu.buildFromTemplate
+      Menu.buildFromTemplate = (template) => {
+        globalThis.localeMenuLabels = template.map(({ label }) => label)
+        Menu.buildFromTemplate = original
+        return { popup() {} }
+      }
+    })
+    assert.ok((await shell.evaluate((id) => window.baoBrowser.run({ type: 'tab-menu', id }), tabId)).ok)
+    const labels = await app.evaluate(() => globalThis.localeMenuLabels)
+    assert.ok(labels.includes('Reload') && labels.includes('Add to new group'))
+
+    await running.close()
+    running = await launchAppAt(profile)
+    await running.shell.getByRole('button', { name: 'Search tabs', exact: true }).waitFor()
+    await running.shell.evaluate(() => window.baoBrowser.run({ type: 'open-settings' }))
+    await waitFor(() => inSettings(running.app, 'document.documentElement.lang === "en-US"'))
+    assert.equal(await inSettings(running.app, 'window.baoSettings.read().then(({ settings }) => settings.locale)'), 'en-US')
+    await waitFor(() => inSettings(running.app, `(() => {
+      const nav = [...document.querySelectorAll('.settings-nav button')].find(button => button.textContent.trim() === 'Language')
+      if (!nav) return false
+      nav.click()
+      const select = document.querySelector('.language-select')
+      if (!select || select.disabled) return false
+      select.value = 'zh-CN'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    })()`))
+    await running.shell.getByRole('button', { name: '搜索标签页', exact: true }).waitFor()
+  } finally {
+    await running?.close()
+    await rm(profile, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
 
 /**
  * 内部设置页（`bao://settings`）的合同验证。

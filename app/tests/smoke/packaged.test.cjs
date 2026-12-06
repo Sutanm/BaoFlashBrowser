@@ -187,6 +187,16 @@ test('Win x64 验证包使用自编译运行时并加载 Ruffle', { timeout: 180
           'window.baoDownloads.list().then(({ entries, storageFailed }) => entries.length === 0 && !storageFailed)')
       }), '成品下载管理页或下载 IPC 不可用。')
     })
+    await context.test('成品可实时切换界面语言', async () => {
+      assert.ok((await shell.evaluate(() => window.baoBrowser.run({
+        type: 'set-setting', key: 'locale', value: 'en-US'
+      }))).ok)
+      await shell.getByRole('button', { name: 'Search tabs', exact: true }).waitFor()
+      await waitForFacts(() => app.evaluate(({ webContents }) => {
+        const downloads = webContents.getAllWebContents().find((view) => view.getURL() === 'bao://downloads/')
+        return downloads?.executeJavaScript('document.documentElement.lang === "en-US" && document.querySelector("h1")?.textContent.trim() === "Downloads"')
+      }), '成品下载页未随外壳切换语言。')
+    })
   } finally {
     await app?.close().catch(() => {})
     await server.close()

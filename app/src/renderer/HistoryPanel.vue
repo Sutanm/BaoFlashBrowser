@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t, uiLocale } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { HistoryEntry } from '../shared/history'
 import ShellIcon from './ShellIcon.vue'
@@ -35,9 +36,9 @@ const groups = computed<Group[]>(() => {
       const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)
       const day = new Date(date.getFullYear(), date.getMonth(), date.getDate())
       const prefix = day.getTime() === new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
-        ? '今天'
-        : day.getTime() === yesterday.getTime() ? '昨天' : ''
-      const dateText = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(date)
+        ? t('今天')
+        : day.getTime() === yesterday.getTime() ? t('昨天') : ''
+      const dateText = new Intl.DateTimeFormat(uiLocale.value, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(date)
       group = { key, label: prefix ? `${prefix} - ${dateText}` : dateText, entries: [] }
       result.push(group)
     }
@@ -47,7 +48,7 @@ const groups = computed<Group[]>(() => {
 })
 
 function timeOf(timestamp: number): string {
-  return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(timestamp)
+  return new Intl.DateTimeFormat(uiLocale.value, { hour: '2-digit', minute: '2-digit', hour12: false }).format(timestamp)
 }
 
 function hostOf(url: string): string {
@@ -128,10 +129,10 @@ async function remove(entry: HistoryEntry): Promise<void> {
       return
     }
   } catch {
-    status.value = '没有删除成功'
+    status.value = t('没有删除成功')
     return
   }
-  status.value = '没有删除成功'
+  status.value = t('没有删除成功')
 }
 
 function requestClear(): void {
@@ -152,7 +153,7 @@ async function confirmClear(): Promise<void> {
   clearing.value = true
   try {
     if (!await window.baoHistory.clear()) {
-      status.value = '历史记录存储不可用'
+      status.value = t('历史记录存储不可用')
       return
     }
     status.value = ''
@@ -161,7 +162,7 @@ async function confirmClear(): Promise<void> {
     loading.value = false
     await load(true)
   } catch {
-    status.value = '清除历史记录失败'
+    status.value = t('清除历史记录失败')
   } finally {
     clearing.value = false
     clearDialog.value?.close()
@@ -176,9 +177,9 @@ async function openPage(confirmClear = false): Promise<void> {
       await window.baoOverlay.closeQuick(false)
       return
     }
-    status.value = '无法打开历史记录页'
+    status.value = t('无法打开历史记录页')
   } catch {
-    status.value = '无法打开历史记录页'
+    status.value = t('无法打开历史记录页')
   } finally {
     openingPage.value = false
   }
@@ -227,21 +228,21 @@ onBeforeUnmount(() => {
 
 <template>
   <div :class="mode === 'flyout' ? 'quick-frame history-frame' : 'history-page-frame'">
-  <section ref="root" class="history" :class="[mode === 'flyout' ? 'quick overlay-card overlay-menu' : '', `history--${mode}`]" aria-label="历史记录">
+  <section ref="root" class="history" :class="[mode === 'flyout' ? 'quick overlay-card overlay-menu' : '', `history--${mode}`]" :aria-label="t('历史记录')">
     <header class="history-head">
-      <h1 :class="{ 'overlay-title': mode === 'flyout' }">历史记录</h1>
+      <h1 :class="{ 'overlay-title': mode === 'flyout' }">{{ t('历史记录') }}</h1>
       <div class="history-actions">
-        <button type="button" class="overlay-icon-button" title="清除全部历史记录" aria-label="清除全部历史记录" :disabled="openingPage" @click="requestClear"><ShellIcon name="trash" /></button>
-        <button v-if="mode === 'flyout'" type="button" class="overlay-icon-button" title="打开完整历史记录" aria-label="打开完整历史记录" :disabled="openingPage" @click="openPage()"><ShellIcon name="open-page" /></button>
+        <button type="button" class="overlay-icon-button" :title="t('清除全部历史记录')" :aria-label="t('清除全部历史记录')" :disabled="openingPage" @click="requestClear"><ShellIcon name="trash" /></button>
+        <button v-if="mode === 'flyout'" type="button" class="overlay-icon-button" :title="t('打开完整历史记录')" :aria-label="t('打开完整历史记录')" :disabled="openingPage" @click="openPage()"><ShellIcon name="open-page" /></button>
         <ToolbarPinButton v-if="mode === 'flyout'" view="history" @failure="status = $event" />
       </div>
     </header>
     <label class="history-search">
       <ShellIcon name="search" />
-      <input v-model="query" type="search" placeholder="搜索历史记录" aria-label="搜索历史记录">
+      <input v-model="query" type="search" :placeholder="t('搜索历史记录')" :aria-label="t('搜索历史记录')">
     </label>
-    <p v-if="storage === 'unavailable'" class="history-empty">历史记录存储不可用</p>
-    <p v-else-if="!loading && entries.length === 0" class="history-empty">{{ query ? '没有匹配的历史记录' : '还没有历史记录' }}</p>
+    <p v-if="storage === 'unavailable'" class="history-empty">{{ t('历史记录存储不可用') }}</p>
+    <p v-else-if="!loading && entries.length === 0" class="history-empty">{{ query ? t('没有匹配的历史记录') : t('还没有历史记录') }}</p>
     <div v-else class="history-list">
       <section v-for="group in groups" :key="group.key" class="history-group">
         <h2 :class="{ 'overlay-label': mode === 'flyout' }">{{ group.label }}</h2>
@@ -254,24 +255,24 @@ onBeforeUnmount(() => {
             <span class="history-copy"><strong>{{ entry.title || entry.url }}</strong><small class="overlay-meta">{{ hostOf(entry.url) }}</small></span>
             <time class="overlay-meta">{{ timeOf(entry.lastVisitedAt) }}</time>
           </button>
-          <button class="history-remove" type="button" aria-label="从历史记录中删除" @click="remove(entry)">
+          <button class="history-remove" type="button" :aria-label="t('从历史记录中删除')" @click="remove(entry)">
             <span class="close-glyph" aria-hidden="true"></span>
           </button>
         </article>
       </section>
       <footer v-if="mode === 'page' && !reachedBeginning" class="history-more">
-        <button type="button" :disabled="loading" @click="loadMore">{{ loading ? '正在加载…' : '加载更多' }}</button>
+        <button type="button" :disabled="loading" @click="loadMore">{{ loading ? t('正在加载…') : t('加载更多') }}</button>
       </footer>
     </div>
     <p v-if="status" class="history-status" role="status">{{ status }}</p>
   </section>
   <dialog ref="clearDialog" class="history-confirm overlay-card" role="alertdialog"
     aria-labelledby="history-confirm-title" aria-describedby="history-confirm-detail" @cancel.prevent="cancelClear">
-    <h2 id="history-confirm-title">清除全部历史记录？</h2>
-    <p id="history-confirm-detail">将删除本机保存的所有浏览历史，包括当前搜索结果以外的记录。</p>
+    <h2 id="history-confirm-title">{{ t('清除全部历史记录？') }}</h2>
+    <p id="history-confirm-detail">{{ t('将删除本机保存的所有浏览历史，包括当前搜索结果以外的记录。') }}</p>
     <div class="history-confirm-actions">
-      <button type="button" class="overlay-button" autofocus :disabled="clearing" @click="cancelClear">取消</button>
-      <button type="button" class="overlay-button danger" :disabled="clearing" @click="confirmClear">清除</button>
+      <button type="button" class="overlay-button" autofocus :disabled="clearing" @click="cancelClear">{{ t('取消') }}</button>
+      <button type="button" class="overlay-button danger" :disabled="clearing" @click="confirmClear">{{ t('清除') }}</button>
     </div>
   </dialog>
   </div>

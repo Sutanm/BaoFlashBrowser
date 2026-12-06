@@ -4,7 +4,8 @@ import { browserChannels } from '../../shared/browser'
 import type { BrowserCommand } from '../../shared/browser'
 import { heartbeatChannels } from '../../shared/heartbeat'
 import * as engineRules from '../engine-rules'
-import { clearBookmarksData, clearEngineRulesData, clearHistoryData, queryHistoryData, removeHistoryVisitsData, setSetting } from '../storage'
+import { clearBookmarksData, clearEngineRulesData, clearHistoryData, queryHistoryData, removeHistoryVisitsData, setSetting, settings } from '../storage'
+import { translate } from '../../shared/i18n'
 import { settingsChannels } from '../../shared/settings'
 import { ntpChannels } from '../../shared/ntp'
 import type { NtpCommand } from '../../shared/ntp'
@@ -207,7 +208,7 @@ export function registerBrowserIpc(): void {
     if (!controller?.internalSender(event)) return { ok: false, code: 'forbidden-sender' }
     try {
       const chosen = await dialog.showOpenDialog(controller.window, {
-        title: '选择下载目录', defaultPath: downloadDirectory(),
+        title: translate(settings().locale, '选择下载目录'), defaultPath: downloadDirectory(),
         properties: ['openDirectory', 'createDirectory']
       })
       if (chosen.canceled || !chosen.filePaths[0] || !controller.isAlive()) return undefined
@@ -360,7 +361,7 @@ export function registerBrowserIpc(): void {
     if (!controller || !controller.internalSender(event)) return { ok: false, code: 'forbidden-sender' }
     const owner = BrowserWindow.fromWebContents(event.sender)
     const options: Electron.OpenDialogOptions = {
-      title: '选择 Flash 插件',
+      title: translate(settings().locale, '选择 Flash 插件'),
       properties: ['openFile'],
       filters: process.platform === 'win32'
         ? [{ name: 'Flash 插件', extensions: ['dll'] }]

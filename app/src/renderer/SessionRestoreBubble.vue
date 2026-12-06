@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import ShellIcon from './ShellIcon.vue'
 import { applyShellTheme, initialShellTheme } from './theme'
@@ -110,22 +111,22 @@ onBeforeUnmount(() => {
       aria-describedby="session-restore-message"
     >
       <header class="session-bubble-head">
-        <h2 id="session-restore-title" class="session-bubble-title">恢复页面?</h2>
+        <h2 id="session-restore-title" class="session-bubble-title">{{ t('恢复页面?') }}</h2>
         <button
           type="button"
           class="session-bubble-close"
-          aria-label="忽略"
-          title="忽略（不恢复）"
+          :aria-label="t('忽略')"
+          :title="t('忽略（不恢复）')"
           :disabled="busy"
           @click="answer(false)"
         ><ShellIcon name="close" /></button>
       </header>
 
       <p id="session-restore-message" class="session-bubble-message">
-        BaoFlashBrowser 未正常关闭。
+        {{ t('BaoFlashBrowser 未正常关闭。') }}
       </p>
       <p class="session-bubble-detail">
-        可恢复 <span class="session-bubble-count">{{ tabs }}</span> 个标签页。
+        {{ t('可恢复') }} <span class="session-bubble-count">{{ tabs }}</span> {{ t('个标签页。') }}
       </p>
 
       <footer class="session-bubble-actions">
@@ -135,7 +136,7 @@ onBeforeUnmount(() => {
           class="overlay-button primary"
           :disabled="busy"
           @click="answer(true)"
-        >恢复</button>
+        >{{ t('恢复') }}</button>
       </footer>
     </section>
   </div>

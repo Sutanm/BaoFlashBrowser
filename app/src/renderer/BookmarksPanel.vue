@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
@@ -44,7 +45,7 @@ function faviconOf(url: string | undefined): string | undefined {
 }
 
 function labelOf(id: string): string {
-  const fallback = id === BOOKMARK_BAR_ROOT ? '收藏夹栏' : id === BOOKMARK_OTHER_ROOT ? '其他收藏夹' : '收藏夹'
+  const fallback = id === BOOKMARK_BAR_ROOT ? t('收藏夹栏') : id === BOOKMARK_OTHER_ROOT ? t('其他收藏夹') : t('收藏夹')
   return nodes.value.find((node) => node.id === id)?.title || fallback
 }
 
@@ -126,7 +127,7 @@ async function remove(id: string): Promise<void> {
   busy.value = true
   error.value = ''
   try {
-    if (!await store.run({ type: 'remove-bookmark', id })) error.value = store.message || '未能删除这条收藏'
+    if (!await store.run({ type: 'remove-bookmark', id })) error.value = store.message || t('未能删除这条收藏')
     await nextTick()
     measure()
   } finally {
@@ -141,7 +142,7 @@ async function open(node: BookmarkNode): Promise<void> {
   try {
     // 地址由主进程按 id 从库里取（面板拿不到任意导航能力）。
     if (!await store.run({ type: 'open-bookmark', id: node.id })) {
-      error.value = store.message || '无法打开这条收藏'
+      error.value = store.message || t('无法打开这条收藏')
       return
     }
     await window.baoOverlay.closeQuick(true)
@@ -162,7 +163,7 @@ async function manage(): Promise<void> {
   error.value = ''
   try {
     if (!await store.run({ type: 'open-favorites' })) {
-      error.value = store.message || '无法打开收藏夹管理页'
+      error.value = store.message || t('无法打开收藏夹管理页')
       return
     }
     await window.baoOverlay.closeQuick(true)
@@ -208,14 +209,14 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 
 <template>
   <div class="hub-frame" @keydown="onKeydown">
-    <section id="bookmarks-panel" ref="panel" class="quick overlay-card overlay-menu hub" role="dialog" aria-label="收藏夹">
+    <section id="bookmarks-panel" ref="panel" class="quick overlay-card overlay-menu hub" role="dialog" :aria-label="t('收藏夹')">
       <h2 class="overlay-title">
-        <span>收藏夹</span>
+        <span>{{ t('收藏夹') }}</span>
         <span v-if="total" class="hub-count overlay-meta">{{ total }}</span>
       </h2>
       <div class="overlay-divider" role="presentation"></div>
 
-      <div v-if="total > 0" class="hub-lists" aria-label="收藏列表">
+      <div v-if="total > 0" class="hub-lists" :aria-label="t('收藏列表')">
         <!--
           文件夹是**可展开可关闭**的行（2026-11-26 反馈）：箭头转 180°，点一下铺开子项。
           之前是"分组标题 + 分隔线"，看起来像两个死标题，也没法收起。
@@ -233,7 +234,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
             class="row-chevron"
             :class="{ expanded: expanded.has(row.node.id) }"
             :aria-expanded="expanded.has(row.node.id)"
-            :aria-label="`${expanded.has(row.node.id) ? '收起' : '展开'}${row.node.title}`"
+            :aria-label="`${expanded.has(row.node.id) ? t('收起') : t('展开')}${row.node.title}`"
             @click="toggleFolder(row.node.id)"
           ><ShellIcon name="chevron" /></button>
           <!-- 没有子项的文件夹不画箭头：点了也不会有东西展开，那就是假控件。 -->
@@ -264,15 +265,15 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
             v-if="row.depth > 0"
             type="button"
             class="row-remove"
-            :aria-label="`删除收藏：${row.node.title}`"
-            :title="`删除${row.node.title}`"
+            :aria-label="t('删除收藏：{0}', row.node.title)"
+            :title="t('删除{0}', row.node.title)"
             :disabled="busy"
             @click="remove(row.node.id)"
           ><ShellIcon name="close" /></button>
         </div>
       </div>
       <p v-else class="overlay-empty">
-        还没有收藏。在网页上点地址栏里的星标即可收藏，收藏会出现在这里。
+        {{ t('还没有收藏。在网页上点地址栏里的星标即可收藏，收藏会出现在这里。') }}
       </p>
 
       <p v-if="error" class="overlay-error" role="status">{{ error }}</p>
@@ -282,7 +283,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
         面板只做快速浏览/打开，整理（拖动排序、改名、导入）在 `bao://favorites` 里做。
       -->
       <div class="overlay-divider" role="presentation"></div>
-      <button type="button" class="hub-manage" :disabled="busy" @click="manage">管理收藏夹</button>
+      <button type="button" class="hub-manage" :disabled="busy" @click="manage">{{ t('管理收藏夹') }}</button>
     </section>
   </div>
 </template>

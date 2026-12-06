@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   SESSION_STARTUP_MODES, SETTINGS_DOWNLOADS_HASH, THEME_MODES, bookmarkBarHint, bookmarkBarModeLabels, discardModeLabels,
-  prewarmModeSummaries, prewarmToggleHint, sessionStartupLabels, themeModeLabels
+  isLocale, prewarmModeSummaries, prewarmToggleHint, sessionStartupLabels, themeModeLabels
 } from '../shared/settings'
 import type { SanitizedSetting, SessionStartupMode, SettingsSnapshot, ThemeMode } from '../shared/settings'
 import { BOOKMARK_BAR_MODES } from '../shared/bookmarks'
@@ -146,9 +147,9 @@ async function clearEngineRules(): Promise<void> {
   rulesNotice.value = ''
   try {
     const cleared = await window.baoSettings.clearEngineRules()
-    rulesNotice.value = cleared ? '已清除站点引擎规则' : '清除失败，规则未改动'
+    rulesNotice.value = cleared ? t('已清除站点引擎规则') : t('清除失败，规则未改动')
   } catch {
-    rulesNotice.value = '清除失败，规则未改动'
+    rulesNotice.value = t('清除失败，规则未改动')
   } finally {
     rulesClearing.value = false
   }
@@ -166,9 +167,9 @@ async function forgetRule(host: string): Promise<void> {
   rulesNotice.value = ''
   try {
     const forgotten = await window.baoSettings.forgetEngineRule(host)
-    rulesNotice.value = forgotten ? `已忘记 ${host}` : `忘记 ${host} 失败，规则未改动`
+    rulesNotice.value = forgotten ? t('已忘记 {0}', host) : t('忘记 {0} 失败，规则未改动', host)
   } catch {
-    rulesNotice.value = `忘记 ${host} 失败，规则未改动`
+    rulesNotice.value = t('忘记 {0} 失败，规则未改动', host)
   } finally {
     forgetting.value.delete(host)
   }
@@ -181,10 +182,10 @@ async function clearSession(): Promise<void> {
   try {
     const cleared = await window.baoSettings.clearSession()
     dataNotice.value = cleared
-      ? '已清除已保存的会话与恢复提示；本次运行不再记录，下次启动恢复记录。'
-      : '清除失败，会话数据未改动'
+      ? t('已清除已保存的会话与恢复提示；本次运行不再记录，下次启动恢复记录。')
+      : t('清除失败，会话数据未改动')
   } catch {
-    dataNotice.value = '清除失败，会话数据未改动'
+    dataNotice.value = t('清除失败，会话数据未改动')
   } finally {
     sessionClearing.value = false
   }
@@ -207,9 +208,9 @@ async function chooseDownloadDirectory(): Promise<void> {
   try {
     const result = await window.baoSettings.chooseDownloadDirectory()
     if (result?.ok) apply(result.snapshot)
-    else if (result) error.value = failureText[result.code] ?? '下载目录未能保存'
+    else if (result) error.value = failureText[result.code] ?? t('下载目录未能保存')
   } catch {
-    error.value = '下载目录未能保存'
+    error.value = t('下载目录未能保存')
   } finally {
     directoryPicking.value = false
   }
@@ -219,7 +220,7 @@ async function openDownloads(): Promise<void> {
   try {
     if (await window.baoSettings.openDownloads()) return
   } catch {}
-  error.value = '无法打开下载管理页'
+  error.value = t('无法打开下载管理页')
 }
 
 async function openFavorites(): Promise<void> {
@@ -257,10 +258,10 @@ async function clearBookmarks(): Promise<void> {
   try {
     const cleared = await window.baoSettings.clearBookmarks()
     dataNotice.value = cleared
-      ? '已清除全部收藏内容（收藏夹栏与其他收藏夹的文件夹保留）。'
-      : '清除失败，收藏夹未改动'
+      ? t('已清除全部收藏内容（收藏夹栏与其他收藏夹的文件夹保留）。')
+      : t('清除失败，收藏夹未改动')
   } catch {
-    dataNotice.value = '清除失败，收藏夹未改动'
+    dataNotice.value = t('清除失败，收藏夹未改动')
   } finally {
     bookmarksClearing.value = false
   }
@@ -272,9 +273,9 @@ async function clearHistory(): Promise<void> {
   dataNotice.value = ''
   try {
     const cleared = await window.baoSettings.clearHistory()
-    dataNotice.value = cleared ? '已清除全部浏览历史记录。' : '清除失败，历史记录未改动'
+    dataNotice.value = cleared ? t('已清除全部浏览历史记录。') : t('清除失败，历史记录未改动')
   } catch {
-    dataNotice.value = '清除失败，历史记录未改动'
+    dataNotice.value = t('清除失败，历史记录未改动')
   } finally {
     historyClearing.value = false
   }
@@ -322,10 +323,15 @@ async function write(patch: SanitizedSetting): Promise<void> {
   try {
     const result = await window.baoSettings.write(patch.key, patch.value as never)
     if (result.ok) apply(result.snapshot)
-    else error.value = failureText[result.code] ?? '设置未能保存'
+    else error.value = failureText[result.code] ?? t('设置未能保存')
   } finally {
     busy.value = false
   }
+}
+
+function changeLanguage(event: Event): void {
+  const locale = (event.target as HTMLSelectElement).value
+  if (isLocale(locale)) void write({ key: 'locale', value: locale })
 }
 
 function chooseTheme(mode: ThemeMode): void {
@@ -515,11 +521,11 @@ const flashError = ref('')
 /** 「就绪」指本进程启动时已经注册；`restartRequired` 表示磁盘上的选择变了。 */
 const flashStatusText = computed(() => {
   const state = flash.value
-  if (!state) return '读取中…'
-  if (state.ready) return `已就绪${state.version ? ` · v${state.version}` : ''}`
-  if (state.found) return state.version ? `已发现 v${state.version}，重启后生效` : '已找到插件，重启后生效'
-  if (state.restartRequired) return '插件已移除，重启后停用'
-  return '未找到'
+  if (!state) return t('读取中…')
+  if (state.ready) return t('已就绪{0}', state.version ? ` · v${state.version}` : '')
+  if (state.found) return state.version ? t('已发现 v{0}，重启后生效', state.version) : t('已找到插件，重启后生效')
+  if (state.restartRequired) return t('插件已移除，重启后停用')
+  return t('未找到')
 })
 
 /** 只有磁盘上真有插件时才提供「打开所在文件夹」；否则 `path` 只是建议的投放位置。 */
@@ -543,10 +549,10 @@ async function importFlash(): Promise<void> {
     const result = await window.baoSettings.flashImport()
     if (result.ok) flash.value = result.status
     else if (result.code !== 'cancelled') {
-      flashError.value = result.code === 'invalid' ? '不是可用的插件文件'
-        : result.code === 'not-64-bit' ? '这个插件不是 64 位的，本应用只能加载 64 位 PPAPI 插件'
-        : result.code === 'not-pepper' ? '这个文件不是 PPAPI 插件（缺少 PPP_GetInterface 导出）'
-        : '复制失败，请检查文件权限'
+      flashError.value = result.code === 'invalid' ? t('不是可用的插件文件')
+        : result.code === 'not-64-bit' ? t('这个插件不是 64 位的，本应用只能加载 64 位 PPAPI 插件')
+        : result.code === 'not-pepper' ? t('这个文件不是 PPAPI 插件（缺少 PPP_GetInterface 导出）')
+        : t('复制失败，请检查文件权限')
     }
   } finally {
     flashBusy.value = false
@@ -572,8 +578,8 @@ function goFlashSection(): void {
 
 <template>
   <div class="settings-body">
-    <nav class="settings-nav" aria-label="设置分类">
-      <h1 class="nav-title">设置</h1>
+    <nav class="settings-nav" :aria-label="t('设置分类')">
+      <h1 class="nav-title">{{ t('设置') }}</h1>
       <!-- 左侧导航是真的分区切换（`:hidden` 只换内容，不重载文档）：每一项都有对应内容。 -->
       <template v-for="(group, index) in navGroups" :key="index">
         <div v-if="index > 0" class="nav-gap" aria-hidden="true"></div>
@@ -585,27 +591,27 @@ function goFlashSection(): void {
           @click="selectSection(item.id)"
         >
           <ShellIcon :name="item.icon" />
-          <span>{{ item.label }}</span>
+          <span>{{ t(item.label) }}</span>
         </button>
       </template>
     </nav>
 
     <main class="settings-content">
       <p v-if="storage === 'unavailable'" class="warn" role="alert">
-        设置存储不可用：本次修改不会保存，重启后回到默认值。
+        {{ t('设置存储不可用：本次修改不会保存，重启后回到默认值。') }}
       </p>
 
       <section class="setting-section" :hidden="section !== 'appearance'" aria-labelledby="theme-title">
         <header class="section-heading">
-          <h2 id="theme-title">主题</h2>
-          <p class="section-caption">选择最适合当前环境的界面外观</p>
+          <h2 id="theme-title">{{ t('主题') }}</h2>
+          <p class="section-caption">{{ t('选择最适合当前环境的界面外观') }}</p>
         </header>
         <div class="setting-card setting-card--row">
           <div class="preference-copy">
-            <h3>整体外观</h3>
-            <p>应用于标签页、页面、对话框和其他菜单</p>
+            <h3>{{ t('整体外观') }}</h3>
+            <p>{{ t('应用于标签页、页面、对话框和其他菜单') }}</p>
           </div>
-          <div class="segmented-control" role="radiogroup" aria-label="主题">
+          <div class="segmented-control" role="radiogroup" :aria-label="t('主题')">
             <button
               v-for="mode in themeModes"
               :key="mode"
@@ -613,11 +619,11 @@ function goFlashSection(): void {
               class="segmented-option theme-stop"
               role="radio"
               :aria-checked="theme === mode"
-              :aria-label="themeModeLabels[mode]"
+              :aria-label="t(themeModeLabels[mode])"
               @click="chooseTheme(mode)"
             >
               <span class="theme-mode-icon" :data-mode="mode" aria-hidden="true"></span>
-              <span class="segmented-option-label">{{ themeModeLabels[mode] }}</span>
+              <span class="segmented-option-label">{{ t(themeModeLabels[mode]) }}</span>
             </button>
           </div>
         </div>
@@ -625,13 +631,13 @@ function goFlashSection(): void {
 
       <section class="setting-section" :hidden="section !== 'appearance'" aria-labelledby="bookmark-bar-title">
         <header class="section-heading">
-          <h2 id="bookmark-bar-title">收藏夹栏</h2>
-          <p class="section-caption">{{ bookmarkBarHint }}</p>
+          <h2 id="bookmark-bar-title">{{ t('收藏夹栏') }}</h2>
+          <p class="section-caption">{{ t(bookmarkBarHint) }}</p>
         </header>
         <!-- 三档用竖排单选（与「默认引擎」同一形态）：标签比主题那三档长得多，
              横排分段控件会把它压成"仅在新标签页…"。 -->
         <div class="setting-card">
-          <div role="radiogroup" aria-label="显示收藏夹栏" class="choices">
+          <div role="radiogroup" :aria-label="t('显示收藏夹栏')" class="choices">
             <button
               v-for="mode in bookmarkBarModes"
               :key="mode"
@@ -642,42 +648,42 @@ function goFlashSection(): void {
               @click="chooseBookmarkBar(mode)"
             >
               <span class="radio" aria-hidden="true"></span>
-              <span class="label">{{ bookmarkBarModeLabels[mode] }}</span>
+              <span class="label">{{ t(bookmarkBarModeLabels[mode]) }}</span>
             </button>
           </div>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
-            <span>整理收藏</span>
+            <span>{{ t('整理收藏') }}</span>
             <button
               type="button"
               class="action"
-              aria-label="管理收藏夹"
+              :aria-label="t('管理收藏夹')"
               :disabled="favoritesOpening"
               @click="openFavorites"
-            >管理收藏夹</button>
+            >{{ t('管理收藏夹') }}</button>
           </div>
-          <p class="lead">在管理页里拖动排序、重命名或删除文件夹，也能导入 Chrome/Edge 导出的书签。</p>
+          <p class="lead">{{ t('在管理页里拖动排序、重命名或删除文件夹，也能导入 Chrome/Edge 导出的书签。') }}</p>
         </div>
       </section>
 
       <section class="setting-section" :hidden="section !== 'engine'" aria-labelledby="engine-title">
         <header class="section-heading">
-          <h2 id="engine-title">默认引擎</h2>
-          <p class="section-caption">决定 Flash 内容优先使用的运行方式</p>
+          <h2 id="engine-title">{{ t('默认引擎') }}</h2>
+          <p class="section-caption">{{ t('决定 Flash 内容优先使用的运行方式') }}</p>
         </header>
         <div class="setting-card">
-          <div role="radiogroup" aria-label="默认引擎" class="choices">
+          <div role="radiogroup" :aria-label="t('默认引擎')" class="choices">
             <button
               type="button"
               class="choice"
               role="radio"
               :aria-checked="engine === 'ppapi'"
               :aria-disabled="flashReady ? 'false' : 'true'"
-              :title="flashReady ? undefined : '未检测到 Flash 插件，当前自动使用 Ruffle'"
+              :title="flashReady ? undefined : t('未检测到 Flash 插件，当前自动使用 Ruffle')"
               @click="chooseEngine('ppapi')"
             >
               <span class="radio" aria-hidden="true"></span>
-              <span class="label">原生 Flash（PPAPI）</span>
+              <span class="label">{{ t('原生 Flash（PPAPI）') }}</span>
             </button>
             <button
               type="button"
@@ -695,13 +701,13 @@ function goFlashSection(): void {
 
       <section class="setting-section" :hidden="section !== 'privacy'" aria-labelledby="search-title">
         <header class="section-heading">
-          <h2 id="search-title">搜索引擎</h2>
-          <p class="section-caption">选择地址栏与新标签页默认使用的搜索服务</p>
+          <h2 id="search-title">{{ t('搜索引擎') }}</h2>
+          <p class="section-caption">{{ t('选择地址栏与新标签页默认使用的搜索服务') }}</p>
         </header>
         <div class="setting-card">
           <div class="select-row">
             <div class="preference-copy">
-              <h3>默认搜索引擎</h3>
+              <h3>{{ t('默认搜索引擎') }}</h3>
             </div>
             <!-- 下拉框：当前选中的排第一行（打开就见"现在选的是谁"），点外面 / Esc 收起。 -->
             <div ref="engineSelect" class="engine-select">
@@ -713,20 +719,20 @@ function goFlashSection(): void {
                 aria-haspopup="listbox"
                 aria-controls="search-engine-menu"
                 :aria-expanded="engineMenuOpen"
-                :aria-label="`搜索引擎：${searchEngineLabels[searchEngine]}`"
+                :aria-label="t('搜索引擎：{0}', t(searchEngineLabels[searchEngine]))"
                 :style="engineTriggerWidth ? { minWidth: `${engineTriggerWidth}px` } : undefined"
                 @click="toggleEngineMenu"
                 @keydown.down.prevent="openEngineMenu(0)"
                 @keydown.up.prevent="openEngineMenu(-1)"
                 @keydown.esc.prevent="closeEngineMenu(true)"
               >
-                <span class="engine-trigger-label">{{ searchEngineLabels[searchEngine] }}</span>
+                <span class="engine-trigger-label">{{ t(searchEngineLabels[searchEngine]) }}</span>
                 <!--
                   撑宽用的隐形副本（Edge 的做法）：取**最宽的那个引擎名**，这样切换选项时
                   按钮宽度不会跳，下拉也就不必比按钮宽出一截（2026-11-26 反馈）。
                 -->
                 <span class="engine-trigger-sizer" aria-hidden="true">
-                  <span v-for="item in SEARCH_ENGINES" :key="item">{{ searchEngineLabels[item] }}</span>
+                  <span v-for="item in SEARCH_ENGINES" :key="item">{{ t(searchEngineLabels[item]) }}</span>
                 </span>
                 <ShellIcon name="chevron" class="engine-chevron" />
               </button>
@@ -738,7 +744,7 @@ function goFlashSection(): void {
                   ref="engineMenu"
                   class="engine-menu"
                   role="listbox"
-                  aria-label="搜索引擎"
+                  :aria-label="t('搜索引擎')"
                   :style="engineMenuStyle"
                   @keydown="onEngineMenuKeydown"
                 >
@@ -755,7 +761,7 @@ function goFlashSection(): void {
                       <span class="engine-check" aria-hidden="true">
                         <ShellIcon v-if="searchEngine === item" name="check" />
                       </span>
-                      <span class="label">{{ searchEngineLabels[item] }}</span>
+                      <span class="label">{{ t(searchEngineLabels[item]) }}</span>
                     </button>
                   </li>
                 </ul>
@@ -766,17 +772,16 @@ function goFlashSection(): void {
       </section>
 
       <section id="flash-section" class="setting-section" :hidden="section !== 'engine'" aria-labelledby="flash-title">
-        <header class="section-heading"><h2 id="flash-title">Flash 插件</h2></header>
+        <header class="section-heading"><h2 id="flash-title">{{ t('Flash 插件') }}</h2></header>
         <div class="setting-card">
           <div class="select-row flash-row">
             <span class="flash-state" :class="{ ready: flash?.ready }">{{ flashStatusText }}</span>
             <span class="flash-path" :title="flash?.path">{{ flash?.path }}</span>
-            <button type="button" class="action" :disabled="!flash?.found" @click="revealFlash">打开所在文件夹</button>
-            <button type="button" class="action" :disabled="flashBusy" @click="importFlash">导入</button>
+            <button type="button" class="action" :disabled="!flash?.found" @click="revealFlash">{{ t('打开所在文件夹') }}</button>
+            <button type="button" class="action" :disabled="flashBusy" @click="importFlash">{{ t('导入') }}</button>
           </div>
           <p v-if="flashMissing" class="lead">
-            已自动查找系统安装的 Flash、Chrome/Chromium 的 PepperFlash、常见双核浏览器与下载目录。
-            需要指定版本时用「导入」，导入的插件优先于自动发现。
+            {{ t('已自动查找系统安装的 Flash、Chrome/Chromium 的 PepperFlash、常见双核浏览器与下载目录。 需要指定版本时用「导入」，导入的插件优先于自动发现。') }}
           </p>
           <p v-if="flashError" class="error" role="status">{{ flashError }}</p>
         </div>
@@ -784,17 +789,17 @@ function goFlashSection(): void {
 
       <section class="setting-section" :hidden="section !== 'engine'" aria-labelledby="rules-title">
         <header class="section-heading">
-          <h2 id="rules-title">站点引擎规则</h2>
+          <h2 id="rules-title">{{ t('站点引擎规则') }}</h2>
           <p class="section-caption">
-            各站点「记住的引擎」决定它下次打开用哪种渲染方式
+            {{ t('各站点「记住的引擎」决定它下次打开用哪种渲染方式') }}
           </p>
         </header>
         <div class="setting-card">
           <div class="select-row">
-            <span>已记住 {{ engineRules.length }} 个站点</span>
-            <button type="button" class="action" aria-label="清除站点引擎规则" :disabled="rulesClearing || engineRules.length === 0" @click="clearEngineRules">全部清除</button>
+            <span>{{ t('已记住 {0} 个站点', engineRules.length) }}</span>
+            <button type="button" class="action" :aria-label="t('清除站点引擎规则')" :disabled="rulesClearing || engineRules.length === 0" @click="clearEngineRules">{{ t('全部清除') }}</button>
           </div>
-          <p v-if="engineRules.length === 0" class="lead">还没有记住的站点。</p>
+          <p v-if="engineRules.length === 0" class="lead">{{ t('还没有记住的站点。') }}</p>
           <template v-else>
             <!-- 规则可能很多（每个站点一条）：超过阈值给过滤框，列表自身封顶滚动，
                  不把整页拉成几千像素（2026-11-26）。 -->
@@ -803,33 +808,33 @@ function goFlashSection(): void {
               v-model="ruleQuery"
               type="search"
               class="rule-filter"
-              aria-label="按站点过滤规则"
-              placeholder="按站点过滤"
+              :aria-label="t('按站点过滤规则')"
+              :placeholder="t('按站点过滤')"
               spellcheck="false"
             >
             <ul v-if="filteredRules.length" class="rule-list">
               <li v-for="rule in filteredRules" :key="rule.host" class="select-row rule-row">
                 <span class="rule-host" :title="rule.host">{{ rule.host }}</span>
-                <span class="rule-engine">{{ engineLabels[rule.engine] }}</span>
+                <span class="rule-engine">{{ t(engineLabels[rule.engine]) }}</span>
                 <button
                   type="button"
                   class="action"
-                  :aria-label="`忘记 ${rule.host} 的引擎规则`"
+                  :aria-label="t('忘记 {0} 的引擎规则', rule.host)"
                   :disabled="forgetting.has(rule.host)"
                   @click="forgetRule(rule.host)"
-                >忘记</button>
+                >{{ t('忘记') }}</button>
               </li>
             </ul>
-            <p v-else class="lead">没有匹配「{{ ruleQuery }}」的站点。</p>
+            <p v-else class="lead">{{ t('没有匹配「{0}」的站点。', ruleQuery) }}</p>
           </template>
           <p v-if="rulesNotice" role="status">{{ rulesNotice }}</p>
         </div>
       </section>
 
       <section class="setting-section" :hidden="section !== 'startup'" aria-labelledby="startup-title">
-        <header class="section-heading"><h2 id="startup-title">启动</h2></header>
+        <header class="section-heading"><h2 id="startup-title">{{ t('启动') }}</h2></header>
         <div class="setting-card">
-          <div role="radiogroup" aria-label="启动时" class="choices">
+          <div role="radiogroup" :aria-label="t('启动时')" class="choices">
             <button
               v-for="mode in startupModes"
               :key="mode"
@@ -840,28 +845,28 @@ function goFlashSection(): void {
               @click="chooseStartup(mode)"
             >
               <span class="radio" aria-hidden="true"></span>
-              <span class="label">{{ sessionStartupLabels[mode] }}</span>
+              <span class="label">{{ t(sessionStartupLabels[mode]) }}</span>
             </button>
           </div>
         </div>
       </section>
 
       <section class="setting-section" :hidden="section !== 'performance'" aria-labelledby="perf-title">
-        <header class="section-heading"><h2 id="perf-title">性能</h2></header>
+        <header class="section-heading"><h2 id="perf-title">{{ t('性能') }}</h2></header>
         <div class="setting-card">
           <div class="toggle-row">
             <div class="preference-copy">
-              <h3>飞窗预热</h3>
+              <h3>{{ t('飞窗预热') }}</h3>
               <!-- 说明跟着开关走：静态一句「决定何时准备好」看不出现在到底会不会预热。 -->
-              <p>{{ prewarmModeSummaries[prewarm] }}</p>
+              <p>{{ t(prewarmModeSummaries[prewarm]) }}</p>
             </div>
             <button
               type="button"
               class="toggle"
               role="switch"
               :aria-checked="prewarm === 'always'"
-              aria-label="飞窗预热"
-              :title="prewarmToggleHint"
+              :aria-label="t('飞窗预热')"
+              :title="t(prewarmToggleHint)"
               @click="togglePrewarm"
             >
               <span class="toggle-knob" aria-hidden="true"></span>
@@ -870,15 +875,15 @@ function goFlashSection(): void {
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="toggle-row">
             <div class="preference-copy">
-              <h3>后台标签休眠</h3>
-              <p>{{ discardModeLabels[tabDiscard] }}</p>
+              <h3>{{ t('后台标签休眠') }}</h3>
+              <p>{{ t(discardModeLabels[tabDiscard]) }}</p>
             </div>
             <button
               type="button"
               class="toggle"
               role="switch"
               :aria-checked="tabDiscard === 'auto'"
-              aria-label="后台标签休眠"
+              :aria-label="t('后台标签休眠')"
               @click="toggleTabDiscard"
             >
               <span class="toggle-knob" aria-hidden="true"></span>
@@ -888,23 +893,23 @@ function goFlashSection(): void {
       </section>
 
       <section class="setting-section" :hidden="section !== 'downloads'" aria-labelledby="downloads-setting-title">
-        <header class="section-heading"><h2 id="downloads-setting-title">下载</h2></header>
+        <header class="section-heading"><h2 id="downloads-setting-title">{{ t('下载') }}</h2></header>
         <div class="setting-card">
           <div class="toggle-row">
             <div class="preference-copy download-directory">
-              <h3>默认保存位置</h3>
-              <p>{{ snapshot?.downloadDirectory || '系统下载文件夹' }}</p>
+              <h3>{{ t('默认保存位置') }}</h3>
+              <p>{{ snapshot?.downloadDirectory || t('系统下载文件夹') }}</p>
             </div>
             <div class="download-setting-actions">
-              <button type="button" class="action" :disabled="busy || directoryPicking" @click="chooseDownloadDirectory">更改目录</button>
+              <button type="button" class="action" :disabled="busy || directoryPicking" @click="chooseDownloadDirectory">{{ t('更改目录') }}</button>
               <button v-if="current?.downloadDirectory" type="button" class="action" :disabled="busy || directoryPicking"
-                @click="write({ key: 'download.directory', value: '' })">恢复默认</button>
+                @click="write({ key: 'download.directory', value: '' })">{{ t('恢复默认') }}</button>
             </div>
           </div>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="toggle-row">
-            <div class="preference-copy"><h3>下载前询问保存位置</h3></div>
-            <button type="button" class="toggle" role="switch" aria-label="下载前询问保存位置" :disabled="busy || !current"
+            <div class="preference-copy"><h3>{{ t('下载前询问保存位置') }}</h3></div>
+            <button type="button" class="toggle" role="switch" :aria-label="t('下载前询问保存位置')" :disabled="busy || !current"
               :aria-checked="current?.downloadAskWhere ?? false"
               @click="write({ key: 'download.ask-where', value: !current?.downloadAskWhere })">
               <span class="toggle-knob" aria-hidden="true"></span>
@@ -913,10 +918,10 @@ function goFlashSection(): void {
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="toggle-row">
             <div class="preference-copy">
-              <h3>下载完成时提醒</h3>
-              <p id="download-notice-description">在工具栏显示已下载的文件名，浏览器在后台时发送系统通知。</p>
+              <h3>{{ t('下载完成时提醒') }}</h3>
+              <p id="download-notice-description">{{ t('在工具栏显示已下载的文件名，浏览器在后台时发送系统通知。') }}</p>
             </div>
-            <button type="button" class="toggle" role="switch" aria-label="下载完成时提醒" :disabled="busy || !current"
+            <button type="button" class="toggle" role="switch" :aria-label="t('下载完成时提醒')" :disabled="busy || !current"
               :aria-checked="current?.downloadCompletionNotice ?? false"
               aria-describedby="download-notice-description"
               @click="write({ key: 'download.completion-notice', value: !current?.downloadCompletionNotice })">
@@ -925,84 +930,87 @@ function goFlashSection(): void {
           </div>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="toggle-row">
-            <div class="preference-copy"><h3>下载记录</h3></div>
-            <button type="button" class="action" @click="openDownloads">打开下载管理页</button>
+            <div class="preference-copy"><h3>{{ t('下载记录') }}</h3></div>
+            <button type="button" class="action" @click="openDownloads">{{ t('打开下载管理页') }}</button>
           </div>
         </div>
       </section>
 
       <section class="setting-section" :hidden="section !== 'language'" aria-labelledby="language-title">
-        <header class="section-heading"><h2 id="language-title">语言</h2></header>
+        <header class="section-heading"><h2 id="language-title">{{ t('语言') }}</h2></header>
         <div class="setting-card">
           <div class="value-row">
             <div class="preference-copy">
-              <h3>界面语言</h3>
-              <p>当前版本仅提供一种界面语言</p>
+              <h3>{{ t('界面语言') }}</h3>
             </div>
-            <span class="current-value">简体中文</span>
+            <select class="language-select" :aria-label="t('界面语言')" :value="current?.locale" :disabled="busy || !current"
+              @change="changeLanguage">
+              <option value="zh-CN" lang="zh-CN">简体中文</option>
+              <option value="en-US" lang="en">English</option>
+            </select>
           </div>
         </div>
       </section>
 
       <section class="setting-section" :hidden="section !== 'privacy'" aria-labelledby="privacy-title">
         <header class="section-heading">
-          <h2 id="privacy-title">浏览数据</h2>
-          <p class="section-caption">清除保存在本机上的浏览会话、历史记录与收藏</p>
+          <h2 id="privacy-title">{{ t('浏览数据') }}</h2>
+          <p class="section-caption">{{ t('清除保存在本机上的浏览会话、历史记录与收藏') }}</p>
         </header>
         <div class="setting-card">
           <div class="select-row">
-            <span>已保存的会话</span>
-            <button type="button" class="action" aria-label="清除已保存的会话" :disabled="sessionClearing" @click="clearSession">清除</button>
+            <span>{{ t('已保存的会话') }}</span>
+            <button type="button" class="action" :aria-label="t('清除已保存的会话')" :disabled="sessionClearing" @click="clearSession">{{ t('清除') }}</button>
           </div>
-          <p class="lead">删除上次退出时保存的标签记录与崩溃恢复提示。清除后本次运行不再记录会话，下次启动恢复记录。</p>
+          <p class="lead">{{ t('删除上次退出时保存的标签记录与崩溃恢复提示。清除后本次运行不再记录会话，下次启动恢复记录。') }}</p>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
-            <span>历史记录</span>
+            <span>{{ t('历史记录') }}</span>
             <span class="row-actions">
-              <button type="button" class="action" aria-label="管理历史记录" :disabled="historyOpening" @click="openHistory">管理历史记录</button>
-              <button type="button" class="action" aria-label="清除全部历史记录" :disabled="historyClearing" @click="clearHistory">清除</button>
+              <button type="button" class="action" :aria-label="t('管理历史记录')" :disabled="historyOpening" @click="openHistory">{{ t('管理历史记录') }}</button>
+              <button type="button" class="action" :aria-label="t('清除全部历史记录')" :disabled="historyClearing" @click="clearHistory">{{ t('清除') }}</button>
             </span>
           </div>
-          <p class="lead">删除本机保存的网页访问记录；不会删除收藏夹或已打开的标签。</p>
+          <p class="lead">{{ t('删除本机保存的网页访问记录；不会删除收藏夹或已打开的标签。') }}</p>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
-            <span>收藏夹</span>
-            <button type="button" class="action" aria-label="清除全部收藏" :disabled="bookmarksClearing" @click="clearBookmarks">清除</button>
+            <span>{{ t('收藏夹') }}</span>
+            <button type="button" class="action" :aria-label="t('清除全部收藏')" :disabled="bookmarksClearing" @click="clearBookmarks">{{ t('清除') }}</button>
           </div>
-          <p class="lead">删除收藏夹里的全部网址与文件夹。「收藏夹栏」与「其他收藏夹」两个根保留，删掉的收藏无法恢复。</p>
+          <p class="lead">{{ t('删除收藏夹里的全部网址与文件夹。「收藏夹栏」与「其他收藏夹」两个根保留，删掉的收藏无法恢复。') }}</p>
           <p v-if="dataNotice" role="status">{{ dataNotice }}</p>
         </div>
       </section>
 
       <section class="setting-section" :hidden="section !== 'about'" aria-labelledby="about-title">
         <header class="section-heading">
-          <h2 id="about-title">版本信息</h2>
-          <p class="section-caption">运行时版本与本机 Flash 插件状态</p>
+          <h2 id="about-title">{{ t('版本信息') }}</h2>
+          <p class="section-caption">{{ t('运行时版本与本机 Flash 插件状态') }}</p>
         </header>
         <div class="setting-card">
           <div class="value-row">
             <div class="preference-copy">
               <h3>BaoFlashBrowser Next</h3>
-              <p>自带 Flash（PPAPI）运行时的浏览器外壳</p>
+              <p>{{ t('自带 Flash（PPAPI）运行时的浏览器外壳') }}</p>
             </div>
             <span class="current-value">v{{ runtime.app }}</span>
           </div>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="value-row">
             <div class="preference-copy">
-              <h3>内核</h3>
+              <h3>{{ t('内核') }}</h3>
               <p>Electron {{ runtime.electron }} · Chromium {{ runtime.chromium }}</p>
             </div>
           </div>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="value-row">
             <div class="preference-copy">
-              <h3>Flash 插件</h3>
+              <h3>{{ t('Flash 插件') }}</h3>
               <p :title="flash?.path">{{ flashStatusText }}</p>
             </div>
             <!-- 关于里只放状态摘要：导入/定位这些动作都在「引擎 → Flash 插件」那张卡里，
                  两处各放一套按钮会让人以为功能分叉了（2026-11-26 反馈）。 -->
-            <button type="button" class="action" aria-label="去 Flash 插件设置" @click="goFlashSection">Flash 插件设置</button>
+            <button type="button" class="action" :aria-label="t('去 Flash 插件设置')" @click="goFlashSection">{{ t('Flash 插件设置') }}</button>
           </div>
         </div>
       </section>
@@ -1418,6 +1426,16 @@ button:disabled { cursor: default; opacity: 0.6; }
   color: var(--text-secondary);
   background: var(--surface-hover);
   font-size: 12px;
+}
+
+.language-select {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--stroke-control);
+  border-radius: var(--radius-control);
+  background: var(--surface-input);
+  color: inherit;
+  font: inherit;
 }
 
 .select-row {

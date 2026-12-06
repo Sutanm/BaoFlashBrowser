@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t, uiLocale } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { downloadFailures } from '../shared/downloads'
 import type { DownloadAction, DownloadEntry, DownloadState } from '../shared/downloads'
@@ -29,7 +30,7 @@ const address = ref('')
 const adding = ref(false)
 const clearing = ref(false)
 const dialogError = ref('')
-const timestamp = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+const timestamp = computed(() => new Intl.DateTimeFormat(uiLocale.value, { dateStyle: 'medium', timeStyle: 'short' }))
 const states: Record<DownloadState, string> = {
   choosing: '等待选择保存位置', progressing: '下载中', paused: '已暂停',
   interrupted: '下载中断', stopped: '已中断', completed: '已完成', cancelled: '已取消', failed: '下载失败'
@@ -57,7 +58,7 @@ const hasRemovable = computed(() => entries.value.some((entry) => entry.canRemov
 function bytes(value: number): string {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
   const index = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, value)) / 10))
-  return `${(value / 1024 ** index).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} ${units[index]}`
+  return `${(value / 1024 ** index).toLocaleString(uiLocale.value, { maximumFractionDigits: 1 })} ${units[index]}`
 }
 
 function showsProgress(state: DownloadState): boolean {
@@ -179,9 +180,9 @@ async function control(entry: DownloadEntry, action: DownloadAction): Promise<vo
   pending.value.add(entry.id)
   message.value = ''
   try {
-    if (!await window.baoDownloads.control(entry.id, action)) message.value = '任务状态已变化。'
+    if (!await window.baoDownloads.control(entry.id, action)) message.value = t('任务状态已变化。')
   } catch {
-    message.value = '暂时无法操作下载任务。'
+    message.value = t('暂时无法操作下载任务。')
   } finally {
     pending.value.delete(entry.id)
   }
@@ -208,7 +209,7 @@ async function actOnFile(entry: DownloadEntry, action: 'reveal' | 'trash'): Prom
   }
   fileActionError.value = {
     id: entry.id,
-    text: action === 'trash' ? '无法将文件移到回收站。' : '暂时无法在文件夹中显示。'
+    text: action === 'trash' ? t('无法将文件移到回收站。') : t('暂时无法在文件夹中显示。')
   }
 }
 
@@ -216,9 +217,9 @@ const reveal = (entry: DownloadEntry) => actOnFile(entry, 'reveal')
 const trash = (entry: DownloadEntry) => actOnFile(entry, 'trash')
 
 function statusText(entry: DownloadEntry): string {
-  if (entry.fileTrashed) return '已删除'
-  if (entry.fileUnavailable) return entry.fileUnavailable === 'missing' ? '已移动或删除' : '原文件已更换'
-  return entry.failure === 'network' ? '连接中断' : states[entry.state]
+  if (entry.fileTrashed) return t('已删除')
+  if (entry.fileUnavailable) return entry.fileUnavailable === 'missing' ? t('已移动或删除') : t('原文件已更换')
+  return entry.failure === 'network' ? t('连接中断') : t(states[entry.state])
 }
 
 async function openSource(entry: DownloadEntry): Promise<void> {
@@ -229,9 +230,9 @@ async function openSource(entry: DownloadEntry): Promise<void> {
       if (!isPage.value) await window.baoOverlay.closeQuick(false)
       return
     }
-    message.value = '暂时无法打开原网页。'
+    message.value = t('暂时无法打开原网页。')
   } catch {
-    message.value = '暂时无法打开原网页。'
+    message.value = t('暂时无法打开原网页。')
   } finally {
     pending.value.delete(entry.id)
   }
@@ -244,14 +245,14 @@ async function openPage(): Promise<void> {
       return
     }
   } catch {}
-  message.value = '无法打开下载管理页。'
+  message.value = t('无法打开下载管理页。')
 }
 
 async function openSettings(): Promise<void> {
   try {
     if (await window.baoDownloads.openSettings()) return
   } catch {}
-  message.value = '无法打开下载设置。'
+  message.value = t('无法打开下载设置。')
 }
 
 async function remove(entry: DownloadEntry): Promise<void> {
@@ -265,7 +266,7 @@ async function remove(entry: DownloadEntry): Promise<void> {
   } catch {} finally {
     pending.value.delete(entry.id)
   }
-  message.value = '无法移除下载记录。'
+  message.value = t('无法移除下载记录。')
 }
 
 function showDialog(dialog: HTMLDialogElement | undefined): void {
@@ -282,9 +283,9 @@ async function clearRecords(): Promise<void> {
       clearDialog.value?.close()
       return
     }
-    dialogError.value = '无法清除下载记录。'
+    dialogError.value = t('无法清除下载记录。')
   } catch {
-    dialogError.value = '无法清除下载记录。'
+    dialogError.value = t('无法清除下载记录。')
   } finally {
     clearing.value = false
   }
@@ -302,12 +303,12 @@ async function addDownload(): Promise<void> {
       query.value = ''
       addDialog.value?.close()
     } else if (result === 'invalid') {
-      dialogError.value = '请输入无查询参数的公开 HTTP 或 HTTPS 直链。'
+      dialogError.value = t('请输入无查询参数的公开 HTTP 或 HTTPS 直链。')
     } else if (result === 'unavailable') {
-      dialogError.value = '暂时无法添加下载。'
+      dialogError.value = t('暂时无法添加下载。')
     }
   } catch {
-    dialogError.value = '暂时无法添加下载。'
+    dialogError.value = t('暂时无法添加下载。')
   } finally {
     adding.value = false
   }
@@ -318,9 +319,9 @@ async function restart(entry: DownloadEntry): Promise<void> {
   message.value = ''
   try {
     const result = await window.baoDownloads.restart(entry.id)
-    if (result === 'unavailable' || result === 'invalid') message.value = '无法重新下载。'
+    if (result === 'unavailable' || result === 'invalid') message.value = t('无法重新下载。')
   } catch {
-    message.value = '无法重新下载。'
+    message.value = t('无法重新下载。')
   } finally {
     pending.value.delete(entry.id)
   }
@@ -347,15 +348,15 @@ onBeforeUnmount(() => {
     <section ref="card" :class="isPage ? 'downloads-page-content' : 'overlay-card overlay-menu quick downloads-card'"
       :role="isPage ? 'main' : 'dialog'" aria-labelledby="downloads-title">
       <header :class="isPage ? 'downloads-page-head' : 'overlay-menu-head'">
-        <h1 v-if="isPage" id="downloads-title">下载</h1>
-        <h2 v-else id="downloads-title" class="overlay-title">下载</h2>
+        <h1 v-if="isPage" id="downloads-title">{{ t('下载') }}</h1>
+        <h2 v-else id="downloads-title" class="overlay-title">{{ t('下载') }}</h2>
         <div v-if="isPage" class="downloads-header-actions">
-          <button type="button" class="overlay-button" @click="openSettings">下载设置</button>
-          <button type="button" class="overlay-button" @click="showDialog(addDialog)">添加直链</button>
-          <button type="button" class="overlay-button" :disabled="!hasRemovable" @click="showDialog(clearDialog)">清除已结束记录</button>
+          <button type="button" class="overlay-button" @click="openSettings">{{ t('下载设置') }}</button>
+          <button type="button" class="overlay-button" @click="showDialog(addDialog)">{{ t('添加直链') }}</button>
+          <button type="button" class="overlay-button" :disabled="!hasRemovable" @click="showDialog(clearDialog)">{{ t('清除已结束记录') }}</button>
         </div>
         <div v-else class="downloads-header-actions">
-          <button type="button" class="overlay-icon-button" title="打开下载管理页" aria-label="打开下载管理页" @click="openPage">
+          <button type="button" class="overlay-icon-button" :title="t('打开下载管理页')" :aria-label="t('打开下载管理页')" @click="openPage">
             <ShellIcon name="open-page" />
           </button>
           <ToolbarPinButton view="downloads" @failure="message = $event" />
@@ -364,20 +365,20 @@ onBeforeUnmount(() => {
       <div v-if="isPage" class="downloads-filters">
         <label class="downloads-search">
           <ShellIcon name="search" />
-          <input v-model="query" type="search" aria-label="搜索下载" placeholder="按文件名或站点搜索">
+          <input v-model="query" type="search" :aria-label="t('搜索下载')" :placeholder="t('按文件名或站点搜索')">
         </label>
-        <select v-model="filter" aria-label="按下载状态筛选">
-          <option value="all">所有状态</option>
-          <option value="active">进行中</option>
-          <option value="completed">已完成</option>
-          <option value="attention">失败和中断</option>
-          <option value="cancelled">已取消</option>
+        <select v-model="filter" :aria-label="t('按下载状态筛选')">
+          <option value="all">{{ t('所有状态') }}</option>
+          <option value="active">{{ t('进行中') }}</option>
+          <option value="completed">{{ t('已完成') }}</option>
+          <option value="attention">{{ t('失败和中断') }}</option>
+          <option value="cancelled">{{ t('已取消') }}</option>
         </select>
       </div>
-      <p v-if="message || readFailed" class="overlay-error" role="status">{{ message || '暂时无法读取下载。' }}</p>
-      <p v-if="storageFailed" class="overlay-error" role="status">部分下载记录可能未保存。</p>
+      <p v-if="message || readFailed" class="overlay-error" role="status">{{ message || t('暂时无法读取下载。') }}</p>
+      <p v-if="storageFailed" class="overlay-error" role="status">{{ t('部分下载记录可能未保存。') }}</p>
       <p v-if="ready && !readFailed && !visibleEntries.length" class="overlay-empty">
-        {{ query || filter !== 'all' ? '没有匹配的下载记录' : '还没有下载记录' }}
+        {{ query || filter !== 'all' ? t('没有匹配的下载记录') : t('还没有下载记录') }}
       </p>
       <ul v-if="visibleEntries.length" class="downloads-list">
         <li v-for="entry in visibleEntries" :key="entry.id" class="download-row"
@@ -393,23 +394,23 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <button v-if="entry.canReveal" type="button" class="overlay-icon-button download-reveal"
-              aria-label="在文件夹中显示" title="在文件夹中显示" :disabled="pending.has(entry.id)" @click="reveal(entry)">
+              :aria-label="t('在文件夹中显示')" :title="t('在文件夹中显示')" :disabled="pending.has(entry.id)" @click="reveal(entry)">
               <ShellIcon name="folder" />
             </button>
             <button v-if="entry.canTrash" type="button" class="overlay-icon-button download-reveal"
-              aria-label="删除文件" title="删除文件（移到回收站）" :disabled="pending.has(entry.id)" @click="trash(entry)">
+              :aria-label="t('删除文件')" :title="t('删除文件（移到回收站）')" :disabled="pending.has(entry.id)" @click="trash(entry)">
               <ShellIcon name="trash" />
             </button>
             <button v-if="entry.canRemove" type="button" class="overlay-icon-button download-reveal"
-              aria-label="移除下载记录" title="移除下载记录" :disabled="pending.has(entry.id)" @click="remove(entry)">
+              :aria-label="t('移除下载记录')" :title="t('移除下载记录')" :disabled="pending.has(entry.id)" @click="remove(entry)">
               <ShellIcon name="close" />
             </button>
           </div>
-          <p v-if="entry.failure" class="overlay-error" role="status">{{ downloadFailures[entry.failure].text }}</p>
+          <p v-if="entry.failure" class="overlay-error" role="status">{{ t(downloadFailures[entry.failure].text) }}</p>
           <p v-if="fileActionError?.id === entry.id" class="overlay-error" role="status">{{ fileActionError.text }}</p>
           <template v-if="showsProgress(entry.state)">
             <progress v-if="entry.totalBytes !== null || entry.state === 'progressing'"
-              :aria-label="`${entry.name}的下载进度`"
+              :aria-label="t('{0}的下载进度', entry.name)"
               :value="entry.totalBytes === null ? undefined : entry.receivedBytes"
               :max="entry.totalBytes ?? 1"
             />
@@ -420,53 +421,53 @@ onBeforeUnmount(() => {
           <div v-if="canPause(entry) || entry.canResume || entry.canCancel || entry.canOpenSource || (isPage && entry.canRestart)"
             class="download-actions">
             <button v-if="canPause(entry)" type="button" class="overlay-button" :disabled="pending.has(entry.id)"
-              @click="control(entry, 'pause')">暂停</button>
+              @click="control(entry, 'pause')">{{ t('暂停') }}</button>
             <button v-if="entry.canResume" type="button" class="overlay-button" :disabled="pending.has(entry.id)"
-              @click="control(entry, 'resume')">继续</button>
+              @click="control(entry, 'resume')">{{ t('继续') }}</button>
             <button v-if="entry.canCancel" type="button" class="overlay-button"
-              :disabled="pending.has(entry.id)" @click="control(entry, 'cancel')">取消</button>
+              :disabled="pending.has(entry.id)" @click="control(entry, 'cancel')">{{ t('取消') }}</button>
             <button v-if="entry.canOpenSource" type="button" class="overlay-button" :disabled="pending.has(entry.id)"
-              @click="openSource(entry)">返回原网页</button>
+              @click="openSource(entry)">{{ t('返回原网页') }}</button>
             <button v-if="isPage && entry.canRestart" type="button" class="overlay-button" :disabled="pending.has(entry.id)"
-              @click="restart(entry)">重新下载</button>
+              @click="restart(entry)">{{ t('重新下载') }}</button>
           </div>
         </li>
       </ul>
     </section>
-    <div ref="actionMenu" popover="manual" role="menu" aria-label="下载操作"
+    <div ref="actionMenu" popover="manual" role="menu" :aria-label="t('下载操作')"
       class="overlay-card download-menu" @keydown="moveMenuFocus">
       <template v-if="menuEntry">
-        <button v-if="canPause(menuEntry)" type="button" role="menuitem" @click="useMenuAction((entry) => control(entry, 'pause'))">暂停</button>
-        <button v-if="menuEntry.canResume" type="button" role="menuitem" @click="useMenuAction((entry) => control(entry, 'resume'))">继续</button>
-        <button v-if="menuEntry.canCancel" type="button" role="menuitem" @click="useMenuAction((entry) => control(entry, 'cancel'))">取消</button>
-        <button v-if="menuEntry.canRestart" type="button" role="menuitem" @click="useMenuAction(restart)">重新下载</button>
-        <button v-if="menuEntry.canOpenSource" type="button" role="menuitem" @click="useMenuAction(openSource)">返回原网页</button>
-        <button v-if="menuEntry.canReveal" type="button" role="menuitem" @click="useMenuAction(reveal)">在文件夹中显示</button>
-        <button v-if="menuEntry.canTrash" type="button" role="menuitem" @click="useMenuAction(trash)" title="移到回收站">删除文件</button>
-        <button v-if="menuEntry.canRemove" type="button" role="menuitem" @click="useMenuAction(remove)">移除下载记录</button>
+        <button v-if="canPause(menuEntry)" type="button" role="menuitem" @click="useMenuAction((entry) => control(entry, 'pause'))">{{ t('暂停') }}</button>
+        <button v-if="menuEntry.canResume" type="button" role="menuitem" @click="useMenuAction((entry) => control(entry, 'resume'))">{{ t('继续') }}</button>
+        <button v-if="menuEntry.canCancel" type="button" role="menuitem" @click="useMenuAction((entry) => control(entry, 'cancel'))">{{ t('取消') }}</button>
+        <button v-if="menuEntry.canRestart" type="button" role="menuitem" @click="useMenuAction(restart)">{{ t('重新下载') }}</button>
+        <button v-if="menuEntry.canOpenSource" type="button" role="menuitem" @click="useMenuAction(openSource)">{{ t('返回原网页') }}</button>
+        <button v-if="menuEntry.canReveal" type="button" role="menuitem" @click="useMenuAction(reveal)">{{ t('在文件夹中显示') }}</button>
+        <button v-if="menuEntry.canTrash" type="button" role="menuitem" @click="useMenuAction(trash)" :title="t('移到回收站')">{{ t('删除文件') }}</button>
+        <button v-if="menuEntry.canRemove" type="button" role="menuitem" @click="useMenuAction(remove)">{{ t('移除下载记录') }}</button>
       </template>
     </div>
     <template v-if="isPage">
       <dialog ref="addDialog" class="downloads-dialog overlay-card" aria-labelledby="add-download-title" @cancel.prevent="!adding && addDialog?.close()">
         <form @submit.prevent="addDownload">
-          <h2 id="add-download-title">添加直链</h2>
-          <label for="download-address">公开下载地址</label>
+          <h2 id="add-download-title">{{ t('添加直链') }}</h2>
+          <label for="download-address">{{ t('公开下载地址') }}</label>
           <input id="download-address" v-model.trim="address" type="url" autocomplete="off" required autofocus placeholder="https://…">
           <p v-if="dialogError" class="overlay-error" role="status">{{ dialogError }}</p>
           <div class="downloads-dialog-actions">
-            <button type="button" class="overlay-button" :disabled="adding" @click="addDialog?.close()">取消</button>
-            <button type="submit" class="overlay-button" :disabled="adding">下载</button>
+            <button type="button" class="overlay-button" :disabled="adding" @click="addDialog?.close()">{{ t('取消') }}</button>
+            <button type="submit" class="overlay-button" :disabled="adding">{{ t('下载') }}</button>
           </div>
         </form>
       </dialog>
       <dialog ref="clearDialog" class="downloads-dialog overlay-card" role="alertdialog" aria-labelledby="clear-download-title"
         aria-describedby="clear-download-description" @cancel.prevent="!clearing && clearDialog?.close()">
-        <h2 id="clear-download-title">清除已结束的下载记录？</h2>
-        <p id="clear-download-description">此操作仅清除记录。已保存的文件和仍可管理的临时任务将保留。</p>
+        <h2 id="clear-download-title">{{ t('清除已结束的下载记录？') }}</h2>
+        <p id="clear-download-description">{{ t('此操作仅清除记录。已保存的文件和仍可管理的临时任务将保留。') }}</p>
         <p v-if="dialogError" class="overlay-error" role="status">{{ dialogError }}</p>
         <div class="downloads-dialog-actions">
-          <button type="button" class="overlay-button" autofocus :disabled="clearing" @click="clearDialog?.close()">取消</button>
-          <button type="button" class="overlay-button danger" :disabled="clearing" @click="clearRecords">清除</button>
+          <button type="button" class="overlay-button" autofocus :disabled="clearing" @click="clearDialog?.close()">{{ t('取消') }}</button>
+          <button type="button" class="overlay-button danger" :disabled="clearing" @click="clearRecords">{{ t('清除') }}</button>
         </div>
       </dialog>
     </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   BOOKMARK_BAR_ROOT, BOOKMARK_OTHER_ROOT, BOOKMARK_ROOTS, checkPlacement, childrenOf, descendantIds,
@@ -68,7 +69,7 @@ function byId(id: string): BookmarkNode | undefined {
 }
 
 function titleOf(id: string): string {
-  const fallback = id === BOOKMARK_BAR_ROOT ? '收藏夹栏' : id === BOOKMARK_OTHER_ROOT ? '其他收藏夹' : '收藏夹'
+  const fallback = id === BOOKMARK_BAR_ROOT ? t('收藏夹栏') : id === BOOKMARK_OTHER_ROOT ? t('其他收藏夹') : t('收藏夹')
   return byId(id)?.title || fallback
 }
 
@@ -190,7 +191,7 @@ const listRows = computed<ListRow[]>(() => {
 })
 
 const headingTitle = computed(() => searching.value
-  ? `搜索「${query.value.trim()}」`
+  ? t('搜索「{0}」', query.value.trim())
   : titleOf(currentFolderId.value))
 
 const selectedNode = computed(() => byId(selectedId.value))
@@ -218,11 +219,11 @@ async function applyCommand(command: FavoritesCommand): Promise<FavoritesCommand
       return result
     }
     statusKind.value = 'error'
-    status.value = failureText[result.code] ?? '这个操作没有完成'
+    status.value = failureText[result.code] ?? t('这个操作没有完成')
     return result
   } catch {
     statusKind.value = 'error'
-    status.value = '收藏夹操作失败'
+    status.value = t('收藏夹操作失败')
     return { ok: false, code: 'storage-unavailable' }
   } finally {
     busy.value = false
@@ -238,7 +239,7 @@ function syncSelection(): void {
 async function createFolder(): Promise<void> {
   if (!canModify.value) return
   const parentId = currentFolderId.value
-  const result = await applyCommand({ type: 'create-folder', title: '新建文件夹', parentId })
+  const result = await applyCommand({ type: 'create-folder', title: t('新建文件夹'), parentId })
   if (!result.ok || !result.createdId) return
   selectedId.value = result.createdId
   startRename(result.createdId)
@@ -337,7 +338,7 @@ async function runImportFile(): Promise<void> {
     applyImportResult(await window.baoFavorites.run({ type: 'import-file' }))
   } catch {
     statusKind.value = 'error'
-    status.value = '导入没有完成'
+    status.value = t('导入没有完成')
   } finally {
     importing.value = false
   }
@@ -352,7 +353,7 @@ async function importFile(file: File): Promise<void> {
     applyImportResult(await window.baoFavorites.run({ type: 'import-html', html: decodeBookmarkFile(bytes) }))
   } catch {
     statusKind.value = 'error'
-    status.value = '读取文件失败，请换一个文件再试'
+    status.value = t('读取文件失败，请换一个文件再试')
   } finally {
     importing.value = false
   }
@@ -362,10 +363,10 @@ function applyImportResult(result: FavoritesCommandResult): void {
   if (!result.ok) {
     statusKind.value = 'error'
     status.value = result.reason === 'empty'
-      ? '这个文件里没有可导入的收藏（导出 HTML 里一条都没解析出来）'
+      ? t('这个文件里没有可导入的收藏（导出 HTML 里一条都没解析出来）')
       : result.reason === 'unreadable'
-        ? '读不懂这个文件，请确认它是浏览器「导出书签」得到的 HTML'
-        : failureText[result.code] ?? '导入没有完成'
+        ? t('读不懂这个文件，请确认它是浏览器「导出书签」得到的 HTML')
+        : failureText[result.code] ?? t('导入没有完成')
     return
   }
   // 在选择框里点了取消：不是失败，什么都不说（报"导入失败"会让人以为文件有问题）。
@@ -374,10 +375,10 @@ function applyImportResult(result: FavoritesCommandResult): void {
   const counts = result.imported
   statusKind.value = 'ok'
   status.value = counts
-    ? `已导入 ${counts.urls} 条收藏、${counts.folders} 个文件夹` +
-      (counts.skipped > 0 ? `（跳过 ${counts.skipped} 条非网页地址）` : '') +
-      (counts.toolbarFolder ? '' : '（文件里没有标出书签栏，全部放进了「已导入」）')
-    : '导入完成'
+    ? t('已导入 {0} 条收藏、{1} 个文件夹', counts.urls, counts.folders) +
+      (counts.skipped > 0 ? t('（跳过 {0} 条非网页地址）', counts.skipped) : '') +
+      (counts.toolbarFolder ? '' : t('（文件里没有标出书签栏，全部放进了「已导入」）'))
+    : t('导入完成')
 }
 
 /* 拖放：只有**文件**拖进来才算导入，内部的条目拖拽不受影响。 */
@@ -625,7 +626,7 @@ watch(nodes, syncSelection)
   >
     <!-- 拖文件进页面：整页给一层"松开就导入"的提示，松手前用户知道会发生什么。 -->
     <div v-if="draggingFiles" class="fav-drop-hint" aria-hidden="true">
-      <span>松开以导入这份书签文件</span>
+      <span>{{ t('松开以导入这份书签文件') }}</span>
     </div>
     <header class="fav-toolbar">
       <button
@@ -633,33 +634,33 @@ watch(nodes, syncSelection)
         class="fav-action fav-new-folder"
         :disabled="!canModify"
         @click="createFolder"
-      >新建文件夹</button>
+      >{{ t('新建文件夹') }}</button>
       <button
         type="button"
         class="fav-action fav-rename"
         :disabled="!canRename"
         @click="startRename(selectedId)"
-      >重命名</button>
+      >{{ t('重命名') }}</button>
       <button
         type="button"
         class="fav-action fav-remove"
         :disabled="!canRemove"
         @click="removeSelected"
-      >删除</button>
+      >{{ t('删除') }}</button>
       <button
         type="button"
         class="fav-action fav-import"
         :disabled="!canModify || importing"
         @click="chooseFile"
-      >{{ importing ? '正在导入…' : '导入…' }}</button>
+      >{{ importing ? t('正在导入…') : t('导入…') }}</button>
       <div class="fav-search">
         <ShellIcon name="search" />
         <input
           v-model="query"
           type="search"
           class="fav-search-input"
-          placeholder="搜索收藏夹"
-          aria-label="搜索收藏夹"
+          :placeholder="t('搜索收藏夹')"
+          :aria-label="t('搜索收藏夹')"
         >
       </div>
     </header>
@@ -667,14 +668,14 @@ watch(nodes, syncSelection)
     <!-- 删除确认条：占工具栏下方一行，不遮挡列表，也不弹原生对话框（冒烟里会卡住）。 -->
     <div v-if="pendingRemove" class="fav-confirm" role="alertdialog" aria-live="polite">
       <span class="fav-confirm-text">
-        删除「{{ pendingRemove.title }}」及其中 {{ descendantIds(nodes, pendingRemove.id).length }} 项？此操作无法撤销。
+        {{ t('删除「{0}」及其中 {1} 项？此操作无法撤销。', pendingRemove.title, descendantIds(nodes, pendingRemove.id).length) }}
       </span>
-      <button type="button" class="fav-confirm-yes" @click="confirmRemove">删除</button>
-      <button type="button" class="fav-confirm-no" @click="pendingRemove = undefined">取消</button>
+      <button type="button" class="fav-confirm-yes" @click="confirmRemove">{{ t('删除') }}</button>
+      <button type="button" class="fav-confirm-no" @click="pendingRemove = undefined">{{ t('取消') }}</button>
     </div>
 
     <div class="fav-body">
-      <nav class="fav-tree" aria-label="收藏夹文件夹">
+      <nav class="fav-tree" :aria-label="t('收藏夹文件夹')">
         <div
           v-for="row in treeRows"
           :key="row.node.id"
@@ -697,7 +698,7 @@ watch(nodes, syncSelection)
             class="tree-chevron"
             :class="{ expanded: expanded.has(row.node.id) }"
             :aria-expanded="expanded.has(row.node.id)"
-            :aria-label="`${expanded.has(row.node.id) ? '收起' : '展开'}${row.node.title}`"
+            :aria-label="`${expanded.has(row.node.id) ? t('收起') : t('展开')}${row.node.title}`"
             @click.stop="toggleFolder(row.node.id)"
           ><ShellIcon name="chevron" /></button>
           <span v-else class="tree-chevron-spacer" aria-hidden="true"></span>
@@ -707,7 +708,7 @@ watch(nodes, syncSelection)
             v-model="editingTitle"
             type="text"
             class="tree-input"
-            :aria-label="`重命名${row.node.title}`"
+            :aria-label="t('重命名{0}', row.node.title)"
             @keydown.enter.prevent="commitRename"
             @keydown.esc.prevent="cancelRename"
             @blur="commitRename"
@@ -716,7 +717,7 @@ watch(nodes, syncSelection)
         </div>
       </nav>
 
-      <section class="fav-list" aria-label="收藏内容">
+      <section class="fav-list" :aria-label="t('收藏内容')">
         <h1 class="fav-heading">
           <span>{{ headingTitle }}</span>
           <span class="fav-count">{{ listRows.length }}</span>
@@ -756,19 +757,19 @@ watch(nodes, syncSelection)
               v-model="editingTitle"
               type="text"
               class="row-input"
-              :aria-label="`重命名${row.node.title}`"
+              :aria-label="t('重命名{0}', row.node.title)"
               @keydown.enter.prevent="commitRename"
               @keydown.esc.prevent="cancelRename"
               @blur="commitRename"
             >
             <template v-else>
               <span class="row-title" :title="row.node.url ?? row.node.title">{{ row.node.title }}</span>
-              <span class="row-meta">{{ row.path || row.node.url || `${childCount(row.node.id)} 项` }}</span>
+              <span class="row-meta">{{ row.path || row.node.url || t('{0} 项', childCount(row.node.id)) }}</span>
             </template>
           </div>
         </div>
         <p v-else class="fav-empty">
-          {{ searching ? '没有匹配的收藏' : '这个文件夹里还没有收藏。在网页上点地址栏的星标即可收藏。' }}
+          {{ searching ? t('没有匹配的收藏') : t('这个文件夹里还没有收藏。在网页上点地址栏的星标即可收藏。') }}
         </p>
       </section>
     </div>

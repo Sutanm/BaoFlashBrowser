@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, nativeTheme, screen, WebContentsView, webCont
 import { backgroundSmoke as background, hiddenSmoke as hidden } from './automation'
 import type { Input, IpcMainInvokeEvent, MenuItemConstructorOptions, NavigationEntry, Rectangle, WebContents } from 'electron'
 import { join } from 'node:path'
+import { localizeBookmarkRoots, translate } from '../shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { isWebAddress, placeholderTitle, resolveNavigation, sameDocument } from './address'
 import { FlashPresenceCache, detectFlashContent } from './flash-probe'
@@ -165,11 +166,13 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   // 于是第一帧就是真页面（不再需要 `newtab.html` 里手抄的骨架与配色副本）。
   bindInternalProtocol(getInternalSession(), (kind) => ({
     theme: currentTheme(),
+    locale: currentSettings().locale,
     snapshot: kind === 'settings'
       ? internalSnapshot()
       : kind === 'favorites' ? favoritesSnapshot() : kind === 'history' ? {} : ntpState()
   }))
   const plugins = options.flash === true
+  const uiText = (message: string): string => translate(currentSettings().locale, message)
   const shellUrl = options.shellUrl
   /**
    * 自动化窗口模式：跑冒烟时不显示或不激活原生窗口。
@@ -341,7 +344,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       return {
         id: tab.id,
         ...(tab.group ? { group: { ...tab.group } } : {}),
-        title: tab.lastTitle || tab.initialTitle,
+        title: tab.internal ? uiText(internalTitles[tab.internal]) : tab.lastTitle || tab.initialTitle,
         address,
         canGoBack: tab.fromNewTab === true,
         canGoForward: false,
@@ -409,7 +412,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       // 闪一下 `bao://settings/`。所以「标题等于地址（忽略结尾斜杠）」或「标题本身就是
       // 内部地址」时回落到建标签时给的初始标题。2026-11-24 实测：内部设置页在页面加载
       // 完成前约 60–200 ms 处于这个状态，且 Chromium 给的占位标题不带结尾斜杠。
-      title: committed ? (placeholderTitle(title, committed) ? tab.initialTitle : title) : tab.initialTitle,
+      title: tab.internal ? uiText(internalTitles[tab.internal])
+        : committed ? (placeholderTitle(title, committed) ? tab.initialTitle : title) : tab.initialTitle,
       address,
       canGoBack,
       canGoForward,
@@ -447,7 +451,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       flash: plugins,
       flashHint: plugins ? undefined : options.flashHint,
       sessionPrompt: sessionPromptOf(),
-      bookmarks: bookmarkNodes(),
+      bookmarks: localizeBookmarkRoots(currentSettings().locale, bookmarkNodes()),
       bookmarkBarShown: bookmarkBarShown(active),
       bookmarksExpanded: expandedProjection(),
       favicons: faviconProjection(),
@@ -621,7 +625,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       const url = publicDownloadUrl(params.linkURL)
       if (!url) return
       Menu.buildFromTemplate([{
-        label: '可续传下载',
+        label: uiText('可续传下载'),
         click: () => {
           if (closing || active?.view !== view) return
           void chooseResumableDownload(window, url, params.pageURL)
@@ -2031,19 +2035,19 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     if (tab.group) groups.delete(tab.group)
     return [
       {
-        label: '添加到新组',
+        label: uiText('添加到新组'),
         click: () => assignTabGroup(tab, { id: randomUUID(), name: '', color: 'purple', collapsed: false })
       },
       ...(groups.size ? [{
-        label: '移到已有组',
+        label: uiText('移到已有组'),
         submenu: Array.from(groups, (group) => ({
-          label: group.name || '未命名组',
+          label: group.name || uiText('未命名组'),
           click: () => {
             if (groupMembers(group.id).length) assignTabGroup(tab, group)
           }
         }))
       }] : []),
-      ...(tab.group ? [{ label: '移出分组', click: () => assignTabGroup(tab) }] : []),
+      ...(tab.group ? [{ label: uiText('移出分组'), click: () => assignTabGroup(tab) }] : []),
       { type: 'separator' }
     ]
   }
@@ -2100,39 +2104,39 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     // 内部页没有引擎/静音/复制语义：只留重载、关闭与撤销。
     const template: MenuItemConstructorOptions[] = tab.internal
       ? [
-          { label: '重新加载', click: () => dispatchTabAction(tab, { name: 'tab.reload' }) },
+          { label: uiText('重新加载'), click: () => dispatchTabAction(tab, { name: 'tab.reload' }) },
           { type: 'separator' },
           ...groupMenuItems(tab),
-          { label: '关闭标签页', click: () => dispatchTabAction(tab, { name: 'tab.close' }) },
-          { label: '撤销关闭的标签页', enabled: recentlyClosed.length > 0, click: () => void undoClose() }
+          { label: uiText('关闭标签页'), click: () => dispatchTabAction(tab, { name: 'tab.close' }) },
+          { label: uiText('撤销关闭的标签页'), enabled: recentlyClosed.length > 0, click: () => void undoClose() }
         ]
       : [
-          { label: '重新加载', click: () => dispatchTabAction(tab, { name: 'tab.reload' }) },
-          { label: '复制标签页', click: () => dispatchTabAction(tab, { name: 'tab.duplicate' }) },
+          { label: uiText('重新加载'), click: () => dispatchTabAction(tab, { name: 'tab.reload' }) },
+          { label: uiText('复制标签页'), click: () => dispatchTabAction(tab, { name: 'tab.duplicate' }) },
           { type: 'separator' },
           {
-            label: '固定标签页',
+            label: uiText('固定标签页'),
             type: 'checkbox',
             checked: pinned,
             click: () => dispatchTabAction(tab, { name: 'tab.pin', value: !pinned })
           },
           {
-            label: '静音标签页',
+            label: uiText('静音标签页'),
             type: 'checkbox',
             checked: muted,
             click: () => dispatchTabAction(tab, { name: 'tab.mute', value: !muted })
           },
           {
             // 文案只说状态、不说动作（Chrome 也是 `Pin tab` / `Mute site` 这种名词式状态名）。
-            label: '保持活跃',
+            label: uiText('保持活跃'),
             type: 'checkbox',
             checked: awake,
             click: () => dispatchTabAction(tab, { name: 'tab.keepAwake', value: !awake })
           },
           { type: 'separator' },
           ...groupMenuItems(tab),
-          { label: '关闭标签页', click: () => dispatchTabAction(tab, { name: 'tab.close' }) },
-          { label: '撤销关闭的标签页', enabled: recentlyClosed.length > 0, click: () => void undoClose() }
+          { label: uiText('关闭标签页'), click: () => dispatchTabAction(tab, { name: 'tab.close' }) },
+          { label: uiText('撤销关闭的标签页'), enabled: recentlyClosed.length > 0, click: () => void undoClose() }
         ]
     Menu.buildFromTemplate(template).popup({ window })
     // 冒烟诊断（仅未打包）：原生菜单是系统弹窗，Playwright 点不到；把模板留出来，
@@ -2164,21 +2168,21 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     }
     const template: MenuItemConstructorOptions[] = [
       {
-        label: '显示收藏夹栏',
+        label: uiText('显示收藏夹栏'),
         submenu: BOOKMARK_BAR_MODES.map((value) => ({
-          label: bookmarkBarModeLabels[value],
+          label: uiText(bookmarkBarModeLabels[value]),
           type: 'radio' as const,
           checked: mode === value,
           click: () => choose(value)
         }))
       },
       { type: 'separator' },
-      { label: '打开收藏夹', click: () => overlays.requestBookmarks() },
+      { label: uiText('打开收藏夹'), click: () => overlays.requestBookmarks() },
       /**
        * 管理页入口：Chromium 的横条右键菜单里同样有 `Manage bookmarks…`
        * （`bookmark_bar_view.cc` 的组织菜单），只是它放在「书签管理器」那一条上。
        */
-      { label: '管理收藏夹…', click: () => openFavoritesTab() }
+      { label: uiText('管理收藏夹…'), click: () => openFavoritesTab() }
     ]
     Menu.buildFromTemplate(template).popup({ window })
   }

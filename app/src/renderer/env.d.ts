@@ -3,6 +3,7 @@ import type { OverlayBridge } from '../shared/overlay'
 import type { RuntimeVersions } from '../shared/runtime'
 import type { HistoryBridge } from '../shared/history'
 import type { DownloadsBridge } from '../shared/downloads'
+import type { Locale } from '../shared/settings'
 
 declare global {
   interface Window {
@@ -12,5 +13,6 @@ declare global {
     readonly baoWindowControl: WindowControlBridge
     readonly baoHistory: HistoryBridge
     readonly baoDownloads: DownloadsBridge
+    readonly baoLocale?: { subscribe(listener: (locale: Locale) => void): () => void }
   }
 }

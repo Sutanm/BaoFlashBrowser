@@ -24,6 +24,7 @@ describe('sanitizeSetting', () => {
     expect(sanitizeSetting('search.engine', 'bing')).toEqual({ key: 'search.engine', value: 'bing' })
     expect(sanitizeSetting('bookmark.bar', 'always')).toEqual({ key: 'bookmark.bar', value: 'always' })
     expect(sanitizeSetting('locale', 'zh-CN')).toEqual({ key: 'locale', value: 'zh-CN' })
+    expect(sanitizeSetting('locale', 'en-US')).toEqual({ key: 'locale', value: 'en-US' })
     expect(sanitizeSetting('overlay.prewarm', 'always')).toEqual({ key: 'overlay.prewarm', value: 'always' })
     expect(sanitizeSetting('tab.discard', 'never')).toEqual({ key: 'tab.discard', value: 'never' })
     expect(sanitizeSetting('session.startup', 'continue')).toEqual({ key: 'session.startup', value: 'continue' })
@@ -36,7 +37,7 @@ describe('sanitizeSetting', () => {
     // 搜索引擎只有内置目录：别把用户自造的 id 静默接受（设置页会显示成空白）。
     expect(sanitizeSetting('search.engine', 'sogou')).toBeUndefined()
     expect(sanitizeSetting('search.engine', '')).toBeUndefined()
-    expect(sanitizeSetting('locale', 'en-US')).toBeUndefined()
+    expect(sanitizeSetting('locale', 'fr-FR')).toBeUndefined()
     // 收藏夹栏只有三档（Edge 的「显示收藏夹栏」）：别把 Chromium 的两个布尔 pref 名字当值收下。
     expect(sanitizeSetting('bookmark.bar', 'show_on_all_tabs')).toBeUndefined()
     expect(sanitizeSetting('bookmark.bar', '')).toBeUndefined()

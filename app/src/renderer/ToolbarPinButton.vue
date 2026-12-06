@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, ref } from 'vue'
 import ShellIcon from './ShellIcon.vue'
 import { useBrowserStore } from './stores/browser'
@@ -17,7 +18,7 @@ async function togglePin(): Promise<void> {
   try {
     const key = props.view === 'downloads' ? 'toolbar.downloads-pinned' : 'toolbar.history-pinned'
     if (!await store.run({ type: 'set-setting', key, value: !pinned.value })) {
-      emit('failure', store.message || '无法保存工具栏固定设置。')
+      emit('failure', store.message || t('无法保存工具栏固定设置。'))
     }
   } finally {
     busy.value = false
@@ -27,7 +28,7 @@ async function togglePin(): Promise<void> {
 
 <template>
   <button type="button" class="overlay-icon-button toolbar-pin"
-    aria-label="固定到工具栏" :title="pinned ? '从工具栏取消固定' : '固定到工具栏'"
+    :aria-label="t('固定到工具栏')" :title="pinned ? t('从工具栏取消固定') : t('固定到工具栏')"
     :aria-pressed="pinned" :disabled="!store.snapshot" :aria-busy="busy" @click="togglePin">
     <ShellIcon :name="pinned ? 'pin-filled' : 'pin'" />
   </button>

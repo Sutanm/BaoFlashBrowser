@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { ref, useTemplateRef, watch, watchPostEffect } from 'vue'
 import type { ThemeMode } from '../shared/settings'
 import { themeModeLabels } from '../shared/settings'
@@ -89,7 +90,7 @@ watchPostEffect((onCleanup) => {
     :data-mode="mode"
     :style="{ '--clock-night': sky.night, '--clock-twilight': sky.twilight }"
     role="radiogroup"
-    aria-label="主题"
+    :aria-label="t('主题')"
   >
     <ThemeSwitchArtwork ref="artwork" />
     <button
@@ -101,13 +102,13 @@ watchPostEffect((onCleanup) => {
       role="radio"
       :aria-checked="mode === option"
       :aria-disabled="busy"
-      :aria-label="themeModeLabels[option]"
-      :title="themeModeLabels[option]"
+      :aria-label="t(themeModeLabels[option])"
+      :title="t(themeModeLabels[option])"
       :tabindex="mode === option ? 0 : -1"
       @click="clickStop(option, $event)"
       @keydown="onArrow($event, index)"
     >
-      <span class="theme-stop-label">{{ themeModeLabels[option] }}</span>
+      <span class="theme-stop-label">{{ t(themeModeLabels[option]) }}</span>
     </button>
   </div>
 </template>

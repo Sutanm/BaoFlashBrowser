@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { BOOKMARK_BAR_ROOT, bookmarkForAddress, folderOptions } from '../shared/bookmarks'
@@ -79,7 +80,7 @@ async function createFolder(): Promise<void> {
   try {
     const parentId = folderDraft.value || BOOKMARK_BAR_ROOT
     if (!await store.run({ type: 'create-bookmark-folder', title, parentId })) {
-      error.value = store.message || '文件夹没有建成'
+      error.value = store.message || t('文件夹没有建成')
       return
     }
     // 投影里已经有它了：按名字找到新节点并选中。
@@ -101,11 +102,11 @@ async function save(): Promise<void> {
   const title = titleDraft.value.trim()
   const url = urlDraft.value.trim()
   if (!title) {
-    error.value = '名称不能为空'
+    error.value = t('名称不能为空')
     return
   }
   if (!url) {
-    error.value = '地址不能为空'
+    error.value = t('地址不能为空')
     return
   }
   busy.value = true
@@ -117,7 +118,7 @@ async function save(): Promise<void> {
     if (folderDraft.value && folderDraft.value !== target.parentId) changes.parentId = folderDraft.value
     if (changes.title !== undefined || changes.url !== undefined || changes.parentId !== undefined) {
       if (!await store.run({ type: 'update-bookmark', ...changes })) {
-        error.value = store.message || '没有保存成功'
+        error.value = store.message || t('没有保存成功')
         return
       }
     }
@@ -177,15 +178,15 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   <div class="editor-frame" @keydown="onKeydown">
     <section id="bookmark-editor-panel" ref="panel" class="quick overlay-card editor" role="dialog" aria-labelledby="bookmark-editor-title">
       <header class="editor-head">
-        <h2 id="bookmark-editor-title" class="overlay-title">编辑收藏夹</h2>
-        <button type="button" class="editor-close" aria-label="关闭" title="关闭" @click="cancel">
+        <h2 id="bookmark-editor-title" class="overlay-title">{{ t('编辑收藏夹') }}</h2>
+        <button type="button" class="editor-close" :aria-label="t('关闭')" :title="t('关闭')" @click="cancel">
           <ShellIcon name="close" />
         </button>
       </header>
 
       <template v-if="node">
         <div class="editor-field">
-          <label for="editor-name" class="overlay-label">名称</label>
+          <label for="editor-name" class="overlay-label">{{ t('名称') }}</label>
           <input id="editor-name" v-model="titleDraft" class="overlay-input" type="text" autocomplete="off" spellcheck="false">
         </div>
 
@@ -196,9 +197,9 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 
         <div class="editor-field">
           <div class="folder-head">
-            <span id="editor-folder-label" class="overlay-label">文件夹</span>
+            <span id="editor-folder-label" class="overlay-label">{{ t('文件夹') }}</span>
             <button type="button" class="overlay-button" :disabled="busy" @click="creating = !creating">
-              {{ creating ? '取消新建' : '新建文件夹' }}
+              {{ creating ? t('取消新建') : t('新建文件夹') }}
             </button>
           </div>
           <div v-if="creating" class="create-row">
@@ -206,11 +207,11 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
               v-model="newFolderName"
               class="overlay-input"
               type="text"
-              aria-label="新文件夹名称"
-              placeholder="新文件夹名称"
+              :aria-label="t('新文件夹名称')"
+              :placeholder="t('新文件夹名称')"
               @keydown.enter.prevent="createFolder"
             >
-            <button type="button" class="overlay-button primary" :disabled="busy || !newFolderName.trim()" @click="createFolder">添加</button>
+            <button type="button" class="overlay-button primary" :disabled="busy || !newFolderName.trim()" @click="createFolder">{{ t('添加') }}</button>
           </div>
           <div class="folder-tree" role="radiogroup" aria-labelledby="editor-folder-label">
             <button
@@ -234,12 +235,12 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
         <p v-if="error" class="overlay-error" role="status">{{ error }}</p>
 
         <footer class="editor-actions">
-          <button type="button" class="overlay-button" :disabled="busy" @click="cancel">取消</button>
-          <button type="button" class="overlay-button primary" :disabled="busy" @click="save">保存</button>
+          <button type="button" class="overlay-button" :disabled="busy" @click="cancel">{{ t('取消') }}</button>
+          <button type="button" class="overlay-button primary" :disabled="busy" @click="save">{{ t('保存') }}</button>
         </footer>
       </template>
       <p v-else class="overlay-empty">
-        这个页面还没有收藏（可能刚在别处删除了）。点地址栏里的星标即可重新收藏。
+        {{ t('这个页面还没有收藏（可能刚在别处删除了）。点地址栏里的星标即可重新收藏。') }}
       </p>
     </section>
   </div>

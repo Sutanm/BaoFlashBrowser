@@ -12,6 +12,7 @@ import { decodeBookmarkFile } from '../../shared/bookmark-import'
 import { internalKindOf, isFavoritesUrl, isHistoryUrl, isNewTabUrl, isSettingsUrl } from '../internal-pages'
 import { downloadDirectory } from '../download-location'
 import { settingsChannels } from '../../shared/settings'
+import { localizeBookmarkRoots, translate } from '../../shared/i18n'
 import type { SettingsSnapshot } from '../../shared/settings'
 import { ntpChannels } from '../../shared/ntp'
 import type { NtpCommand, NtpCommandResult, NtpSnapshot } from '../../shared/ntp'
@@ -94,7 +95,7 @@ export function createInternalUi({
    */
   function favoritesSnapshot(): FavoritesSnapshot {
     return {
-      bookmarks: bookmarkNodes(),
+      bookmarks: localizeBookmarkRoots(currentSettings().locale, bookmarkNodes()),
       favicons: faviconProjection(),
       theme: currentTheme(),
       storage: storageStatus(),
@@ -112,6 +113,7 @@ export function createInternalUi({
     for (const tab of tabs) {
       const contents = tab.view?.webContents
       if (!contents || contents.isDestroyed()) continue
+      if (tab.internal) contents.send(settingsChannels.localeChanged, settingsSnapshot.settings.locale)
       if (tab.internal === 'settings') contents.send(settingsChannels.changed, settingsSnapshot)
       else if (tab.internal === 'newtab') contents.send(ntpChannels.changed, ntpSnapshot)
       else if (tab.internal === 'favorites') contents.send(favoritesChannels.changed, bookmarksSnapshot)
@@ -284,7 +286,7 @@ export function createInternalUi({
        */
       case 'import-file': {
         return dialog.showOpenDialog(window, {
-          title: '导入收藏夹',
+          title: translate(currentSettings().locale, '导入收藏夹'),
           buttonLabel: '导入',
           properties: ['openFile'],
           filters: [

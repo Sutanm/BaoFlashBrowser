@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, onMounted, ref, watch } from 'vue'
 import { TAB_GROUP_COLORS } from '../shared/tab-groups'
 import type { TabGroupColor } from '../shared/tab-groups'
@@ -36,18 +37,18 @@ async function ungroup(): Promise<void> {
 
 <template>
   <div class="group-frame">
-    <form class="overlay-card overlay-menu quick group-card" role="dialog" aria-label="标签分组" @submit.prevent="save">
+    <form class="overlay-card overlay-menu quick group-card" role="dialog" :aria-label="t('标签分组')" @submit.prevent="save">
       <label class="group-name">
-        <span>组名</span>
-        <input ref="nameField" v-model="name" class="overlay-input" maxlength="40" placeholder="未命名组">
+        <span>{{ t('组名') }}</span>
+        <input ref="nameField" v-model="name" class="overlay-input" maxlength="40" :placeholder="t('未命名组')">
       </label>
-      <div class="group-colors" role="group" aria-label="组颜色">
-        <button v-for="(swatch, key) in TAB_GROUP_COLORS" :key="key" type="button" :aria-label="swatch.label"
+      <div class="group-colors" role="group" :aria-label="t('组颜色')">
+        <button v-for="(swatch, key) in TAB_GROUP_COLORS" :key="key" type="button" :aria-label="t(swatch.label)"
           :aria-pressed="color === key" :style="{ '--swatch': swatch.value }" @click="color = key" />
       </div>
       <div class="group-actions">
-        <button type="button" class="overlay-button" @click="ungroup">解散组</button>
-        <button type="submit" class="overlay-button primary" :disabled="!group">保存</button>
+        <button type="button" class="overlay-button" @click="ungroup">{{ t('解散组') }}</button>
+        <button type="submit" class="overlay-button primary" :disabled="!group">{{ t('保存') }}</button>
       </div>
     </form>
   </div>

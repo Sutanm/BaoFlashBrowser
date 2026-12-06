@@ -44,7 +44,8 @@ export type PrewarmMode = (typeof PREWARM_MODES)[number]
 export const THEME_MODES = ['system', 'light', 'dark'] as const
 export type ThemeMode = (typeof THEME_MODES)[number]
 
-export type Locale = 'zh-CN'
+export const LOCALES = ['zh-CN', 'en-US'] as const
+export type Locale = (typeof LOCALES)[number]
 
 /** 用户可见设置的形状（键值平铺，便于投影与持久化对齐）。 */
 export interface Settings {
@@ -152,7 +153,7 @@ export function isThemeMode(value: unknown): value is ThemeMode {
 }
 
 export function isLocale(value: unknown): value is Locale {
-  return value === 'zh-CN'
+  return LOCALES.some((locale) => locale === value)
 }
 
 export interface SanitizedSetting {
@@ -281,6 +282,7 @@ export const bookmarkBarHint = '横条在工具栏下方占一行，列出「收
 export const SETTINGS_DOWNLOADS_HASH = '#downloads'
 
 export const settingsChannels = {
+  localeChanged: 'settings:locale-changed',
   read: 'settings:read',
   write: 'settings:write',
   changed: 'settings:changed',

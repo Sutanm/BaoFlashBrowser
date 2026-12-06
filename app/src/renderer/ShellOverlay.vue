@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { BrowserCommand } from '../shared/browser'
@@ -119,43 +120,43 @@ onBeforeUnmount(() => {
 <template>
   <div class="overlay-frame" :class="{ flyout: kind === 'panel' }" :style="kind === 'toast' ? { padding: `${OVERLAY_TOP_INSET}px ${OVERLAY_INSET}px ${OVERLAY_INSET}px` } : undefined">
     <section v-if="kind === 'panel'" id="engine-panel" ref="panel" class="engine-panel overlay-card overlay-menu" role="dialog" aria-labelledby="engine-heading">
-      <h2 id="engine-heading" class="overlay-title">渲染引擎</h2>
-      <div class="engine-choices" role="group" aria-label="选择当前标签的引擎">
+      <h2 id="engine-heading" class="overlay-title">{{ t('渲染引擎') }}</h2>
+      <div class="engine-choices" role="group" :aria-label="t('选择当前标签的引擎')">
         <button v-for="engine in browserEngines" :key="engine" type="button" class="overlay-row engine-choice"
           :aria-pressed="active?.engine === engine"
           :aria-busy="active?.pendingEngine === engine"
           :aria-disabled="!active || (engine === 'ppapi' && snapshot?.flash === false) ? 'true' : 'false'"
           :title="engine === 'ppapi' && snapshot?.flash === false
-            ? `未检测到 Flash 插件（已自动查找本机已安装的 Flash）。也可以把 pepflashplayer64.dll 放到：${snapshot?.flashHint ?? ''} ，然后重启。本产品不随包分发 Flash。`
+            ? t('未检测到 Flash 插件（已自动查找本机已安装的 Flash）。也可以把 pepflashplayer64.dll 放到：{0} ，然后重启。本产品不随包分发 Flash。', snapshot?.flashHint ?? '')
             : undefined"
           @click="choose(engine)">
           <span class="engine-symbol" :class="engine"><ShellIcon :name="engine === 'ppapi' ? 'flash' : 'ruffle'" /></span>
           <span>{{ names[engine] }}</span>
-          <span class="overlay-meta">{{ active?.pendingEngine === engine ? '正在切换…' : engine === 'ppapi' ? '原生播放器' : '兼容播放器' }}</span>
+          <span class="overlay-meta">{{ active?.pendingEngine === engine ? t('正在切换…') : engine === 'ppapi' ? t('原生播放器') : t('兼容播放器') }}</span>
           <ShellIcon name="check" class="choice-check" />
         </button>
       </div>
       <div class="site-rule">
-        <div class="site-head"><span class="overlay-label">此站点</span><span class="host overlay-meta" :title="host">{{ host || '无站点' }}</span></div>
+        <div class="site-head"><span class="overlay-label">{{ t('此站点') }}</span><span class="host overlay-meta" :title="host">{{ host || t('无站点') }}</span></div>
         <div v-if="!override" class="site-control">
-          <span id="remember-label">记住当前引擎</span>
+          <span id="remember-label">{{ t('记住当前引擎') }}</span>
           <button type="button" role="switch" class="remember" aria-labelledby="remember-label"
-            :title="host ? undefined : '当前页面没有可保存规则的站点'" :aria-checked="!!pinned" :disabled="!host"
+            :title="host ? undefined : t('当前页面没有可保存规则的站点')" :aria-checked="!!pinned" :disabled="!host"
             @click="setRule(!pinned)"><span></span></button>
         </div>
         <template v-else-if="active && pinned">
-          <p class="override-text">已记住 {{ names[pinned] }} · 当前使用 {{ names[active.engine] }}</p>
+          <p class="override-text">{{ t('已记住') }} {{ names[pinned] }} {{ t('· 当前使用') }} {{ names[active.engine] }}</p>
           <div class="site-actions">
-            <button type="button" class="overlay-button primary" @click="setRule(true, true)">改为记住 {{ names[active.engine] }}</button>
-            <button type="button" class="overlay-button" @click="setRule(false, true)">取消记住</button>
+            <button type="button" class="overlay-button primary" @click="setRule(true, true)">{{ t('改为记住') }} {{ names[active.engine] }}</button>
+            <button type="button" class="overlay-button" @click="setRule(false, true)">{{ t('取消记住') }}</button>
           </div>
         </template>
       </div>
     </section>
     <div v-else-if="toast" class="toast" role="alert">
       <ShellIcon name="error" class="toast-icon" />
-      <p>{{ toast }}</p>
-      <button type="button" aria-label="关闭提示" class="toast-close" @click="dismiss"><ShellIcon name="close" /></button>
+      <p>{{ t(toast) }}</p>
+      <button type="button" :aria-label="t('关闭提示')" class="toast-close" @click="dismiss"><ShellIcon name="close" /></button>
     </div>
   </div>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { BOOKMARK_BAR_ROOT, bookmarkForAddress, folderOptions } from '../shared/bookmarks'
@@ -77,7 +78,7 @@ const currentFolder = computed(() => {
   const parent = node.value?.parentId
   return folders.value.find((folder) => folder.id === parent) ?? folders.value[0]
 })
-const currentFolderLabel = computed(() => currentFolder.value?.title ?? '收藏夹栏')
+const currentFolderLabel = computed(() => currentFolder.value?.title ?? t('收藏夹栏'))
 
 let detach: (() => void) | undefined
 let observer: ResizeObserver | undefined
@@ -130,7 +131,7 @@ async function commitTitle(): Promise<void> {
     // 已经落库：回到"显示库里的名字"，之后的投影回写不会再被草稿盖住。
     dirty.value = false
   } else {
-    error.value = store.message || '名称没有保存'
+    error.value = store.message || t('名称没有保存')
   }
 }
 
@@ -142,7 +143,7 @@ async function chooseFolder(parentId: string): Promise<void> {
   error.value = ''
   try {
     if (!await store.run({ type: 'update-bookmark', id: target.id, parentId })) {
-      error.value = store.message || '没有换到那个文件夹'
+      error.value = store.message || t('没有换到那个文件夹')
     }
   } finally {
     busy.value = false
@@ -152,7 +153,7 @@ async function chooseFolder(parentId: string): Promise<void> {
 /** 「更多」：换到同一只飞窗的完整编辑器（名称 / URL / 文件夹树 / 新建文件夹）。 */
 async function openEditor(): Promise<void> {
   await commitTitle()
-  if (!await window.baoOverlay.openBookmarkEditor()) error.value = '打开编辑器失败'
+  if (!await window.baoOverlay.openBookmarkEditor()) error.value = t('打开编辑器失败')
 }
 
 async function done(): Promise<void> {
@@ -173,7 +174,7 @@ async function remove(): Promise<void> {
   error.value = ''
   try {
     if (!await store.run({ type: 'remove-bookmark', id: target.id })) {
-      error.value = store.message || '未能删除这条收藏'
+      error.value = store.message || t('未能删除这条收藏')
       return
     }
     await window.baoOverlay.closeQuick(true)
@@ -230,8 +231,8 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   <div class="bubble-frame" @keydown="onKeydown">
     <section id="bookmark-edit-panel" ref="panel" class="quick overlay-card bubble" role="dialog" aria-labelledby="bookmark-edit-title">
       <header class="bubble-head">
-        <h2 id="bookmark-edit-title" class="overlay-title">编辑收藏夹</h2>
-        <button type="button" class="bubble-close" aria-label="关闭" title="关闭" @click="done">
+        <h2 id="bookmark-edit-title" class="overlay-title">{{ t('编辑收藏夹') }}</h2>
+        <button type="button" class="bubble-close" :aria-label="t('关闭')" :title="t('关闭')" @click="done">
           <ShellIcon name="close" />
         </button>
       </header>
@@ -243,7 +244,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
         </p>
 
         <div class="bubble-field">
-          <label for="bookmark-name" class="overlay-label">名称</label>
+          <label for="bookmark-name" class="overlay-label">{{ t('名称') }}</label>
           <input
             id="bookmark-name"
             ref="titleField"
@@ -258,7 +259,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
         </div>
 
         <div class="bubble-field">
-          <span id="bookmark-folder-label" class="overlay-label">文件夹</span>
+          <span id="bookmark-folder-label" class="overlay-label">{{ t('文件夹') }}</span>
           <!-- 下拉：库里可以有任意层文件夹，所以不是"两个根的二选一"。 -->
           <button
             type="button"
@@ -296,14 +297,14 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 
         <footer class="bubble-actions">
           <!-- 「删除」在最右且用危险色：点星标就已经收藏了，最常见的意图是撤销。 -->
-          <button type="button" class="overlay-button more" :disabled="busy" @click="openEditor">更多</button>
+          <button type="button" class="overlay-button more" :disabled="busy" @click="openEditor">{{ t('更多') }}</button>
           <span class="actions-gap"></span>
-          <button type="button" class="overlay-button" :disabled="busy" @click="done">完成</button>
-          <button type="button" class="overlay-button danger" :disabled="busy" @click="remove">删除</button>
+          <button type="button" class="overlay-button" :disabled="busy" @click="done">{{ t('完成') }}</button>
+          <button type="button" class="overlay-button danger" :disabled="busy" @click="remove">{{ t('删除') }}</button>
         </footer>
       </template>
       <p v-else class="overlay-empty">
-        这个页面还没有收藏（可能刚在别处删除了）。点地址栏里的星标即可重新收藏。
+        {{ t('这个页面还没有收藏（可能刚在别处删除了）。点地址栏里的星标即可重新收藏。') }}
       </p>
     </section>
   </div>

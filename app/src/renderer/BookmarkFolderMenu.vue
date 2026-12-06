@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { BOOKMARK_BAR_ROOT, childrenOf } from '../shared/bookmarks'
@@ -42,7 +43,7 @@ const rootId = ref<string>()
 const nodes = computed<BookmarkNode[]>(() => snapshot.value?.bookmarks ?? [])
 const currentId = computed(() => path.value[path.value.length - 1] ?? rootId.value ?? BOOKMARK_BAR_ROOT)
 const currentNode = computed(() => nodes.value.find((node) => node.id === currentId.value))
-const currentTitle = computed(() => currentNode.value?.title || '收藏夹')
+const currentTitle = computed(() => currentNode.value?.title || t('收藏夹'))
 const rows = computed<BookmarkNode[]>(() => childrenOf(nodes.value, currentId.value))
 const canGoBack = computed(() => path.value.length > 1)
 
@@ -79,7 +80,7 @@ async function activate(node: BookmarkNode): Promise<void> {
   try {
     // 地址由主进程按 id 从库里取（菜单拿不到任意导航能力）。
     if (!await store.run({ type: 'open-bookmark', id: node.id })) {
-      error.value = store.message || '无法打开这条收藏'
+      error.value = store.message || t('无法打开这条收藏')
       return
     }
     await window.baoOverlay.closeQuick(true)
@@ -149,14 +150,14 @@ applyShellTheme(initialShellTheme())
       ref="panel"
       class="quick overlay-card folder-menu"
       role="menu"
-      :aria-label="`${currentTitle} 里的收藏`"
+      :aria-label="t('{0} 里的收藏', currentTitle)"
     >
       <h2 class="overlay-title folder-head">
         <button
           v-if="canGoBack"
           type="button"
           class="folder-back"
-          aria-label="返回上一级"
+          :aria-label="t('返回上一级')"
           @click="goBack"
         ><ShellIcon name="chevron" /></button>
         <span class="folder-title">{{ currentTitle }}</span>
@@ -182,7 +183,7 @@ applyShellTheme(initialShellTheme())
         <ShellIcon v-if="row.kind === 'folder'" name="chevron" class="row-chevron" />
       </button>
 
-      <p v-if="rows.length === 0" class="overlay-empty">这个文件夹是空的。</p>
+      <p v-if="rows.length === 0" class="overlay-empty">{{ t('这个文件夹是空的。') }}</p>
       <p v-if="error" class="overlay-error" role="status">{{ error }}</p>
     </section>
   </div>

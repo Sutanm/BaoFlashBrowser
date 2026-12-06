@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { TAB_BAR_HEIGHT, TOOLBAR_HEIGHT, BOOKMARK_BAR_HEIGHT } from '../shared/browser'
@@ -182,13 +183,13 @@ const engineSwitchable = computed(() => Boolean(active.value && !active.value.in
 const engineTitle = computed(() => {
   const tab = active.value
   if (!tab) return ''
-  if (tab.internal) return '内部页没有可切换的站点引擎'
+  if (tab.internal) return t('内部页没有可切换的站点引擎')
   // 候选已在加载（两阶段切换未提交）：这时说「正在切换」比说「当前是 Flash」有用得多。
-  if (tab.pendingEngine) return `正在切换到 ${engineLabels[tab.pendingEngine]}…`
-  const current = `渲染引擎：${engineLabels[tab.engine]}`
+  if (tab.pendingEngine) return t('正在切换到 {0}…', t(engineLabels[tab.pendingEngine]))
+  const current = t('渲染引擎：{0}', t(engineLabels[tab.engine]))
   return tab.pinnedEngine
-    ? `${current} · 站点已记住 ${engineLabels[tab.pinnedEngine]}`
-    : `${current}（${engineSourceLabels[tab.engineSource]}）`
+    ? t('{0} · 站点已记住 {1}', current, t(engineLabels[tab.pinnedEngine]))
+    : `${current}（${t(engineSourceLabels[tab.engineSource])}）`
 })
 
 const enginePanelOpen = ref(false)
@@ -216,9 +217,9 @@ const bookmarkTitle = computed(() => {
   const tab = active.value
   if (!tab) return ''
   // 内部页（新标签页/设置页）都没有站点：这里说的是"这个页面"，不假定是哪一个。
-  if (tab.internal) return '这个页面没有可收藏的地址'
-  if (bookmarked.value) return `已收藏：${bookmarked.value.title}`
-  return `收藏此页面：${tab.title}`
+  if (tab.internal) return t('这个页面没有可收藏的地址')
+  if (bookmarked.value) return t('已收藏：{0}', bookmarked.value.title)
+  return t('收藏此页面：{0}', tab.title)
 })
 const toast = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -278,10 +279,10 @@ let receivedDownloadToolbar = false
 const downloadToolbarDescription = computed(() => {
   const { active, paused, percent, completed } = downloadToolbar.value
   if (active) {
-    const status = paused ? '下载已暂停' : '下载中'
+    const status = paused ? t('下载已暂停') : t('下载中')
     return percent === null ? status : status + ' · ' + percent + '%'
   }
-  if (completed) return '下载已完成'
+  if (completed) return t('下载已完成')
   return undefined
 })
 function showDownloadCompletion(name: string): void {
@@ -1478,7 +1479,7 @@ onBeforeUnmount(() => {
         ref="tabStrip"
         class="tabs"
         :class="{ 'is-motionless': motionless }"
-        aria-label="标签页"
+        :aria-label="t('标签页')"
         @dblclick="onStripDoubleClick"
         @keydown="onTabStripKeydown"
       >
@@ -1489,8 +1490,8 @@ onBeforeUnmount(() => {
           :class="{ 'active-group': tab.group.collapsed && active?.group?.id === tab.group.id }"
           :style="{ '--group-color': TAB_GROUP_COLORS[tab.group.color].value }"
           :data-group-id="tab.group.id" :data-drop-tab-id="tab.id"
-          :aria-expanded="!tab.group.collapsed" :aria-label="tab.group.name || '未命名组'"
-          :title="(tab.group.name || '未命名组') + ' · 右键编辑'"
+          :aria-expanded="!tab.group.collapsed" :aria-label="tab.group.name || t('未命名组')"
+          :title="(tab.group.name || t('未命名组')) + t(' · 右键编辑')"
           draggable="true"
           @click="run({ type: 'toggle-tab-group', groupId: tab.group.id })"
           @contextmenu.prevent="editTabGroup(tab.group.id, $event)"
@@ -1498,7 +1499,7 @@ onBeforeUnmount(() => {
           @dragstart="startGroupDrag(tab.group.id, $event)"
         >
           <ShellIcon name="chevron" :class="{ expanded: !tab.group.collapsed }" />
-          <span class="tab-group-name">{{ tab.group.name || '未命名组' }}</span>
+          <span class="tab-group-name">{{ tab.group.name || t('未命名组') }}</span>
           <span v-if="tab.group.collapsed" class="tab-group-count">{{ groupSizes.get(tab.group.id) }}</span>
         </button>
         <div
@@ -1559,8 +1560,8 @@ onBeforeUnmount(() => {
             class="tab-audio"
             :class="{ off: tab.muted }"
             :aria-pressed="tab.muted"
-            :aria-label="tab.muted ? `取消静音：${tab.title}` : `静音标签页：${tab.title}`"
-            :title="tab.muted ? '取消静音' : '静音标签页'"
+            :aria-label="tab.muted ? t('取消静音：{0}', tab.title) : t('静音标签页：{0}', tab.title)"
+            :title="tab.muted ? t('取消静音') : t('静音标签页')"
             @pointerdown.stop
             @click.stop="run({ type: 'mute', id: tab.id })"
           >
@@ -1584,50 +1585,50 @@ onBeforeUnmount(() => {
             :title="tab.title"
           >
             <span v-if="!tab.pinned" class="tab-label">{{ tab.title }}</span>
-            <span v-if="tab.keepAwake" class="awake-mark" aria-hidden="true" title="保持活跃（不自动休眠）"></span>
+            <span v-if="tab.keepAwake" class="awake-mark" aria-hidden="true" :title="t('保持活跃（不自动休眠）')"></span>
           </button>
           <button
             v-if="!tab.pinned"
             type="button"
             class="icon-button close-tab"
-            :aria-label="`关闭标签页：${tab.title}`"
+            :aria-label="t('关闭标签页：{0}', tab.title)"
             @click="run({ type: 'close', id: tab.id })"
           ><span class="close-glyph" aria-hidden="true"></span></button>
         </div>
         </template>
       </div>
       <div ref="addTabSlot" class="add-tab-slot">
-        <button type="button" class="icon-button add-tab" aria-label="新建标签页" @click="addTab"><span class="glyph plus" aria-hidden="true"></span></button>
+        <button type="button" class="icon-button add-tab" :aria-label="t('新建标签页')" @click="addTab"><span class="glyph plus" aria-hidden="true"></span></button>
       </div>
       <button ref="tabSearchRoot" type="button" class="icon-button tab-search-button"
-        aria-label="搜索标签页" title="搜索标签页" aria-haspopup="dialog"
+        :aria-label="t('搜索标签页')" :title="t('搜索标签页')" aria-haspopup="dialog"
         :aria-expanded="quickOpen && quickView === 'tab-search'" @click="toggleQuick('tab-search')">
         <ShellIcon name="search" />
       </button>
     </div>
 
-    <form class="toolbar" aria-label="导航工具栏" @submit.prevent="submitAddress">
+    <form class="toolbar" :aria-label="t('导航工具栏')" @submit.prevent="submitAddress">
       <button
         type="button"
         class="icon-button"
-        title="后退"
-        aria-label="后退"
+        :title="t('后退')"
+        :aria-label="t('后退')"
         :disabled="!active?.canGoBack"
         @click="run({ type: 'back' })"
       ><span class="glyph arrow" aria-hidden="true"></span></button>
       <button
         type="button"
         class="icon-button"
-        title="前进"
-        aria-label="前进"
+        :title="t('前进')"
+        :aria-label="t('前进')"
         :disabled="!active?.canGoForward"
         @click="run({ type: 'forward' })"
       ><span class="glyph arrow forward" aria-hidden="true"></span></button>
       <button
         type="button"
         class="icon-button"
-        title="重新加载"
-        aria-label="重新加载"
+        :title="t('重新加载')"
+        :aria-label="t('重新加载')"
         :disabled="!active"
         @click="run({ type: 'reload' })"
       ><span class="glyph refresh" aria-hidden="true"></span></button>
@@ -1635,8 +1636,8 @@ onBeforeUnmount(() => {
         <input
           ref="addressField"
           v-model="address"
-          aria-label="地址栏"
-          placeholder="输入网址或搜索"
+          :aria-label="t('地址栏')"
+          :placeholder="t('输入网址或搜索')"
           autocomplete="off"
           spellcheck="false"
           @input="addressDirty = true"
@@ -1652,7 +1653,7 @@ onBeforeUnmount(() => {
           :class="{ bookmarked: Boolean(bookmarked) }"
           :aria-expanded="quickOpen && quickView === 'bookmark-edit'"
           aria-haspopup="dialog"
-          :aria-label="bookmarked ? '编辑收藏夹' : '收藏此页面'"
+          :aria-label="bookmarked ? t('编辑收藏夹') : t('收藏此页面')"
           :title="bookmarkTitle"
           @click="toggleBookmarkBubble"
         ><ShellIcon :name="bookmarked ? 'star-filled' : 'star'" /></button>
@@ -1665,8 +1666,8 @@ onBeforeUnmount(() => {
         class="icon-button bookmarks-button"
         :aria-expanded="quickOpen && quickView === 'bookmarks'"
         aria-haspopup="dialog"
-        aria-label="收藏夹"
-        title="收藏夹"
+        :aria-label="t('收藏夹')"
+        :title="t('收藏夹')"
         @click="toggleQuick('bookmarks')"
       ><ShellIcon name="bookmarks" /></button>
       <span
@@ -1674,7 +1675,7 @@ onBeforeUnmount(() => {
         class="download-completion-notice"
         role="status"
         :title="downloadCompletionName"
-      ><ShellIcon name="check" /><span>下载已完成 · {{ downloadCompletionName }}</span></span>
+      ><ShellIcon name="check" /><span>{{ t('下载已完成 ·') }} {{ downloadCompletionName }}</span></span>
       <button
         v-if="historyButtonVisible"
         ref="historyRoot"
@@ -1682,8 +1683,8 @@ onBeforeUnmount(() => {
         class="icon-button history-button"
         :aria-expanded="quickOpen && quickView === 'history'"
         aria-haspopup="dialog"
-        aria-label="历史记录"
-        title="历史记录 (Ctrl+H)"
+        :aria-label="t('历史记录')"
+        :title="t('历史记录 (Ctrl+H)')"
         @click="toggleQuick('history')"
       ><ShellIcon name="history" /></button>
       <button
@@ -1693,9 +1694,9 @@ onBeforeUnmount(() => {
         class="icon-button downloads-button"
         :aria-expanded="quickOpen && quickView === 'downloads'"
         aria-haspopup="dialog"
-        aria-label="下载"
+        :aria-label="t('下载')"
         :aria-description="downloadToolbarDescription"
-        :title="downloadToolbarDescription ?? '下载'"
+        :title="downloadToolbarDescription ?? t('下载')"
         @click="toggleQuick('downloads')"
       >
         <ShellIcon name="download" />
@@ -1721,7 +1722,7 @@ onBeforeUnmount(() => {
         :aria-expanded="enginePanelOpen"
         aria-haspopup="dialog"
         :aria-busy="Boolean(active?.pendingEngine)"
-        :aria-label="engineSwitchable ? '引擎设置' : '新标签页没有可切换的站点引擎'"
+        :aria-label="engineSwitchable ? t('引擎设置') : t('新标签页没有可切换的站点引擎')"
         :title="engineTitle"
         @click="toggleEnginePanel"
       >
@@ -1735,8 +1736,8 @@ onBeforeUnmount(() => {
         class="icon-button gear-button"
         :aria-expanded="quickOpen && quickView === 'settings'"
         aria-haspopup="dialog"
-        aria-label="快捷设置"
-        title="快捷设置"
+        :aria-label="t('快捷设置')"
+        :title="t('快捷设置')"
         @click="toggleQuick('settings')"
       ><ShellIcon name="gear" /></button>
     </form>
@@ -1751,7 +1752,7 @@ onBeforeUnmount(() => {
       ref="barEl"
       class="bookmark-bar"
       role="toolbar"
-      aria-label="收藏夹栏"
+      :aria-label="t('收藏夹栏')"
       @contextmenu.prevent="run({ type: 'bookmark-bar-menu' })"
     >
       <template v-if="barItems.length > 0">
@@ -1761,7 +1762,7 @@ onBeforeUnmount(() => {
           type="button"
           class="bar-item"
           :class="{ folder: item.kind === 'folder', clipped: index >= barClippedFrom }"
-          :title="item.kind === 'folder' ? `打开文件夹：${item.title}` : (item.url ?? item.title)"
+          :title="item.kind === 'folder' ? t('打开文件夹：{0}', item.title) : (item.url ?? item.title)"
           :aria-hidden="index >= barClippedFrom"
           :tabindex="index >= barClippedFrom ? -1 : 0"
           @click="item.kind === 'folder' ? openBarFolderMenu(item, $event) : openBarItem(item)"
@@ -1777,14 +1778,14 @@ onBeforeUnmount(() => {
           v-if="barClippedFrom < barItems.length"
           type="button"
           class="bar-item bar-overflow"
-          title="其余收藏夹"
-          aria-label="其余收藏夹"
+          :title="t('其余收藏夹')"
+          :aria-label="t('其余收藏夹')"
           @click="openQuick('bookmarks')"
         ><span class="bar-more" aria-hidden="true">»</span></button>
       </template>
       <p v-else class="bar-hint">
-        <span>把常用网址收藏到这里，随时一键打开。</span>
-        <button type="button" class="bar-hint-action" @click="run({ type: 'open-favorites' })">立即管理收藏夹</button>
+        <span>{{ t('把常用网址收藏到这里，随时一键打开。') }}</span>
+        <button type="button" class="bar-hint-action" @click="run({ type: 'open-favorites' })">{{ t('立即管理收藏夹') }}</button>
       </p>
     </div>
     <!--
@@ -1796,8 +1797,8 @@ onBeforeUnmount(() => {
   <main v-if="active?.error" class="page-error" aria-labelledby="page-error-title">
     <div>
       <ShellIcon name="error" />
-      <h1 id="page-error-title">{{ active.error }}</h1>
-      <button type="button" class="page-retry" @click="run({ type: 'reload' })">重试</button>
+      <h1 id="page-error-title">{{ t(active.error) }}</h1>
+      <button type="button" class="page-retry" @click="run({ type: 'reload' })">{{ t('重试') }}</button>
     </div>
   </main>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { browserEngines, engineLabels } from '../shared/engine'
@@ -73,7 +74,7 @@ async function write(key: 'theme.mode' | 'engine.default', value: string): Promi
   error.value = ''
   try {
     if (!await store.run({ type: 'set-setting', key: key as never, value: value as never })) {
-      error.value = store.message || '设置未能保存'
+      error.value = store.message || t('设置未能保存')
       return
     }
     await nextTick()
@@ -171,9 +172,9 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 <template>
   <div class="quick-frame" @keydown="onKeydown">
     <section id="quick-settings" ref="panel" class="quick overlay-card overlay-menu" :data-kind="props.kind" role="dialog" aria-labelledby="quick-settings-title">
-      <h2 id="quick-settings-title" class="overlay-title">快捷设置</h2>
-      <p class="overlay-label">主题</p>
-      <div class="quick-theme" role="radiogroup" aria-label="主题">
+      <h2 id="quick-settings-title" class="overlay-title">{{ t('快捷设置') }}</h2>
+      <p class="overlay-label">{{ t('主题') }}</p>
+      <div class="quick-theme" role="radiogroup" :aria-label="t('主题')">
         <button
           v-for="(mode, index) in themeModes"
           :key="mode"
@@ -181,20 +182,20 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
           class="theme-option"
           role="radio"
           :aria-checked="theme === mode"
-          :aria-label="themeModeLabels[mode]"
-          :title="themeModeLabels[mode]"
+          :aria-label="t(themeModeLabels[mode])"
+          :title="t(themeModeLabels[mode])"
           :tabindex="theme === mode ? 0 : -1"
           :disabled="busy"
           @click="chooseTheme(mode)"
           @keydown="onThemeKeydown($event, index)"
         >
-          {{ quickThemeLabels[mode] }}
+          {{ t(quickThemeLabels[mode]) }}
         </button>
       </div>
 
       <div class="overlay-divider" role="presentation"></div>
-      <p class="overlay-label">默认引擎</p>
-      <div role="radiogroup" aria-label="默认引擎">
+      <p class="overlay-label">{{ t('默认引擎') }}</p>
+      <div role="radiogroup" :aria-label="t('默认引擎')">
         <button
           v-for="name in browserEngines"
           :key="name"
@@ -204,12 +205,12 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
           :aria-checked="engine === name"
           :aria-disabled="busy || (name === 'ppapi' && !flashReady) ? 'true' : 'false'"
           :title="name === 'ppapi' && !flashReady
-            ? `未检测到 Flash 插件（已自动查找本机已安装的 Flash）：把 pepflashplayer64.dll 放到 ${flashHint || '<exe目录>\\flash\\'} 后重启。`
+            ? t('未检测到 Flash 插件（已自动查找本机已安装的 Flash）：把 pepflashplayer64.dll 放到 {0} 后重启。', flashHint || '<exe目录>\\flash\\')
             : undefined"
           @click="chooseEngine(name)"
         >
           <span class="overlay-radio" aria-hidden="true"></span>
-          <span>{{ engineLabels[name] }}</span>
+          <span>{{ t(engineLabels[name]) }}</span>
           <ShellIcon v-if="name === 'ppapi' && !flashReady" name="error" class="warn" />
           <ShellIcon v-else name="check" class="check" />
         </button>
@@ -220,19 +221,19 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
       <div class="overlay-divider" role="presentation"></div>
       <button type="button" class="overlay-row footer" @click="openHistory">
         <span class="lead-icon"><ShellIcon name="history" /></span>
-        <span>历史记录</span>
+        <span>{{ t('历史记录') }}</span>
       </button>
       <button type="button" class="overlay-row footer" @click="openDownloads">
         <span class="lead-icon"><ShellIcon name="download" /></span>
-        <span>下载</span>
+        <span>{{ t('下载') }}</span>
       </button>
       <button type="button" class="overlay-row footer" @click="openBookmarks">
         <span class="lead-icon"><ShellIcon name="star" /></span>
-        <span>收藏夹</span>
+        <span>{{ t('收藏夹') }}</span>
       </button>
       <button type="button" class="overlay-row footer" @click="openSettings">
         <span class="lead-icon"><ShellIcon name="gear" /></span>
-        <span>全部设置</span>
+        <span>{{ t('全部设置') }}</span>
       </button>
     </section>
   </div>
