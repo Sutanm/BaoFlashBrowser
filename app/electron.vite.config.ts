@@ -17,9 +17,10 @@ if (!process.env.ELECTRON_EXEC_PATH && existsSync(runtimeExecutable)) {
 }
 
 export default defineConfig({
-  main: {},
+  main: { build: { target: 'node24' } },
   preload: {
     build: {
+      target: 'node24',
       rollupOptions: {
         input: {
           // 外壳 preload（受信任 UI）、页面 preload（Ruffle 引擎）、弹窗 chrome preload 分开打包。
@@ -35,6 +36,7 @@ export default defineConfig({
   renderer: {
     plugins: [vue()],
     build: {
+      target: 'chrome156',
       /**
        * 渲染层产物压缩（2026-11-26）。
        *

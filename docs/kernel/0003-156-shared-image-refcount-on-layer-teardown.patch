@@ -1,0 +1,174 @@
+diff --git a/content/renderer/pepper/pepper_graphics_2d_host.cc b/content/renderer/pepper/pepper_graphics_2d_host.cc
+index e176f042f6ef7..1aec47024d485 100644
+--- a/content/renderer/pepper/pepper_graphics_2d_host.cc
++++ b/content/renderer/pepper/pepper_graphics_2d_host.cc
+@@ -74,6 +74,39 @@ namespace content {
+ 
+ namespace {
+ 
++/**
++ * PPAPI revival（156 移植）：销毁一张 `ClientSharedImage`。
++ *
++ * 为什么要这个helper而不是直接调 `sii->DestroySharedImage(token, std::move(img))`：
++ * 156 把 `SharedImageInterface::DestroySharedImage(const SyncToken&, scoped_refptr<>)`
++ * 实现成"接管最后一份引用"——`ClientSharedImageInterface` 里第一行就是
++ * `CHECK(client_shared_image->HasOneRef())`。142 时代这个契约自然成立，因为
++ * `viz::TransferableResource` 只存 `gpu::Mailbox`、不持引用；156 改成持
++ * `scoped_refptr<gpu::ClientSharedImage>` 之后，同一张图在"交给合成器"与"自己保存"
++ * 之间会同时被两处持有，一旦那一路先发生销毁就必然踩 CHECK、整个渲染进程
++ * `EXCEPTION_BREAKPOINT` 退出（实测 7k7k 皮卡堂必现）。
++ *
++ * 这里显式做交接：先把同步令牌记进对象；只有确实只剩这一份引用时才调那个
++ * "接管最后一份"的重载，否则就地释放自己手里的引用、把销毁留给最后的持有者。
++ * 这样无论此刻还有没有别处持有它，都不会误触发那条 CHECK。
++ */
++void DestroyClientSharedImage(
++    gpu::SharedImageInterface* sii,
++    const gpu::SyncToken& sync_token,
++    scoped_refptr<gpu::ClientSharedImage> shared_image) {
++  if (!shared_image) {
++    return;
++  }
++  // 142 语义：销毁前要等的令牌记在对象上，由析构路径带进 GPU 服务。
++  shared_image->UpdateDestructionSyncToken(sync_token);
++  if (!shared_image->HasOneRef()) {
++    // 还有别的持有者（例如刚取回来、正被复用的一份）：交掉这一份即可，
++    // 真正的销毁交给最后一个持有者去做。
++    return;
++  }
++  sii->DestroySharedImage(sync_token, std::move(shared_image));
++}
++
+ const int64_t kOffscreenCallbackDelayMs = 1000 / 30;  // 30 fps
+ 
+ // 方案 A：等待"帧被 display compositor 呈现"的兜底时长。
+@@ -232,9 +265,9 @@ PepperGraphics2DHost::~PepperGraphics2DHost() {
+   // runs.
+   while (main_thread_context_ && !recycled_shared_images_.empty()) {
+     auto& shared_image_info = recycled_shared_images_.back();
+-    main_thread_context_->SharedImageInterface()->DestroySharedImage(
+-        shared_image_info.sync_token,
+-        std::move(shared_image_info.shared_image));
++    DestroyClientSharedImage(main_thread_context_->SharedImageInterface(),
++                             shared_image_info.sync_token,
++                             std::move(shared_image_info.shared_image));
+     recycled_shared_images_.pop_back();
+   }
+ 
+@@ -628,8 +661,8 @@ void PepperGraphics2DHost::ReleaseTextureCallback(
+     return;
+   }
+ 
+-  context->SharedImageInterface()->DestroySharedImage(sync_token,
+-                                                      std::move(shared_image));
++  DestroyClientSharedImage(context->SharedImageInterface(), sync_token,
++                           std::move(shared_image));
+ }
+ 
+ bool PepperGraphics2DHost::PrepareTransferableResource(
+@@ -699,8 +732,8 @@ bool PepperGraphics2DHost::PrepareTransferableResource(
+         recycled_shared_images_.pop_back();
+         break;
+       }
+-      sii->DestroySharedImage(shared_image_info.sync_token,
+-                              std::move(shared_image_info.shared_image));
++      DestroyClientSharedImage(sii, shared_image_info.sync_token,
++                               std::move(shared_image_info.shared_image));
+       recycled_shared_images_.pop_back();
+     }
+     if (!shared_image) {
+@@ -748,14 +781,22 @@ bool PepperGraphics2DHost::PrepareTransferableResource(
+     image_data_->Unmap();
+     swizzled.reset();
+ 
+-    scoped_refptr<gpu::ClientSharedImage> resource_image = shared_image;
++    /**
++     * PPAPI revival：不要在这里额外留一份 `resource_image`。
++     *
++     * 142 时代 `Make()` 收 mailbox，先把 `shared_image` move 进 release callback
++     * 再取值是安全的（mailbox 是一份拷贝）；156 的 `Make()` 收的是
++     * `const scoped_refptr<ClientSharedImage>&`，并把它**存进 TransferableResource**。
++     * 先 `Make` 再 move 的写法与原来等价，且不会多出一个悬在栈上的第三份持有者：
++     * 一次性帧的两份持有（TransferableResource + release callback）就够用，
++     * 谁最后放手谁负责销毁（见 `DestroyClientSharedImage`）。
++     */
++    *transferable_resource = viz::TransferableResource::Make(
++        shared_image, viz::TransferableResource::ResourceSource::kPepperGraphics2D,
++        std::move(out_sync_token));
+     *release_callback =
+         base::BindOnce(&ReleaseTextureCallback, weak_ptr_factory_.GetWeakPtr(),
+                        main_thread_context_, size, std::move(shared_image));
+-      *transferable_resource = viz::TransferableResource::Make(
+-          resource_image,
+-          viz::TransferableResource::ResourceSource::kPepperGraphics2D,
+-          std::move(out_sync_token));
+     composited_output_modified_ = false;
+     // 方案 A：把这一次 Flush 的 ack 延后到"帧真正呈现到屏幕之后"再发。
+     RequestFlushAckAfterPresentation();
+diff --git a/content/renderer/pepper/pepper_plugin_instance_impl.cc b/content/renderer/pepper/pepper_plugin_instance_impl.cc
+index df2457cee594a..9c1715dcb888b 100644
+--- a/content/renderer/pepper/pepper_plugin_instance_impl.cc
++++ b/content/renderer/pepper/pepper_plugin_instance_impl.cc
+@@ -1884,6 +1884,24 @@ void PepperPluginInstanceImpl::UpdateLayer(bool force_creation) {
+     container_->SetCcLayer(nullptr);
+     texture_layer_->ClearClient();
+     texture_layer_ = nullptr;
++    /**
++     * PPAPI revival（156 移植）：摘掉纹理图层时必须一并放手上一帧的
++     * `committed_texture_`。
++     *
++     * 142 的 `TransferableResource` 只存 `gpu::Mailbox`，留着它不占用任何 GPU
++     * 资源，所以"图层没了但 committed_texture_ 还在"是无害的。156 把它改成持有
++     * `scoped_refptr<gpu::ClientSharedImage>`——于是这个成员会让被摘掉的
++     * `PPB_Graphics3D_Impl::ColorBuffer` 在析构时**不是**最后一个持有者，
++     * 直接踩 `DestroySharedImage` 里的 `CHECK(HasOneRef())`，整个渲染进程
++     * 以 EXCEPTION_BREAKPOINT 退出。
++     *
++     * 复现路径就是"3D 页面被卸载/重建"：`about:blank` 之后再导航回 3D 页、
++     * 或者带内嵌游戏 iframe 的资讯页发生页内跳转（7k7k 皮卡堂）。
++     * 卸图层的同时松开引用，`DoSwapBuffers()` 下次提交时会重新填入。
++     */
++    committed_texture_ = viz::TransferableResource();
++    committed_texture_graphics_3d_ = nullptr;
++    committed_texture_consumed_sync_token_ = gpu::SyncToken();
+   }
+ 
+   if (want_texture_layer) {
+diff --git a/content/renderer/pepper/ppb_graphics_3d_impl.cc b/content/renderer/pepper/ppb_graphics_3d_impl.cc
+index 1946ed99f2def..b91fd7be02fba 100644
+--- a/content/renderer/pepper/ppb_graphics_3d_impl.cc
++++ b/content/renderer/pepper/ppb_graphics_3d_impl.cc
+@@ -117,6 +117,33 @@ class PPB_Graphics3D_Impl::ColorBuffer {
+ 
+   ~ColorBuffer() {
+     DCHECK_NE(state, State::kAttached);
++    /**
++     * PPAPI revival（156 移植）：销毁这张 SharedImage 必须先确认"只剩这一份"。
++     *
++     * 156 把 `viz::TransferableResource` 从"只存 gpu::Mailbox"改成"持有
++     * `scoped_refptr<gpu::ClientSharedImage>`"，于是同一张图会被两处同时持有：
++     * 这儿的 `client_shared_image_`，以及 `PepperPluginInstanceImpl::committed_texture_`
++     * （`DoSwapBuffers()` 里 `TransferableResource::Make()` 拷进去的那一份）。
++     * 而 `SharedImageInterface::DestroySharedImage(token, scoped_refptr)` 的契约是
++     * "接管最后一份引用"，`ClientSharedImageInterface` 第一行就是
++     * `CHECK(client_shared_image->HasOneRef())`。
++     *
++     * 142 时代 `committed_texture_` 不持引用，这个契约天然成立；156 上就会命中 CHECK
++     * （EXCEPTION_BREAKPOINT，整个渲染进程退出）。表现为：Stage3D 页面第一次打开
++     * 多半正常（实例还没销毁、committed_texture_ 未被新建图层覆盖），而**页面被卸载
++     * 或图层被重建之后**（`UpdateLayer()` 摘掉 texture_layer_ 时 committed_texture_
++     * 仍指着旧缓冲）必然崩溃——7k7k 皮卡堂那种"资讯页 + 内嵌游戏 iframe + 页内跳转"
++     * 就是这条路径。
++     *
++     * 修法：先把要等的令牌记进对象（142 的语义），再按引用计数分两路——只有最后一份
++     * 才走"接管"重载，否则就地放手，销毁交给最后的持有者。
++     */
++    client_shared_image_->UpdateDestructionSyncToken(destruction_sync_token_);
++    if (!client_shared_image_->HasOneRef()) {
++      // 还有别的持有者（committed_texture_ / inflight）：交掉自己这一份即可。
++      client_shared_image_.reset();
++      return;
++    }
+     sii_->DestroySharedImage(destruction_sync_token_,
+                              std::move(client_shared_image_));
+   }

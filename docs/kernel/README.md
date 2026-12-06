@@ -1,9 +1,6 @@
 # 内核补丁记录
 
-自编译内核（[142 真机报告 §10.16](../reports/2026-11-21-142-flash-runtime.md)）的补丁序列记录。这里只登记**已验证**的补丁，每条都附构建标识与复现步骤。
-
-> **2026-12-05 内核已切换到 156。** 147 行的 142 时代记录整体移入
-> [§9 142 谱系存档](#9-142-谱系存档2026-12-05-归档)，本文 §0–§8 讲现在的 156。
+本文记录自编译内核的构建标识、补丁与验证。156 之前的记录见 [§9 142 谱系存档](#9-142-谱系存档2026-12-05-归档)。
 
 ## 0. 当前运行时（唯一权威数值）
 
@@ -11,16 +8,24 @@
 
 | 项 | 当前值 |
 | --- | --- |
-| 内核 | **Chromium 156.0.8078.109 / Electron 45.5.0** |
-| 内核 tag | `bao-v156-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll` |
-| 大小 / SHA-256 | 278,523,392 B / `5C7C45795C4C537574C9D154156CC38F828C90D8700E309F4FFEDEA51BF70BEF` |
-| 基线提交 | `432a0b2661`（stock 45.5.0，`D:\electron-build-156\cr\src\electron`） |
-| 已进入二进制的补丁 | **0001-156**、**0002-156**（逐条见 §1、§2） |
+| 内核 | **Chromium 156.0.8078.129 / Electron 45.6.1 / Node.js 24.23.0** |
+| 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount` |
+| 大小 / SHA-256 | 279,163,392 B / `03A7318987C72695A8F520F38F75C124992E3FFDE5154587AFD3514726D5C064` |
+| 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c` |
+| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**（见 §1–§3） |
 | 未采用 | 142 谱系的 12 份，见 §9 |
 | 插件 | `pepflashplayer64.dll` 29.0.0.171，SHA-256 `85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F`（BYOP，与内核版本无关） |
 
 > 本页正文里出现的其余 SHA-256 是**历史构建**的标识（每条补丁落地时那一刻的产物），保留用于追溯；
 > 判断"现在装的是哪个"只看本节与 `runtime-manifest.json`。
+>
+> **数值只有一个来源**（2026-12-05 审计 P1）：`kernel.versions` 是唯一权威。打包时会用
+> `ELECTRON_RUN_AS_NODE=1 electron.exe -p process.versions` 读**二进制自己报的版本**并与它比对
+> （`scripts/runtime-versions.cjs`），成品断言也从同一处取值——不再有"清单写 A、断言写 B"。
+
+应用的 [npm 依赖](../../app/package.json)与[锁文件](../../app/package-lock.json)均锁定 Electron 45.6.1。开发、回归与打包使用与运行时清单匹配的自编译产物。切换前通过了 PPAPI 加载与输入、标签跨窗移交和两份 DevTools 补丁的定向验证。
+
+PPAPI Flash 补丁已抽为独立抽象层。沿该层跟进新版时，主要工作是核对有变化的 API 与行为，再回归原生插件装载、沙箱、渲染和输入。应用侧的跨版本行为差异，以及独立维护的 DevTools 补丁，也需要按目标版本验证。参见 [API/IPC 移植实录](../reports/port/2026-12-04-142-to-156-api-ipc.md)与[应用迁移验证](../reports/2026-12-05-kernel-migration-156.md)。
 
 ### 0.1 142 → 156 换内核做了什么（2026-12-05）
 
@@ -74,7 +79,11 @@
 **回归门禁**：[`app/tests/smoke/devtools-dock-scroll.test.cjs`](../../app/tests/smoke/devtools-dock-scroll.test.cjs)
 已改成**真负样本**（2026-12-04）——在官方内核上必红。
 
-## 3. 复跑验证
+## 3. 0003-156 修复 Stage3D 图层重建崩溃
+
+[`0003-156`](0003-156-shared-image-refcount-on-layer-teardown.patch) 随 Chromium 提交 `b24d26ab2e72a` 构建。卸载插件图层时释放旧图像引用，并在销毁共享图像时按实际持有者交接。前台回归覆盖 Stage3D 页面加载、卸载和再次加载。[修复与验证记录](../reports/2026-12-06-7k7k-stage3d-sharedimage-refcount.md)
+
+## 4. 复跑验证
 
 ```powershell
 pwsh -File app/scripts/verify-156-devtools.ps1
@@ -82,6 +91,8 @@ pwsh -File app/scripts/verify-156-devtools.ps1
 
 会同时验 0001（视口是否被挤窄）与 0002（`scrollX` 是否为 0），任一不达 exit 1。
 脚本已在**未打补丁**的 stock 156 上验证过会如实报 FAIL。
+
+在 `app/` 下设置 `ELECTRON_EXEC_PATH` 指向自编译运行时后，执行 `npm run smoke:foreground -- --serial --only=flash,plugin-input,devtools-dock-scroll`，复跑 Stage3D 重载、插件输入与 DevTools 停靠。
 
 ---
 

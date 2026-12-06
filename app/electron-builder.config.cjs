@@ -1,5 +1,6 @@
 const { statSync } = require('node:fs')
 const { dirname, isAbsolute } = require('node:path')
+const { kernel } = require('./scripts/runtime-manifest.json')
 
 /**
  * 签名只在提供证书时才接入（发布门禁）。
@@ -12,7 +13,7 @@ const canSign = Boolean(process.env.WIN_CSC_LINK || process.env.CSC_LINK)
 
 module.exports = {
   appId: 'com.baoflashbrowser.next',
-  electronVersion: '39.8.10',
+  electronVersion: kernel.versions.electron,
   // `vendor/` 里是版本固定的 Ruffle 运行时（见 vendor/ruffle/PROVENANCE.md），
   // 主进程按 app.getAppPath() 读取，必须打进 asar。
   files: ['out/**/*', 'vendor/**/*'],

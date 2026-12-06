@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Stage3D 样本</title>
+<style>
+  html, body { margin: 0; background: #000; color: #0f0; font: 13px/1.5 Consolas, monospace; }
+  embed { display: block; width: 400px; height: 300px; margin: 8px; }
+</style>
+</head>
+<body>
+<!--
+  Stage3D 回归样本页（2026-12-06）。
+
+  用 s3dprobe.swf：它会建立 Context3D、configureBackBuffer，并在 ENTER_FRAME 里
+  **持续** clear + present（每 30 帧换一次颜色）。持续 present 是必须的——只有反复
+  进出合成器，ColorBuffer 的销毁路径才会被真正走到；单次 present 的样本（例如
+  一次性的 2D probe.swf）根本进不了这条路径，抓不到引用计数回归。
+-->
+<embed
+  id="flash"
+  src="s3dprobe.swf"
+  type="application/x-shockwave-flash"
+  width="400"
+  height="300"
+  quality="high"
+  allowscriptaccess="always"
+/>
+<script>
+  // 只等插件装载完成，把结果写进 title 与 dataset，与 flash.html 同一套约定。
+  const flash = document.getElementById('flash')
+  let attempts = 0
+  const timer = setInterval(() => {
+    attempts += 1
+    let percent = -1
+    try {
+      percent = typeof flash.PercentLoaded === 'function' ? flash.PercentLoaded() : -1
+    } catch (error) {
+      percent = -2
+    }
+    if (percent !== 100 && attempts <= 160) return
+    clearInterval(timer)
+    const loaded = percent === 100 ? 'loaded' : 'timeout'
+    document.documentElement.dataset.flash = loaded
+    document.title = 'stage3d:' + loaded
+  }, 250)
+</script>
+</body>
+</html>

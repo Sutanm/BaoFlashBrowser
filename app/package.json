@@ -5,7 +5,7 @@
   "private": true,
   "main": "out/main/index.js",
   "engines": {
-    "node": "^22.12.0 || ^24.0.0"
+    "node": "^24.0.0"
   },
   "scripts": {
     "dev": "electron-vite dev",
@@ -21,7 +21,7 @@
     "smoke:foreground": "node scripts/test.cjs smoke --foreground",
     "test:unit": "node scripts/test.cjs unit",
     "test:data": "node scripts/test.cjs data",
-    "check": "npm run typecheck && npm run kernel:check && node scripts/test.cjs unit && node scripts/test.cjs data && node scripts/test.cjs smoke",
+    "check": "npm run typecheck && npm run kernel:check && npm run runtime:check && node scripts/test.cjs unit && node scripts/test.cjs data && node scripts/test.cjs smoke",
     "smoke:packaged": "node scripts/test.cjs packaged",
     "pack:win": "node scripts/pack-win.cjs",
     "pack:win:public": "node scripts/pack-win.cjs --public",
@@ -39,9 +39,9 @@
     "vue": "3.5.46"
   },
   "devDependencies": {
-    "@types/node": "22.20.5",
+    "@types/node": "24.19.4",
     "@vitejs/plugin-vue": "6.0.11",
-    "electron": "39.8.10",
+    "electron": "45.6.1",
     "electron-builder": "26.18.1",
     "electron-vite": "5.0.0",
     "playwright": "1.65.1",
