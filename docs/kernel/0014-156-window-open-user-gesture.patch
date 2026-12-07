@@ -1,0 +1,136 @@
+diff --git a/docs/api/web-contents.md b/docs/api/web-contents.md
+index dcac97b489..472956d7db 100644
+--- a/docs/api/web-contents.md
++++ b/docs/api/web-contents.md
+@@ -236,6 +236,18 @@ Returns:
+     * `new-window` - Corresponds to a shift + left click.
+     * `other` - A catch-all for the remaining Chromium dispositions not
+       handled by Electron.
++  * `userGesture` boolean (optional) - Whether Chromium saw a transient user
++    activation (`effective_transient_activation_state`) on the **initiating
++    frame** when this window request was made. This is the authoritative signal
++    for "did a user just click this?" and it is correct for cross-origin
++    (out-of-process) iframes, which do not report input events to the
++    `webContents` that hosts them.
++    * `true` - a real user gesture (click, key press, tap) triggered the call.
++    * `false` - no gesture: the page opened a window on its own, which is what
++      popup blockers are meant to stop.
++    * `undefined` - the runtime predates
++      `0014-156-window-open-user-gesture.patch`; callers must treat this as
++      "unknown" rather than `false`.
+ 
+ Emitted _after_ successful creation of a window via `window.open` in the renderer.
+ Not emitted if the creation of the window is canceled from
+diff --git a/lib/browser/api/web-contents.ts b/lib/browser/api/web-contents.ts
+index 1f7f125e3a..36a9f0c6bb 100644
+--- a/lib/browser/api/web-contents.ts
++++ b/lib/browser/api/web-contents.ts
+@@ -258,7 +258,7 @@ WebContents.prototype._init = function () {
+     let windowOpenOutlivesOpenerOption: boolean = false;
+     let createWindow: Electron.CreateWindowFunction | undefined;
+ 
+-    this.on('-will-add-new-contents', (event, url, frameName, rawFeatures, disposition, referrer, postData) => {
++    this.on('-will-add-new-contents', (event, url, frameName, rawFeatures, disposition, referrer, postData, userGesture) => {
+       const postBody = postData
+         ? {
+             data: postData,
+@@ -271,7 +271,12 @@ WebContents.prototype._init = function () {
+         features: rawFeatures,
+         disposition,
+         referrer,
+-        postBody
++        postBody,
++        // BaoFlashBrowserNext patch 0014: Chromium's
++        // `effective_transient_activation_state` for the initiating frame.
++        // Present since 45.6.1-bao; custom runtimes that predate it pass
++        // `undefined`, which callers must treat as "unknown", never as `false`.
++        userGesture: userGesture === undefined ? undefined : !!userGesture
+       };
+ 
+       let result: ReturnType<typeof this._callWindowOpenHandler>;
+diff --git a/shell/browser/api/electron_api_web_contents.cc b/shell/browser/api/electron_api_web_contents.cc
+index cf890f7488..01c8aa2788 100644
+--- a/shell/browser/api/electron_api_web_contents.cc
++++ b/shell/browser/api/electron_api_web_contents.cc
+@@ -1520,6 +1520,11 @@ bool WebContents::OnWillCreateWindow(
+     WindowOpenDisposition disposition,
+     const content::Referrer& referrer,
+     const scoped_refptr<network::ResourceRequestBody>& body,
++    // BaoFlashBrowserNext patch 0014: see the header. This is Chromium's
++    // `effective_transient_activation_state` for the *initiating frame*, so it
++    // is correct for cross-site (OOPIF) frames too — a plain
++    // `webContents.on('input-event')` never observes input inside those.
++    bool user_gesture,
+     bool opener_suppressed,
+     bool* no_javascript_access) {
+   v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
+@@ -1530,7 +1535,7 @@ bool WebContents::OnWillCreateWindow(
+   // If the app prevents the default the window open is denied and
+   // window.open() will return null in the renderer.
+   if (Emit("-will-add-new-contents", target_url, frame_name, raw_features,
+-           disposition, referrer, body)) {
++           disposition, referrer, body, user_gesture)) {
+     pending_child_web_preferences_.Reset();
+     return false;
+   }
+@@ -1766,7 +1771,7 @@ void WebContents::OpenURLInNewWebContents(
+   // browser context with those preferences, and only then is it handed to JS.
+   pending_child_web_preferences_.Reset();
+   if (Emit("-will-add-new-contents", params.url, "", "", params.disposition,
+-           params.referrer, params.post_data) ||
++           params.referrer, params.post_data, params.user_gesture) ||
+       !weak_this) {
+     if (weak_this)
+       pending_child_web_preferences_.Reset();
+diff --git a/shell/browser/api/electron_api_web_contents.h b/shell/browser/api/electron_api_web_contents.h
+index 37c5ec256c..4905bd498f 100644
+--- a/shell/browser/api/electron_api_web_contents.h
++++ b/shell/browser/api/electron_api_web_contents.h
+@@ -300,6 +300,11 @@ class WebContents final : public ExclusiveAccessContext,
+       WindowOpenDisposition disposition,
+       const content::Referrer& referrer,
+       const scoped_refptr<network::ResourceRequestBody>& body,
++      // BaoFlashBrowserNext patch 0014: Chromium already decided whether this
++      // window request came from a transient user activation
++      // (`RenderFrameHostImpl::CreateNewWindow`). Forward it to the app instead
++      // of letting every embedder re-derive it from symptoms.
++      bool user_gesture,
+       bool opener_suppressed,
+       bool* no_javascript_access);
+ 
+diff --git a/shell/browser/electron_browser_client.cc b/shell/browser/electron_browser_client.cc
+index 0a0b7f4f0b..716514c9d6 100644
+--- a/shell/browser/electron_browser_client.cc
++++ b/shell/browser/electron_browser_client.cc
+@@ -819,9 +819,15 @@ bool ElectronBrowserClient::CanCreateWindow(
+     }
+     *no_javascript_access = false;
+     if (auto* api_web_contents = api::WebContents::From(web_contents)) {
++      // BaoFlashBrowserNext patch 0014: hand Chromium's
++      // `effective_transient_activation_state` (computed in
++      // RenderFrameHostImpl::CreateNewWindow) to the app's window-open handler.
++      // Without it the handler can only guess "was this a user click?", and the
++      // guesses (site same-ness, recent input timestamps) are all wrong for the
++      // real case: a cross-site game frame inside a portal page.
+       return api_web_contents->OnWillCreateWindow(
+           opener, target_url, frame_name, raw_features, disposition, referrer,
+-          body, opener_suppressed, no_javascript_access);
++          body, user_gesture, opener_suppressed, no_javascript_access);
+     }
+     return true;
+   }
+diff --git a/typings/internal-electron.d.ts b/typings/internal-electron.d.ts
+index 68f70e6b90..95970912f0 100644
+--- a/typings/internal-electron.d.ts
++++ b/typings/internal-electron.d.ts
+@@ -246,7 +246,9 @@ declare namespace Electron {
+         rawFeatures: string,
+         disposition: Electron.HandlerDetails['disposition'],
+         referrer: Electron.Referrer,
+-        postData: LoadURLOptions['postData']
++        postData: LoadURLOptions['postData'],
++        // BaoFlashBrowserNext patch 0014.
++        userGesture?: boolean
+       ) => void
+     ): this;
+     on(

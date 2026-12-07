@@ -9,10 +9,10 @@
 | 项 | 当前值 |
 | --- | --- |
 | 内核 | **Chromium 156.0.8078.129 / Electron 45.6.1 / Node.js 24.23.0** |
-| 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount` |
-| 大小 / SHA-256 | 279,163,392 B / `03A7318987C72695A8F520F38F75C124992E3FFDE5154587AFD3514726D5C064` |
+| 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture` |
+| 大小 / SHA-256 | 279,168,512 B / `2EA0E52729CE73377A64E3E276EE844852C3FB2B733376BACCC18A991E1FA307` |
 | 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c` |
-| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**（见 §1–§3） |
+| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**、**0013-156**、**0014-156**（见 §1–§3.1） |
 | 未采用 | 142 谱系的 12 份，见 §9 |
 | 插件 | `pepflashplayer64.dll` 29.0.0.171，SHA-256 `85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F`（BYOP，与内核版本无关） |
 
@@ -83,14 +83,47 @@ PPAPI Flash 补丁已抽为独立抽象层。沿该层跟进新版时，主要�
 
 [`0003-156`](0003-156-shared-image-refcount-on-layer-teardown.patch) 随 Chromium 提交 `b24d26ab2e72a` 构建。卸载插件图层时释放旧图像引用，并在销毁共享图像时按实际持有者交接。前台回归覆盖 Stage3D 页面加载、卸载和再次加载。[修复与验证记录](../reports/2026-12-06-7k7k-stage3d-sharedimage-refcount.md)
 
-## 4. 复跑验证
+## 3.1 0014-156 把 window.open 的用户手势透给应用（2026-12-07）
 
-```powershell
-pwsh -File app/scripts/verify-156-devtools.ps1
+| 项 | 值 |
+|---|---|
+| 补丁 | [`0014-156-window-open-user-gesture.patch`](0014-156-window-open-user-gesture.patch) |
+| 目标 | `shell/browser/api/electron_api_web_contents.{h,cc}` / `shell/browser/electron_browser_client.cc` / `lib/browser/api/web-contents.ts` / `typings/internal-electron.d.ts` / `docs/api/web-contents.md` |
+| 规模 | 6 文件 / +41 −6 |
+| 内容 | 把 Chromium 已经算好的 `effective_transient_activation_state` 从 `CanCreateWindow` → `OnWillCreateWindow` → `-will-add-new-contents` 一路透到 `setWindowOpenHandler` 的 `details.userGesture` |
+
+**为什么必须走内核**：Chromium 在 `render_frame_host_impl.cc:10677` 就判定了这次窗口请求有没有用户激活，但 Electron 的
+`CanCreateWindow` 没接这一参，应用侧只能靠替代判据（同站、最近输入时间窗）。**替代判据对跨站 iframe 恒失效**：
+`input-event` 只覆盖顶层文档与同源子帧，OOPIF 有自己的 `RenderWidgetHost`（实测见
+[`app/src/main/popup-gesture.ts`](../../app/src/main/popup-gesture.ts) 文件头）。而「4399 频道页 → 100bt 游戏帧」这条链
+恰恰是跨站的。
+
+**验证**（[`app/scripts/probe-window-open-gesture.cjs`](../../app/scripts/probe-window-open-gesture.cjs)，交付运行时上实跑）：
+
+```
+1) 无手势：页面自己 window.open      → userGesture=false  ✅
+2) 顶层真实点击后 window.open        → userGesture=true   ✅
+3) 跨站 iframe 里真实点击后 window.open → userGesture=true   ✅   ← 0014 的全部价值
+结果：PASS
 ```
 
-会同时验 0001（视口是否被挤窄）与 0002（`scrollX` 是否为 0），任一不达 exit 1。
-脚本已在**未打补丁**的 stock 156 上验证过会如实报 FAIL。
+实机验收：`news.4399.com/aoqi/` → 点【开始】→ 窗口数 1 → 2，主进程日志从
+`已拦截（no-gesture）` 变成 `允许（gesture）`（[报告](../reports/2026-12-07-popup-gesture-kernel.md)）。
+
+**应用侧开关**：`app/src/main/kernel-features.ts` 的 `KERNEL_EXPOSES_WINDOW_OPEN_GESTURE`。
+回退到不带 0014 的运行时必须同步改回 `false`，否则 `details.userGesture` 是 `undefined`，每个弹窗都会被判成无手势。
+
+**踩坑记录**：`electron.d.ts` 是**生成物**且被 `.gitignore` 忽略，手改它会在下一次
+`npm run create-typescript-definitions` 被覆盖；正确做法是改 `docs/api/web-contents.md`（生成器的输入），
+再跑生成脚本。第一版补丁把 doc 段插到了 `did-create-window` 事件里（生成了错误的
+`DidCreateWindowDetails.userGesture`），编译期 typecheck 才把它顶出来。
+
+## 4. 复跑验证
+
+0001/0002 用 `pwsh -File app/scripts/verify-156-devtools.ps1` 验（视口是否被挤窄、`scrollX` 是否为 0，任一不达 exit 1；
+脚本已在**未打补丁**的 stock 156 上验证过会如实报 FAIL）。
+
+0014 用 `electron app/scripts/probe-window-open-gesture.cjs` 验（三组场景见上）。
 
 在 `app/` 下设置 `ELECTRON_EXEC_PATH` 指向自编译运行时后，执行 `npm run smoke:foreground -- --serial --only=flash,plugin-input,devtools-dock-scroll`，复跑 Stage3D 重载、插件输入与 DevTools 停靠。
 

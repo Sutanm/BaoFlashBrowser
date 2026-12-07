@@ -24,7 +24,7 @@
 - 该放的没放：100bt（4399 频道页 → 100bt iframe → 100bt 弹窗）、银行/支付网关（银行 → 第三方网关）这类**跨站但由用户点击触发**的弹窗被静默拒绝；被拒后界面无任何提示，站点只会显示「请允许弹出窗口」，而我们没有对应的设置项，用户无从修复。
 - 该拦的没拦：同站页面里，脚本**无手势**也能自动弹窗（我们的 handler 不看手势），广告/统计代码可以弹出窗口。
 
-补充实测一：Electron 给的形态信号（`.tmp/probe-disposition.cjs`）
+补充实测一：Electron 给的形态信号（`scripts/probes/probe-window-disposition.cjs`）
 
 ```
 <a target=_blank>              → disposition: foreground-tab, features: ""
@@ -35,7 +35,7 @@ window.open(url,'x','w=…,h=…') → disposition: new-window
 
 即：**Electron 自己就把「无 features」当标签请求**，只有带 features 才是真弹窗；而且这两类**没有别的可区分信号**（frameName 也基本为空），所以任何「链接开标签、脚本开窗口」的策略都写不出来。
 
-补充实测二：返回值只取决于我们 allow 还是 deny（`.tmp/probe-return-value.cjs`，每次换不同 frameName，避免同名窗口被复用）
+补充实测二：返回值只取决于我们 allow 还是 deny（`scripts/probes/probe-window-open-return-value.cjs`，每次换不同 frameName，避免同名窗口被复用）
 
 ```
 allow + features    → 返回值非 null，原生窗口 1 → 2
@@ -125,7 +125,7 @@ export function decideWindowOpen(input: {
 
 - 窗口 5000 ms（对齐 Chromium 的 transient activation 寿命）；
 - **一次手势只放行一个弹窗**（取用即清空），对齐 `render_frame_impl.cc:7314` 的 `ConsumeTransientUserActivation`；
-- 只把 `mouseDown` / `rawKeyDown` 记为手势：实测 `input-event` 会收到 `mouseMove` / `mouseUp` / `char` / `keyUp`（`.tmp/probe-input-event.cjs`），不过滤等于把「鼠标划过页面」当激活；键盘按下的 `type` 是 **`rawKeyDown`** 不是 `keyDown`。
+- 只把 `mouseDown` / `rawKeyDown` 记为手势：实测 `input-event` 会收到 `mouseMove` / `mouseUp` / `char` / `keyUp`（`scripts/probes/probe-input-event-types.cjs`），不过滤等于把「鼠标划过页面」当激活；键盘按下的 `type` 是 **`rawKeyDown`** 不是 `keyDown`。
 
 能力探测照 `kernel-features.ts` 的既有做法加常量 `KERNEL_EXPOSES_WINDOW_OPEN_GESTURE`，两条实现同一入口，测试两种模式都跑。
 
@@ -194,9 +194,9 @@ const MAX_BLOCKED_POPUPS = 25   // 照 Chromium 的 kMaximumNumberOfPopups
 
 **结论**：无 features **且有手势** 的那一支仍是「开标签 + 返回 null」；这条差异写进「已知限制」，不立 ADR-0008。
 
-实测支撑（[`.tmp/probe-return-value.cjs`](../../.tmp/probe-return-value.cjs)）：`allow` 时返回值非 null 且真的多一个原生窗口；`deny` 时返回 null、窗口数不变。
+实测支撑（[`app/scripts/probes/probe-window-open-return-value.cjs`](../../app/scripts/probes/probe-window-open-return-value.cjs)）：`allow` 时返回值非 null 且真的多一个原生窗口；`deny` 时返回 null、窗口数不变。
 
-**残留差异（写进已知限制，不修）**：已经用真 Chrome 158 对照确认（`.tmp/probe-chrome-window-vs-tab.cjs`，headless + CDP `Browser.getWindowForTarget`）：
+**残留差异（写进已知限制，不修）**：已经用真 Chrome 158 对照确认（`scripts/probes/probe-chrome-window-vs-tab.cjs`，headless + CDP `Browser.getWindowForTarget`）：
 
 | 触发 | Chrome 158 | 我们（改造后） |
 | --- | --- | --- |
