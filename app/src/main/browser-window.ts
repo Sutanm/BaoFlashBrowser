@@ -632,12 +632,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
           sansSerif: 'Microsoft YaHei'
         },
         /**
-         * Ruffle 需要把引导注入**每个子帧**：站点的客户端 SWF 常挂在跨源 iframe 里
-         * （2026-11-22 淘米对照：`Couldn't load Ruffle into IFRAME[]: SecurityError`），
-         * 父帧的注入被同源策略挡住；让 preload 进子帧后，每个帧各自实例化 Ruffle。
+         * preload 必须进**每个子帧**，两个引擎都需要：
+         * - Ruffle：站点的客户端 SWF 常挂在跨源 iframe 里（2026-11-22 淘米对照：
+         *   `Couldn't load Ruffle into IFRAME[]: SecurityError`），父帧的注入被同源
+         *   策略挡住；让 preload 进子帧后，每个帧各自实例化 Ruffle。
+         * - PPAPI：跨站子帧的 Cookie 兼容层（`preload/chips-cookie.ts`）要在每个帧里
+         *   改写 `document.cookie`，否则 4399/100bt 这类「频道页 + 跨站游戏帧」会盖出
+         *   "浏览器限制"遮罩。实测（2026-12-07）：`sandbox: true` 与
+         *   `nodeIntegrationInSubFrames: true` 可以共存，跨站帧里 `webFrame.executeJavaScript`
+         *   正常工作（`__wfExec=1`）。
          * `nodeIntegration` 仍为 false，preload 只在隔离世界运行。
          */
-        nodeIntegrationInSubFrames: ruffle
+        nodeIntegrationInSubFrames: true
       }
     })
     // 登记页面视图：Ruffle 运行时只发给页面视图（架构 §3 IPC 校验发送者）。
@@ -803,7 +809,17 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
             sandbox: true,
             webSecurity: true,
             plugins: !ruffle,
-            nodeIntegrationInSubFrames: ruffle
+            /**
+             * Ruffle 与 PPAPI 都需要 preload 进子帧：
+             * - Ruffle：SWF 可能挂在 iframe 里，引导必须在每个帧执行；
+             * - PPAPI：跨站子帧的 Cookie 兼容层（`preload/chips-cookie.ts`）要
+             *   在每个帧里改写 `document.cookie`，否则 4399/100bt 这类
+             *   「频道页 + 跨站游戏帧」会盖出"浏览器限制"遮罩。
+             *
+             * 实测（2026-12-07）：`sandbox: true` 与 `nodeIntegrationInSubFrames: true`
+             * **可以共存**，跨站 iframe 里 preload 正常执行（`isSub: true`）。
+             */
+            nodeIntegrationInSubFrames: true
           }
         }
       }

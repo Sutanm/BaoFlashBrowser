@@ -1,4 +1,5 @@
 import { installJsonpCapture } from './page-capture'
+import { installChipsCookieShim } from './chips-cookie'
 
 /**
  * PPAPI 视图的页面 preload 入口（P 系列 P1-d）。
@@ -22,3 +23,12 @@ import { installJsonpCapture } from './page-capture'
  * 已验证这不影响插件：`smoke --only=flash` 4/4 全过。
  */
 installJsonpCapture('full')
+
+/**
+ * 跨站子帧的 Cookie 兼容层（CHIPS 分区 Cookie）。
+ *
+ * 只在 **https 子帧**里生效，顶层文档与 http 页面直接跳过（见该模块文件头的
+ * "保守边界"）。不影响 PPAPI 插件本身：它只改写 `document.cookie` 的 setter，
+ * 首次写入时才走新逻辑。
+ */
+installChipsCookieShim()
