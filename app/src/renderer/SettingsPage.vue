@@ -982,11 +982,14 @@ function goFlashSection(): void {
             <div class="preference-copy">
               <h3>{{ t('界面语言') }}</h3>
             </div>
-            <select class="language-select" :aria-label="t('界面语言')" :value="current?.locale" :disabled="busy || !current"
-              @change="changeLanguage">
-              <option value="zh-CN" lang="zh-CN">简体中文</option>
-              <option value="en-US" lang="en">English</option>
-            </select>
+            <span class="language-field">
+              <select class="language-select" :aria-label="t('界面语言')" :value="current?.locale" :disabled="busy || !current"
+                @change="changeLanguage">
+                <option value="zh-CN" lang="zh-CN">简体中文</option>
+                <option value="en-US" lang="en">English</option>
+              </select>
+              <ShellIcon name="chevron" class="language-chevron" />
+            </span>
           </div>
         </div>
       </section>
@@ -1492,15 +1495,36 @@ button:disabled { cursor: default; opacity: 0.6; }
   font-size: 12px;
 }
 
+/*
+ * 语言下拉：箭头自己画，不画内核那支。
+ *
+ * 原生 `<select>` 的箭头固定画在离右边框 4 CSS px 处，`padding-right` 拉大只是把文字推远
+ * （2026-12-07 实测 8/16/24/32 四档内距，箭头墨迹到边框都是 4.0 px）。下载管理页的状态筛选
+ * 有一模一样的问题（反馈「展开箭头紧贴右边框」），那边也是这套做法：`appearance: none` +
+ * `ShellIcon` 箭头，右内距 10、图标 12、与文字隔 8 —— 与 `.engine-trigger` 的口径一致。
+ */
+.language-field { position: relative; display: flex; align-items: center; flex: none; }
 .language-select {
   min-height: 32px;
-  padding: 4px 8px;
+  padding: 4px 30px 4px 10px;
   border: 1px solid var(--stroke-control);
   border-radius: var(--radius-control);
   background: var(--surface-input);
   color: inherit;
   font: inherit;
+  appearance: none;
 }
+.language-chevron {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  translate: 0 -50%;
+  width: 12px;
+  height: 12px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.language-field:has(.language-select:disabled) .language-chevron { opacity: .6; }
 
 .settings-reset-dialog {
   box-sizing: border-box;
