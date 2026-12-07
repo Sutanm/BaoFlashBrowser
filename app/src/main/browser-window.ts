@@ -2605,6 +2605,17 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       openHistoryTab()
       return true
     }
+    /**
+     * Ctrl+Shift+A：标签搜索（Chrome 同款快捷键）。
+     *
+     * 标签栏上那颗按钮 2026-12-07 去掉了（用户反馈"太占地方"）：标签栏是唯一
+     * "每多开一个标签就变挤"的一行，入口要么不占位、要么搬到别处。鼠标路径交给地址栏下拉的
+     * 「标签页」筛选，键盘路径留在这里——与 Ctrl+H / Ctrl+J 同一处，且能覆盖"焦点在网页里"。
+     */
+    if (key === 'a' && input.shift) {
+      overlays.requestTabSearch()
+      return true
+    }
     if (key === 'j' && !input.shift) {
       openSingletonInternal('downloads')
       return true

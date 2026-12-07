@@ -995,6 +995,15 @@ export function createShellOverlays(
     requestBookmarks() {
       sendToShell({ type: 'bookmarks-requested' })
     },
+    /**
+     * 请求外壳打开标签搜索（`Ctrl+Shift+A`）。
+     *
+     * 与 `requestBookmarks()` 同一个道理：飞窗的锚点（标签栏右端 `+` 槽）与开合状态
+     * 都在外壳，主进程只负责把键盘手势翻译成"用户想搜标签"。
+     */
+    requestTabSearch() {
+      sendToShell({ type: 'tab-search-requested' })
+    },
     /** 共享进程模式：接管外壳 window.open 出来的 guest（proto）。 */
     adoptShared,
     /** 判断某个 URL 是否是放行的叠加层文档（共享模式）。 */

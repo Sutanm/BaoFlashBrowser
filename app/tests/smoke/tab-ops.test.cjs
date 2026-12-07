@@ -3,7 +3,7 @@ const { test } = require('node:test')
 const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { dirname, join } = require('node:path')
-const { isShellPage, launchApp, launchAppAt, overlayEval, startFixtureServer, waitFor } = require('./helpers.cjs')
+const { isShellPage, launchApp, launchAppAt, overlayEval, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
 
 async function run(shell, command) {
   const result = await shell.evaluate((payload) => window.baoBrowser.run(payload), command)
@@ -955,7 +955,8 @@ test('标签搜索和分组支持折叠组内定位、跨窗移交和会话恢�
     await shell.getByRole('button', { name: '项目 A', exact: true }).waitFor()
     await chip.click()
     await shell.getByRole('button', { name: '测试环境', exact: true }).waitFor({ state: 'detached' })
-    await shell.getByRole('button', { name: '搜索标签页', exact: true }).click()
+    // 标签搜索的按钮已从标签栏移除（2026-12-07）：入口改成 Ctrl+Shift+A。
+    await pressShortcut(app, 'A', ['control', 'shift'])
     await waitFor(() => overlayEval(app, `(() => {
       const field = document.querySelector('.search-field input')
       if (!field || document.activeElement !== field) return false

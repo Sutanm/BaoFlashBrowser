@@ -177,7 +177,8 @@ test('Win x64 验证包使用自编译运行时并加载 Ruffle', { timeout: 180
       assert.ok((await shell.evaluate(() => window.baoBrowser.run({
         type: 'set-setting', key: 'locale', value: 'en-US'
       }))).ok)
-      await shell.getByRole('button', { name: 'Search tabs', exact: true }).waitFor()
+      // 标签搜索按钮已从标签栏移除（2026-12-07）：用工具栏那颗齿轮验外壳也换了语言。
+      await shell.getByRole('button', { name: 'Quick settings', exact: true }).waitFor()
       await waitForFacts(() => app.evaluate(({ webContents }) => {
         const downloads = webContents.getAllWebContents().find((view) => view.getURL() === 'bao://downloads/')
         return downloads?.executeJavaScript('document.documentElement.lang === "en-US" && document.querySelector("h1")?.textContent.trim() === "Downloads"')

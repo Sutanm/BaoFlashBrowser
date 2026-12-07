@@ -28,14 +28,17 @@ test('界面语言切换立即更新已打开的界面、原生菜单和重启�
       select.dispatchEvent(new Event('change', { bubbles: true }))
       return true
     })()`), { message: '设置页没有可操作的语言选项' })
-    await shell.getByRole('button', { name: 'Search tabs', exact: true }).waitFor()
+    await shell.getByRole('button', { name: 'Quick settings', exact: true }).waitFor()
     await waitFor(async () => await downloadsTitle() === 'Downloads', { message: '已经打开的下载页没有切换语言' })
     await waitFor(() => inSettings(app, 'document.documentElement.lang === "en-US" && document.querySelector("h1").textContent.trim() === "Settings"'))
     assert.equal(await inSettings(app, 'window.baoSettings.read().then(({ settings }) => settings.locale)'), 'en-US')
-    const search = shell.getByRole('button', { name: 'Search tabs', exact: true })
-    await search.click()
+    /*
+     * 标签搜索的按钮已从标签栏移除（2026-12-07）：「界面语言立刻生效」这条现在用
+     * `Ctrl+Shift+A` 打开的飞窗文案来验——飞窗同样是外壳文档，能证明外壳跟着换了语言。
+     */
+    await pressShortcut(app, 'A', ['control', 'shift'])
     await waitFor(() => overlayEval(app, `document.querySelector('.search-field input')?.placeholder === 'Enter a title or URL'`))
-    await search.click()
+    await pressShortcut(app, 'A', ['control', 'shift'])
 
     const tabId = opened.state.tabs.find(({ internal }) => internal === 'downloads').id
     await app.evaluate(({ Menu }) => {
@@ -52,7 +55,8 @@ test('界面语言切换立即更新已打开的界面、原生菜单和重启�
 
     await running.close()
     running = await launchAppAt(profile)
-    await running.shell.getByRole('button', { name: 'Search tabs', exact: true }).waitFor()
+    // 重启后外壳仍是英文：用工具栏那颗按钮的 label 验（标签搜索按钮已从标签栏移除）。
+    await running.shell.getByRole('button', { name: 'Quick settings', exact: true }).waitFor()
     await running.shell.evaluate(() => window.baoBrowser.run({ type: 'open-settings' }))
     await waitFor(() => inSettings(running.app, 'document.documentElement.lang === "en-US"'))
     assert.equal(await inSettings(running.app, 'window.baoSettings.read().then(({ settings }) => settings.locale)'), 'en-US')
@@ -66,7 +70,7 @@ test('界面语言切换立即更新已打开的界面、原生菜单和重启�
       select.dispatchEvent(new Event('change', { bubbles: true }))
       return true
     })()`))
-    await running.shell.getByRole('button', { name: '搜索标签页', exact: true }).waitFor()
+    await running.shell.getByRole('button', { name: '快捷设置', exact: true }).waitFor()
   } finally {
     await running?.close()
     await rm(profile, { recursive: true, force: true, maxRetries: 3 })

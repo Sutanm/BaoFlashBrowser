@@ -274,7 +274,6 @@ const gearRoot = ref<HTMLButtonElement>()
 /** 工具栏「收藏夹」按钮（Edge 那颗）：打开收藏夹树，与星标不是一回事。 */
 const bookmarksRoot = ref<HTMLButtonElement>()
 const downloadsRoot = ref<HTMLButtonElement>()
-const tabSearchRoot = ref<HTMLButtonElement>()
 const tabGroupAnchor = ref<HTMLButtonElement>()
 const TAB_GROUP_DRAG_TYPE = 'application/x-bao-tab-group'
 const groupSizes = computed(() => {
@@ -326,7 +325,12 @@ function quickAnchorFor(view: QuickView): HTMLElement | undefined {
   if (view === 'bookmarks') return bookmarksRoot.value
   if (view === 'history') return historyRoot.value
   if (view === 'downloads') return downloadsRoot.value
-  if (view === 'tab-search') return tabSearchRoot.value
+  /**
+   * 标签搜索自己**没有按钮**了（2026-12-07 用户反馈：那颗按钮挤在标签栏右端太占地方）。
+   * 入口改成 `Ctrl+Shift+A`，飞窗的锚点仍留在原位——标签栏右端的 `+` 槽：从那里落下，
+   * 视觉上与"标签栏的搜索"这件事对得上，也不会跑到窗口另一头。
+   */
+  if (view === 'tab-search') return addTabSlot.value
   if (view === 'tab-group') return tabGroupAnchor.value
   if (view === 'bookmark-edit' || view === 'bookmark-editor') return bookmarkRoot.value
   return gearRoot.value
@@ -1063,7 +1067,7 @@ function onShellPointerDown(event: PointerEvent): void {
   // 在这里先关一次会让「点星标」变成"先关再开"，多一次往返还会闪一下。
   // 横条上的文件夹按钮同理——它是**当时**那条飞窗的锚点。
   const anchor = [bookmarkRoot.value, bookmarksRoot.value, historyRoot.value, downloadsRoot.value, engineRoot.value, gearRoot.value,
-    barFolderAnchor.value, tabSearchRoot.value, tabGroupAnchor.value]
+    barFolderAnchor.value, tabGroupAnchor.value]
     .some((element) => element?.contains(event.target as Node))
   if (anchor) return
   closeEnginePanel()
@@ -1176,6 +1180,10 @@ onMounted(() => {
       void toggleQuick('bookmarks')
     } else if (event.type === 'history-requested') {
       void openToolbarFlyout('history')
+    } else if (event.type === 'tab-search-requested') {
+      // `Ctrl+Shift+A`：标签栏上那颗按钮已经去掉（见 `quickAnchorFor` 的注释），
+      // 键盘手势由主进程翻译过来，开合与锚点仍在外壳这边。
+      void toggleQuick('tab-search')
     } else if (event.type === 'downloads-requested') {
       void openToolbarFlyout('downloads')
     } else if (event.type === 'download-started') {
@@ -1983,11 +1991,6 @@ onBeforeUnmount(() => {
       <div ref="addTabSlot" class="add-tab-slot">
         <button type="button" class="icon-button add-tab" :aria-label="t('新建标签页')" @click="addTab"><span class="glyph plus" aria-hidden="true"></span></button>
       </div>
-      <button ref="tabSearchRoot" type="button" class="icon-button tab-search-button"
-        :aria-label="t('搜索标签页')" :title="t('搜索标签页')" aria-haspopup="dialog"
-        :aria-expanded="quickOpen && quickView === 'tab-search'" @click="toggleQuick('tab-search')">
-        <ShellIcon name="search" />
-      </button>
     </div>
 
     <form class="toolbar" :aria-label="t('导航工具栏')" @submit.prevent="submitAddress">
@@ -2766,8 +2769,8 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   border-block-start: var(--shell-stroke) solid transparent;
 }
 .add-tab { width: var(--new-tab-button-size); height: var(--new-tab-button-size); }
-.tab-search-button { margin-inline-start: auto; align-self: center; }
-.tab-search-button[aria-expanded='true'] { background: var(--surface-pressed); }
+/* 标签搜索已经没有常驻按钮（见 `quickAnchorFor('tab-search')` 的注释），原来那条
+   `margin-inline-start: auto` 是给它在右端让位的，一并删掉，`+` 回到"紧跟最后一个标签"。 */
 .tab-group-label {
   display: flex;
   align-items: center;
