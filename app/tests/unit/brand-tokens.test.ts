@@ -75,4 +75,38 @@ describe('品牌色与首帧配色只有一个来源', () => {
     expect(dark['--surface-page']).toBe(webDarkTheme.colorNeutralBackground2)
     expect(dark['--surface-selected']).toBe(webDarkTheme.colorNeutralBackground1Selected)
   })
+
+  /**
+   * 标签栏上的悬停面必须**与标签栏底色不同**（2026-12-06「+ 号悬浮没有悬浮样式」）。
+   *
+   * 这是那条缺陷的数值判据：修复前 `--surface-hover`（`Background1Hover`）在两个主题里
+   * 都和标签栏底同色——浅色都是 `#f5f5f5`、深色都是 `#141414` ——于是 `+`、标签搜索按钮
+   * （该按钮已于 2026-12-07 从标签栏移除）、未选中标签的悬停全都"画了但看不见"。当时只看
+   * `getComputedStyle` 是查不出来的（它老老实实返回了 `#f5f5f5`），必须比**两层颜色是否相同**。
+   *
+   * 钉在单元层而不是冒烟层：更便宜，而且不依赖 `:hover` 能不能被造出来
+   * （隐藏窗口下 `sendInputEvent` 的悬停态既滞后又不触发重绘，见探针
+   * `scripts/probe-chrome-hover-paint.cjs` 的注释）。
+   */
+  it('标签栏的悬停面不与标签栏底色同色（浅色下曾经撞成同一个 #f5f5f5）', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const variables = shellCssVariables(mode)
+      const strip = variables['--surface-tab-strip']
+      const stripHover = variables['--surface-tab-strip-hover']
+      expect(strip, `${mode} 缺 --surface-tab-strip`).toBeTruthy()
+      expect(stripHover, `${mode} 缺 --surface-tab-strip-hover`).toBeTruthy()
+      expect(stripHover.toLowerCase(), `${mode} 下悬停面与标签栏底色相同，等于没有悬浮样式`)
+        .not.toBe(strip.toLowerCase())
+    }
+  })
+
+  it('标签栏的悬停面取的是标签栏那一族 token（Background3Hover）', () => {
+    expect(shellCssVariables('light')['--surface-tab-strip-hover'])
+      .toBe(webLightTheme.colorNeutralBackground3Hover)
+    expect(shellCssVariables('dark')['--surface-tab-strip-hover'])
+      .toBe(webDarkTheme.colorNeutralBackground3Hover)
+    // 顺带钉住"没有改用通用 hover"：那个值正是当年撞车的那个。
+    expect(shellCssVariables('light')['--surface-tab-strip-hover'])
+      .not.toBe(webLightTheme.colorNeutralBackground1Hover)
+  })
 })

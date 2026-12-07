@@ -2006,7 +2006,14 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   );
 }
 
-.tab:not(.selected):hover::after { background: var(--surface-hover); }
+/*
+ * 未选中标签的悬停面：与 `+` / 标签搜索同一条道理 —— 它坐在**标签栏**上，
+ * 所以用标签栏那一族的 hover（`Background3Hover`），不是工具栏那一族的 `--surface-hover`。
+ *
+ * 修复前这里是 `--surface-hover`，浅色下恰好等于标签栏底色 `#f5f5f5`：鼠标扫过未选中标签
+ * 什么都不会发生（2026-12-06 用户反馈 `+` 那次一并查出来的第三处）。
+ */
+.tab:not(.selected):hover::after { background: var(--surface-tab-strip-hover, var(--surface-hover)); }
 
 .tab.selected::after {
   /* 非整数缩放时保留约一个物理像素的描边。 */
@@ -2160,6 +2167,26 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 }
 
 .icon-button:hover:not(:disabled) { color: inherit; background: var(--surface-hover); }
+/*
+ * 标签栏上的图标按钮（`+`）**换一档悬停面**，不能用 `--surface-hover`。
+ *
+ * 2026-12-06 用户反馈「新建标签页的 + 号，悬浮没有悬浮样式」。不是没有 `:hover` 规则，
+ * 是那条规则画的底色**与它身后的标签栏同色**：`--surface-hover`（`Background1Hover`）
+ * 浅色 `#f5f5f5`，标签栏底 `--surface-tab-strip`（`Background3`）也是 `#f5f5f5`
+ * —— 悬停时确实画了一层底，但那层底与背景完全同色。深色下两者是 `#3d3d3d` / `#141414`，
+ * 差得出来，所以这是**浅色独有的**缺陷，只截深色图看不出来。
+ *
+ * 修法不是"随便调深一档"，而是把底面关系写对：悬停面取**它所在底面那一族的** hover，
+ * 即 `Background3Hover`（浅色 `#ebebeb` 比 `#f5f5f5` 深，深色 `#292929` 比 `#141414` 亮）。
+ *
+ * 为什么只写这两颗、不写 `.titlebar .icon-button`：标签**里面**的 × 与音量按钮虽然也在
+ * `.titlebar` 下，但它们坐在**标签自己**的面上（选中是白、未选中悬停是 `#ebebeb`），
+ * 该用 `Background1Hover` 那一族。用后代选择器会连它们一起改错。
+ *
+ * 判据是像素的，不是计算样式的（修复前 `getComputedStyle` 同样返回 `#f5f5f5`，
+ * 看上去"有样式"）。见 `docs/reports/2026-12-06-tab-strip-hover.md`。
+ */
+.add-tab:hover:not(:disabled) { background: var(--surface-tab-strip-hover, var(--surface-hover)); }
 .icon-button:disabled { color: var(--text-disabled); }
 /* 齿轮：打开时保持按下色，与飞窗形成「同一块」的视觉延续。 */
 .gear-button { margin-inline-start: 2px; }

@@ -31,6 +31,25 @@ export function shellCssVariables(mode: ShellTheme): Record<string, string> {
      * 用，跟着改会连带影响标题栏右侧的窗口按钮区。
      */
     '--surface-tab-strip': theme.colorNeutralBackground3,
+    /*
+     * 标签栏上的**悬停**面：取标签栏自己那一族（Background3Hover），
+     * 不能用通用的 `--surface-hover`（Background1Hover）。
+     *
+     * 2026-12-06 用户反馈「新建标签页的 + 号，悬浮没有悬浮样式」。根因是数值撞车：
+     * `--surface-hover` 浅色是 `#f5f5f5`，而标签栏底 `--surface-tab-strip` 也是 `#f5f5f5`
+     * （同为 `colorNeutralBackground3`）—— `+` 悬停时确实画了一层底，但那层底与它身后的
+     * 标签栏**完全同色**，用户什么也看不见。深色下两者不同（`#141414` vs `#3d3d3d`），
+     * 所以这个缺陷是**浅色独有**的，只看深色截图会漏掉。
+     *
+     * 同一条原因也压住了另外几处（像素探针实测，见 `docs/reports/2026-12-06-tab-strip-hover.md`）：
+     * 标签栏右端那两颗图标按钮（标签搜索那颗 2026-12-07 已移除），以及**未选中标签的悬停态**
+     * （`.tab:not(.selected):hover::after` 同样填 `--surface-hover`）。
+     *
+     * 为什么不改 `--surface-hover` 本身：它同时是工具栏按钮、菜单行、列表行的悬停面，
+     * 那些地方都坐在 `--surface-toolbar` / 卡片白底上，`#f5f5f5` 在那里是对比正确的一档。
+     * 撞车的只是"落在标签栏上"这一族，所以按底面拆出一个专用 token。
+     */
+    '--surface-tab-strip-hover': theme.colorNeutralBackground3Hover,
     '--surface-hover': theme.colorNeutralBackground1Hover,
     '--surface-pressed': theme.colorNeutralBackground1Pressed,
     /*
