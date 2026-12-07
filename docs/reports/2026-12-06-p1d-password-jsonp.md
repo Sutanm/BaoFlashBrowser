@@ -120,18 +120,42 @@ bundle 仍然把模块的顶层语句带进去了。**import 本身就是副作�
 
 这样"是否安装"完全由调用方决定，模块本身永远安静。
 
-### 4.3 一个明确的取舍：Ruffle 视图不装 capture
+### 4.3 真因不是「安装」，是 **preload 共享 chunk**（2026-12-07 更正）
 
-修好之后还有一层：preload 打包器会把共享模块合并进 chunk，
-"只给 PPAPI 装"在打包层面要额外处理。
+上一版这里写的是「Ruffle 视图不装 capture」，理由是打包层面麻烦。
+**那个结论是错的**，而且不该在没查到根因时下取舍。本轮重查后真相是：
 
-评估后决定**不做**：
+> **Ruffle preload 加载失败的原因，与装不装 capture 无关，而与「preload 产物里出现
+> `require("./chunks/...")`」有关。**
 
-1. 7k7k 这类老站点**默认走 PPAPI**，JSONP 登录主要在那边；
-2. Ruffle 视图上是较新的 SWF 站点，JSONP 形态登录少见；
-3. 强行在 Ruffle 视图装 XHR 包装有实测的破坏性（§4.2）。
+证据链（每一步都是对照）：
 
-**代价**：Ruffle 引擎页面上的 JSONP 登录捕获不到。这条列进 §6，不藏着。
+| 改动 | `page.js` 产物 | Ruffle 用例 |
+| --- | --- | --- |
+| 基线（只 `import 'electron'`） | 只 `require("electron")` | **通过** 3 s |
+| `import` 项目内模块 + 调用 | 多出 `require("./chunks/page-capture-*.js")` | **失败** 31 s |
+| `import` 但**不调用** | 无 chunk（**被 tree-shake 掉了**） | 误以为通过 |
+| 用自包含模块（只 `import 'electron'`） | 只 `require("electron")` | **通过** 4.7 s |
+
+**根因**：`page.ts` 与 `page-capture-entry.ts` 都要用同一份逻辑 →
+rollup 在多入口下**必然**拆出共享 chunk → sandbox preload 加载相对路径 chunk 失败
+→ preload 后半段（Ruffle 引导）不执行 → SWF 不接管。
+页面本身正常、无 preload 报错，所以很难看出来。
+
+`inlineDynamicImports` 救不了：rollup **不支持**多入口 + inline。
+
+**修法**：`page-capture-ruffle.ts` 自成一体（只 `import 'electron'`，不共享任何项目内模块），
+代价是 observer 逻辑重复约 30 行；收益是 Ruffle 视图**也能捕获 JSONP**。
+
+该模块只装 `PerformanceObserver`（纯只读），**不装 XHR 原型包装**——
+JSONP 的主要形态（`<script src>` / `<img src>`）已被覆盖，没必要在 Ruffle 视图冒险。
+
+结果：5 个 Ruffle 用例 **11.3 s / 8 项全过**（基线 9.7 s），JSONP 仍 5/5。
+
+> **方法论教训**：`import` 但未调用的那一次「通过」是**假阳性**——
+> tree-shaking 把整个 import 去掉了，等于什么都没测。
+> 判断打包影响时必须先看**产物**（`require(...)` 有没有变），不能只看源码。
+> 上一版正是被这一点误导，才得出「技术上行不通」的结论。
 
 ## 5. 产物
 
@@ -141,6 +165,8 @@ bundle 仍然把模块的顶层语句带进去了。**import 本身就是副作�
 | `app/tests/unit/password-jsonp.test.ts` | **24 条单测** |
 | `app/src/preload/page-capture.ts` | 页面侧旁路（**零顶层副作用**） |
 | `app/src/preload/page-capture-entry.ts` | PPAPI 视图的 preload 入口（薄） |
+| `app/src/preload/page-capture-ruffle.ts` | **Ruffle 视图专用**：自成一体、只 `import 'electron'`，避免拆出共享 chunk（见 §4.3） |
+| `app/src/preload/page.ts` | Ruffle preload：调用 `installRuffleJsonpCapture()` |
 | `app/src/main/password-capture.ts` | `acceptJsonpCandidate()`：三道校验后交给 `onCandidate` |
 | `app/src/main/browser-window/ipc.ts` | `password:jsonp-candidate` 通道 + sender 校验 |
 | `electron.vite.config.ts` | 新增 `page-capture` preload 入口（指向 entry 文件） |
@@ -158,7 +184,7 @@ bundle 仍然把模块的顶层语句带进去了。**import 本身就是副作�
 
 ## 6. 未做
 
-- **Ruffle 视图的 JSONP 捕获**：见 §4.3，明确取舍；
+- ~~Ruffle 视图的 JSONP 捕获~~ **已完成（2026-12-07）**：见 §4.3，用自包含模块解决；
 - **`installScriptSrcTap()` 默认关闭**：注入页面原型有风险，当前无站点证明需要；
 - **响应体解析**：只解析请求 URL，不读响应体（可能很大，且凭据通常在请求里）；
 - **与 P1-b 去重打通**：`onCandidate` 目前只打日志，JSONP 候选还没进待确认队列——

@@ -64,38 +64,70 @@ function looksSuspicious(url: unknown): url is string {
   return true
 }
 
-let installed = false
-
 /**
  * 安装捕获旁路。
  *
  * **幂等**：preload 在每个文档执行一次，但同一个文档里重复调用只装一次。
  */
-export function installJsonpCapture(): void {
-  if (installed) return
-  installed = true
+type InstallLevel = 'none' | 'observer' | 'full'
 
-  // ── 主通道：PerformanceObserver ──
+const installedLevels = new Set<InstallLevel>()
+
+/**
+ * 安装捕获旁路。
+ *
+ * ## 两个级别（这是 Ruffle 兼容性的关键）
+ *
+ * | 级别 | 装什么 | 侵入性 | 用在哪 |
+ * | --- | --- | --- | --- |
+ * | `observer` | 只装 `PerformanceObserver` | **零**（纯只读回调） | Ruffle 视图 |
+ * | `full` | + `XMLHttpRequest.prototype.open` 包装 | 低（保留原语义） | PPAPI 视图 |
+ *
+ * **为什么必须分级**（2026-12-07 实测）：`full` 级别在 **Ruffle 视图**里会拖垮
+ * wasm/SWF 加载——`ruffle-cors` / `engine-broker` / `engine` / `popup` /
+ * `tab-duplicate-ruffle` 五个用例从 2.2 s 正常变成 31 s 超时。
+ * `observer` 级别是纯只读的，对 Ruffle 无影响。
+ *
+ * 而 `PerformanceObserver` 恰好覆盖了 JSONP 的**主要形态**
+ * （`<script src>` / `<img src>` 产生的 resource 条目），
+ * 所以 Ruffle 视图装 `observer` 就够拿到绝大多数 JSONP 登录。
+ *
+ * **幂等**：preload 在每个文档执行一次，同一文档里重复调用同一级别只装一次；
+ * 先装 `observer` 再装 `full` 会把缺的那部分补上。
+ */
+export function installJsonpCapture(level: InstallLevel = 'full'): void {
+  // 诊断用：完全跳过（隔离"observer 本身是不是元凶"）
+  if (level === 'none') return
+  if (installedLevels.has('full')) return
+  if (level === 'observer' && installedLevels.has('observer')) return
+
+  // ── 主通道：PerformanceObserver（零侵入）──
   // entry 的 `name` 就是请求 URL；对 `<script>` / `<img>` / fetch / xhr 都成立。
-  try {
-    const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) {
-        const name = (entry as PerformanceEntry).name
-        if (!looksSuspicious(name)) continue
-        send({ pageUrl: location.href, username: '', password: '', source: 'perf:' + entry.entryType }, name)
-      }
-    })
-    // `resource` 覆盖 script/img/fetch/xhr；`mark`/`measure` 无关，不订阅。
-    observer.observe({ type: 'resource', buffered: true })
-  } catch {
-    // 老内核不支持 `buffered` 或 resource type：主通道不可用时静默降级，
-    // 不抛错影响页面（捕获是可选能力，页面正常浏览优先）。
+  if (!installedLevels.has('observer')) {
+    installedLevels.add('observer')
+    try {
+      const observer = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const name = (entry as PerformanceEntry).name
+          if (!looksSuspicious(name)) continue
+          send({ pageUrl: location.href, username: '', password: '', source: 'perf:' + entry.entryType }, name)
+        }
+      })
+      // `resource` 覆盖 script/img/fetch/xhr；`mark`/`measure` 无关，不订阅。
+      observer.observe({ type: 'resource', buffered: true })
+    } catch {
+      // 老内核不支持 `buffered` 或 resource type：主通道不可用时静默降级，
+      // 不抛错影响页面（捕获是可选能力，页面正常浏览优先）。
+    }
   }
 
-  // ── 兜底：XHR 完成后的响应 URL ──
-  // 用 `readystatechange` 监听**单个实例**而不改原型：页面若自己用 XHR，
-  // 我们只是听事件，不改方法。对 JSONP 走 `<script>` 的站点无用，
+  if (level === 'observer') return
+
+  // ── 兜底：XHR 完成后的响应 URL（仅 PPAPI 视图）──
+  // 用 `loadend` 监听**单个实例**而不改方法行为：页面若自己用 XHR，
+  // 我们只是听事件。对 JSONP 走 `<script>` 的站点无用，
   // 但能覆盖"XHR 提交但 body 是序列化字符串"的形态。
+  installedLevels.add('full')
   try {
     const originalOpen = XMLHttpRequest.prototype.open
     // 只读包装：调用原方法、不改参数、不改返回值

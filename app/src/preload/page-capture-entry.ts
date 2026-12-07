@@ -6,7 +6,7 @@ import { installJsonpCapture } from './page-capture'
  * ## 为什么需要这个薄文件
  *
  * `page-capture.ts` 是**零顶层副作用**的模块（见该文件末尾的说明）。
- * 这样 Ruffle 视图可以 `import` 它而不误装——`installJsonpCapture()` 里有
+ * 这样 Ruffle 视图可以 `import` 它而不误装——`installJsonpCapture('full')` 里有
  * `XMLHttpRequest.prototype.open` 的包装，在 Ruffle 视图里生效会拖垮 wasm/SWF 加载
  * （2026-12-06 实测：五个 Ruffle 用例从 2 秒正常变成 31 秒超时）。
  *
@@ -21,4 +21,4 @@ import { installJsonpCapture } from './page-capture'
  *
  * 已验证这不影响插件：`smoke --only=flash` 4/4 全过。
  */
-installJsonpCapture()
+installJsonpCapture('full')

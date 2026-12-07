@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
+import { installRuffleJsonpCapture } from './page-capture-ruffle'
 
 /**
  * Ruffle 页面预加载（架构 §3 引擎）。
@@ -73,6 +74,19 @@ function buildInjection(source: string, transportKey: string): { script: string;
   }
 }
 
+/**
+ * P1-d：Ruffle 视图的 JSONP 捕获（**只装只读观察器**）。
+ *
+ * 用的是**自包含**的 `page-capture-ruffle.ts`（只 import `electron`），
+ * 不是共享的 `page-capture.ts`。原因：任何项目内 import 都会让 rollup 拆出
+ * `chunks/*.js`，而 sandbox preload 加载相对路径 chunk **会失败**，
+ * 表现为 Ruffle 引导不执行、SWF 不接管（2026-12-07 实测，31 s 超时）。
+ *
+ * 该模块只装 `PerformanceObserver`（纯只读），不包装 XHR 原型——
+ * JSONP 的主要形态（`<script src>` / `<img src>`）已被覆盖。
+ */
+installRuffleJsonpCapture()
+
 void (async () => {
   try {
     const source: unknown = ipcRenderer.sendSync('bao:ruffle-bundle')
@@ -101,3 +115,5 @@ void (async () => {
     console.error('[ruffle] 引导失败', error)
   }
 })()
+
+// 诊断：preload 是否执行到文件末尾（若 chunk require 失败，这行到不了）
