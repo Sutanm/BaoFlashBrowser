@@ -939,7 +939,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     tabRegistry.bumpNavigation(tab.id)
   }
 
-  const { applyFavicon, ensureBookmarkFavicons } = createWindowFavicons(pageSession, publish, bindingOf, navigationOf)
+  const { applyFavicon, restoreAfterNavigate, ensureBookmarkFavicons } =
+    createWindowFavicons(pageSession, publish, bindingOf, navigationOf)
   /** 本窗口给视图装过的 DevTools 摘挂绑定（只记本窗口装的，解绑走进程级表）。 */
   const devToolsSurfaceBindings = new Set<number>()
   /**
@@ -1175,8 +1176,15 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
        * `/no-icon`）会一直挂着**上一个页面**的图标——那正是 Chrome 里"首页的图标跟着你
        * 到处跑"的 bug 形态。清空后同站点的图标会在下一次 `page-favicon-updated` 里
        * 从缓存瞬间补上，所以只有"新页面确实没有图标"时才会看到通用页形。
+       *
+       * **但"等它自己上报"这条假设不成立**（2026-12-07 排查 7k7k 图标丢失）：Electron 内核
+       * 把 `page-favicon-updated` 按 `last_favicon_urls_` 去重了，且那个集合挂在 WebContents
+       * 上、不随文档重置——同一标签里图标 URL 没变（刷新、同站点换页、前进/后退）就**再也
+       * 不发**，于是这里清掉之后永远补不回来。所以清完必须自己补一次兜底
+       * （`restoreAfterNavigate()`：只回退到 `<origin>/favicon.ico`，与内核的默认图标同源）。
        */
       if (tab.favicon) tab.favicon = undefined
+      void restoreAfterNavigate(tab)
       // 提交之后 `getURL()` 就是权威：清掉"正在请求的地址"，否则历史前进/后退会让地址栏
       // 一直停在上一次输入的地址上（`displayAddress()` 只在两者不同时才用它）。
       tab.requestedUrl = undefined

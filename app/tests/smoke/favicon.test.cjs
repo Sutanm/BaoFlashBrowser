@@ -191,6 +191,70 @@ test('站点图标：加载中显示转圈（throbber），加载完换回图标
   }
 })
 
+test('站点图标：刷新/站内换页之后图标不会丢（内核把 page-favicon-updated 去重了）', { timeout: 150_000 }, async () => {
+  /**
+   * 这条用例锁的是 2026-12-07 用户反馈「7k7k 标签页 favicon 丢失」的根因。
+   *
+   * Electron 内核把 `page-favicon-updated` 按 `last_favicon_urls_` 去重，而那个集合挂在
+   * WebContents 上、**不随文档重置**：同一标签里只要图标 URL 集合没变（刷新、同站点换页、
+   * 前进/后退），事件就再也不发。外壳的 `did-navigate` 又会主动清空 `tab.favicon`
+   * （防止"上一页的图标跟着你到处跑"），于是清掉之后永远补不回来。
+   *
+   * 这个夹具刻意做成**没有 `<link rel=icon>`、只有 `/favicon.ico`**——7k7k 全站就是这种
+   * 形态（实测首页 HTML 里只有 alternate/canonical/stylesheet）。所以断言"刷新后图标还在"
+   * 就等于断言"应用自己补了内核该发却没发的那一次默认图标上报"。
+   */
+  const server = createServer((request, response) => {
+    const path = (request.url ?? '/').split('?')[0]
+    if (path === '/favicon.ico') {
+      // 老站点的常态：ICO 被当成 image/x-icon 返回，也可能被 404 兜底页写成别的类型。
+      response.writeHead(200, { 'Content-Type': 'image/x-icon', 'Content-Length': ICON_PNG.length })
+      response.end(ICON_PNG)
+      return
+    }
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    // 没有 <link rel=icon>：图标只能来自默认的 /favicon.ico。
+    response.end(html(path === '/second' ? '第二页' : '首页'))
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const { app, shell, close } = await launchApp()
+  try {
+    const address = shell.getByRole('textbox', { name: '地址栏' })
+    await address.fill(`${origin}/`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: '首页', exact: true }).waitFor({ timeout: 30_000 })
+    const first = await waitFor(async () => {
+      const facts = await tabIcon(shell)
+      return facts.decoded === 1 ? facts : null
+    }, { message: '首次打开时没有拿到默认图标（/favicon.ico 的兜底没生效）' })
+    // 类型按**魔数**认，不信 `Content-Type`：夹具的字节是 PNG，所以 data URL 就是 image/png
+    // （服务端声明 image/x-icon 也无所谓——这正是老站点"ICO 发错类型"的那条既有约定）。
+    assert.match(first.src, /^data:image\/png;base64,/)
+
+    // 刷新：图标 URL 集合完全没变，内核不会再发事件。
+    await shell.evaluate(() => window.baoBrowser.run({ type: 'reload' }))
+    const reloaded = await waitFor(async () => {
+      const facts = await tabIcon(shell)
+      return facts.decoded === 1 ? facts : null
+    }, { message: '刷新之后标签图标丢了，且没有恢复（内核把 page-favicon-updated 去重了）' })
+    assert.deepEqual([reloaded.width, reloaded.height], [16, 16])
+
+    // 同站点换页（图标 URL 仍然没变）：同样是去重会吃掉的那一次。
+    await address.fill(`${origin}/second`)
+    await address.press('Enter')
+    await shell.getByRole('button', { name: '第二页', exact: true }).waitFor({ timeout: 30_000 })
+    const navigated = await waitFor(async () => {
+      const facts = await tabIcon(shell)
+      return facts.decoded === 1 ? facts : null
+    }, { message: '站内换页之后标签图标丢了，且没有恢复' })
+    assert.equal(navigated.glyph, false, '有图标时不该再画通用页形')
+  } finally {
+    await close()
+    await new Promise((done) => server.close(done))
+  }
+})
+
 test('站点图标：收藏夹横条按书签地址补图标（含从没打开过的站点）', { timeout: 150_000 }, async () => {
   // 站点 A：页面自己声明了图标（走 `page-favicon-updated`）。
   const siteA = await startServer({

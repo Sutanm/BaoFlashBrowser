@@ -31,6 +31,15 @@ const iconInflight = new Map<string, Promise<string | undefined>>()
 const originFavicons = new Map<string, string>()
 /** 在飞的**按站点**请求（书签兜底路径：`<origin>/favicon.ico`）。 */
 const originInflight = new Map<string, Promise<string | undefined>>()
+/**
+ * `origin → /favicon.ico` 的兜底结果（`null` = 试过了、这个站点没有）。
+ *
+ * 与 `originFavicons` **刻意分开**：那张表存的是"这个站点的某个页面曾经用过的图标"
+ * （可能来自 `<link rel=icon>` 指的任意图床），而这张表只记 `<origin>/favicon.ico`
+ * 这一条默认路径的结果。导航后的回填只能读这张表——否则「从有图标的页面走到同站点
+ * 没有图标的页面」会把上一页的图标画上去（2026-11-26 的 `/with-icon` → `/no-icon` 用例）。
+ */
+const originFallbacks = new Map<string, string | null>()
 /** 缓存上限：几百个站点的 data URL 也就几十 KB，超了整表丢掉重来（比 LRU 简单且够用）。 */
 const FAVICON_CACHE_LIMIT = 256
 /** 图标大小上限：`favicon.ico` 可以到几百 KB，标签上那 16px 不需要。 */
@@ -252,6 +261,74 @@ export function createWindowFavicons(
   }
 
   /**
+   * 新文档提交（`did-navigate`）之后的图标回填。
+   *
+   * **为什么需要它**（2026-12-07 排查 7k7k 标签页图标丢失）：
+   *
+   * 外壳在 `did-navigate` 里会主动清掉 `tab.favicon`（不清的话"上一个页面的图标会跟着你
+   * 到处跑"），原本指望下一次 `page-favicon-updated` 把图标补回来。但 Electron 的内核层
+   * 把这条事件**去重**了：
+   *
+   * ```cpp
+   * // shell/browser/api/electron_api_web_contents.cc
+   * if (unique_urls == last_favicon_urls_) return;   // 图标 URL 集合没变就不发
+   * last_favicon_urls_ = unique_urls;
+   * ```
+   *
+   * `last_favicon_urls_` 挂在 WebContents 上、不随文档重置。于是**同一 WebContents 内**只要
+   * 图标 URL 集合没变（刷新、同站点换页、前进/后退——7k7k 全站都是这种情况），事件就再也
+   * 不发，清空后的图标永远补不回来。实测（本机内核 + 真实 7k7k）：
+   *
+   * | 动作 | `page-favicon-updated` | 标签图标 |
+   * | --- | --- | --- |
+   * | 首次打开 | ✅ | ✅ |
+   * | 刷新 | ❌（被去重） | ❌ 丢失且不再恢复 |
+   * | 同站点换页（图标 URL 相同） | ❌ | ❌ |
+   * | 同站点换页（图标 URL 变了） | ✅ | ✅ |
+   *
+   * 最后一行是判据：它排除了 origin 缓存、CSP、抓取失败等所有其它解释。
+   *
+   * **为什么回退到 `/favicon.ico` 是对的**：Chromium 自己的默认图标就是
+   * `<origin>/favicon.ico`（`blink::IconURL::DefaultFavicon`，`icon_url.cc:35-49`），
+   * 7k7k 这类站点正是靠它——它的 HTML 里根本没有 `<link rel=icon>`。所以这里复现的是内核
+   * 本该发、却被去重吃掉的那一次上报。
+   *
+   * **为什么只读 `originFallbacks`**：读 `originFavicons` 会把"A 页的 `<link rel=icon>`"
+   * 画到"同站点 B 页"上，那是 2026-11-26 修掉的缺陷。这里只认 `/favicon.ico` 这一条路径。
+   *
+   * 失败不记结论（`loadIcon` 的既有约定），下一轮导航还会再试。
+   */
+  async function restoreAfterNavigate(tab: Tab): Promise<void> {
+    if (tab.favicon) return
+    if (!tab.view || tab.view.webContents.isDestroyed()) return
+    const pageUrl = safe(() => tab.view!.webContents.getURL(), '')
+    if (!/^https?:\/\//i.test(pageUrl)) return
+    let origin = ''
+    try {
+      origin = new URL(pageUrl).origin
+    } catch {
+      return
+    }
+    if (!origin || origin === 'null') return
+    const fence = { binding: bindingOf(tab), navigation: navigationOf(tab) }
+    const hit = originFallbacks.get(origin)
+    let dataUrl = hit === undefined ? await loadIcon(`${origin}/favicon.ico`) : hit ?? undefined
+    if (hit === undefined) {
+      if (originFallbacks.size >= FAVICON_CACHE_LIMIT) originFallbacks.clear()
+      originFallbacks.set(origin, dataUrl ?? null)
+    }
+    if (!dataUrl) return
+    // 图标是跨网络异步回来的：这期间标签可能已经导航走、换了文档或换了宿主窗口。
+    if (bindingOf(tab) !== fence.binding || navigationOf(tab) !== fence.navigation) return
+    if (!tab.view || tab.view.webContents.isDestroyed()) return
+    // 页面自己已经报过图标（更权威）：不要用兜底那份盖掉它。
+    if (tab.favicon) return
+    tab.favicon = dataUrl
+    originFavicons.set(origin, dataUrl)
+    tab.host?.notify(tab)
+  }
+
+  /**
    * 给**所有**收藏夹网址补图标（串行：一个站点一次，别在启动瞬间打满连接）。
    *
    * 单飞：上一轮还没跑完时直接返回——每加一条收藏就重扫一遍会让"加书签"变成一串重复请求。
@@ -271,5 +348,5 @@ export function createWindowFavicons(
     })().catch(() => {}).finally(() => { faviconSweep = undefined })
   }
 
-  return { applyFavicon, ensureBookmarkFavicons }
+  return { applyFavicon, restoreAfterNavigate, ensureBookmarkFavicons }
 }
