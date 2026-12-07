@@ -1,0 +1,24 @@
+import { installJsonpCapture } from './page-capture'
+
+/**
+ * PPAPI 视图的页面 preload 入口（P 系列 P1-d）。
+ *
+ * ## 为什么需要这个薄文件
+ *
+ * `page-capture.ts` 是**零顶层副作用**的模块（见该文件末尾的说明）。
+ * 这样 Ruffle 视图可以 `import` 它而不误装——`installJsonpCapture()` 里有
+ * `XMLHttpRequest.prototype.open` 的包装，在 Ruffle 视图里生效会拖垮 wasm/SWF 加载
+ * （2026-12-06 实测：五个 Ruffle 用例从 2 秒正常变成 31 秒超时）。
+ *
+ * 而 PPAPI 视图需要一个**真正安装**它的入口。所以入口单独成文件：
+ * preload 指向本文件 → 只有 PPAPI 视图会装。
+ *
+ * ## 为什么 PPAPI 视图要装
+ *
+ * 7k7k 这类老站点默认走 PPAPI 引擎，登录是
+ * `<script src="/Post_pay.php?username=&password=">` 形态——没有表单控件、
+ * 没有值变化，引擎的 `WebAutofillClient` 完全看不到。不装这条旁路就永远捕获不到。
+ *
+ * 已验证这不影响插件：`smoke --only=flash` 4/4 全过。
+ */
+installJsonpCapture()

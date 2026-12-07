@@ -590,7 +590,24 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const view = new WebContentsView({
       webPreferences: {
         session: pageSession,
-        preload: ruffle ? join(__dirname, '../preload/page.js') : undefined,
+        /**
+         * PPAPI 视图原先**没有** preload（Ruffle 才需要 page.js）。
+         * P1-d 起给它挂 `page-capture.js`：JSONP 形态的登录（7k7k 的
+         * `Post_pay.php?username=&password=`）只在页面侧看得到，引擎层零事件。
+         * 两者引擎不同、preload 不同，所以这里是三选一而不是叠加。
+         */
+        /**
+         * PPAPI 视图原先**没有** preload（只有 Ruffle 需要 page.js）。
+         * P1-d 起给它挂 `page-capture.js`：JSONP 形态的登录（7k7k 的
+         * `Post_pay.php?username=&password=`）只在页面侧看得到，引擎层零事件。
+         *
+         * 注意 `page-capture.js` 的入口是 `page-capture-entry.ts`（薄入口），
+         * 不是 `page-capture.ts`——后者必须保持零顶层副作用，否则会把
+         * XHR 包装带进 Ruffle 视图、拖垮 wasm 加载（2026-12-06 实战教训）。
+         */
+        preload: ruffle
+          ? join(__dirname, '../preload/page.js')
+          : join(__dirname, '../preload/page-capture.js'),
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
@@ -620,6 +637,14 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     })
     // 登记页面视图：Ruffle 运行时只发给页面视图（架构 §3 IPC 校验发送者）。
     registerPageView(view.webContents.id)
+    /**
+     * 密码捕获接线（P 系列 P1-b）。
+     *
+     * 挂在这里而不是各个 `createPageView()` 调用点：三个调用点（新建标签、恢复会话、
+     * 引擎切换）都要接，分散写必然漏一个。内部页走 `createInternalView()`，
+     * 天然不会进这条路径——内部页的密码框不该被捕获。
+     */
+    options.passwordCapture?.attach(view.webContents)
     view.webContents.on('context-menu', (_event, params) => {
       if (closing || active?.view !== view || !isWebAddress(params.frameURL || params.pageURL)) return
       const url = publicDownloadUrl(params.linkURL)
@@ -741,7 +766,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
           autoHideMenuBar: true,
           webPreferences: {
             session: pageSession,
-            preload: ruffle ? join(__dirname, '../preload/page.js') : undefined,
+            /**
+         * PPAPI 视图原先**没有** preload（只有 Ruffle 需要 page.js）。
+         * P1-d 起给它挂 `page-capture.js`：JSONP 形态的登录（7k7k 的
+         * `Post_pay.php?username=&password=`）只在页面侧看得到，引擎层零事件。
+         *
+         * 注意 `page-capture.js` 的入口是 `page-capture-entry.ts`（薄入口），
+         * 不是 `page-capture.ts`——后者必须保持零顶层副作用，否则会把
+         * XHR 包装带进 Ruffle 视图、拖垮 wasm 加载（2026-12-06 实战教训）。
+         */
+        preload: ruffle
+          ? join(__dirname, '../preload/page.js')
+          : join(__dirname, '../preload/page-capture.js'),
             nodeIntegration: false,
             contextIsolation: true,
             sandbox: true,

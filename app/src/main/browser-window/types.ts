@@ -9,6 +9,7 @@ import type { FavoritesCommand, FavoritesCommandResult, FavoritesSnapshot } from
 import type { SessionSnapshot } from '../../shared/session'
 import type { TabGroup } from '../../shared/tab-groups'
 import type { createShellOverlays } from '../shell-overlays'
+import type { PasswordCaptureService } from '../password-capture'
 
 /**
  * 一次两阶段引擎切换的候选状态。
@@ -253,4 +254,14 @@ export interface BrowserWindowOptions {
    * 的那一帧就会跳一下，而它此后每帧都按同一个锚点跟手（`moveTo`），这一跳会一直留着。
    */
   anchored?: boolean
+  /**
+   * 密码捕获服务（P 系列 P1-b）。
+   *
+   * 由 `index.ts` 构造一次、**整个进程共用**（捕获状态按 `webContents.id` 存，
+   * 跨窗口天然隔离）。窗口只负责在页面视图创建时把 webContents 交给它，
+   * 以及在标签销毁/引擎切换时 `detach`。
+   *
+   * 不传就完全不接线——这让既有 smoke 用例与工具栏/设置页等场景不受影响。
+   */
+  passwordCapture?: PasswordCaptureService
 }

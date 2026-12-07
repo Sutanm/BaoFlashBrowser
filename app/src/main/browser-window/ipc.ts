@@ -6,6 +6,11 @@ import { heartbeatChannels } from '../../shared/heartbeat'
 import * as engineRules from '../engine-rules'
 import { clearBookmarksData, clearEngineRulesData, clearHistoryData, queryHistoryData, removeHistoryVisitsData, resetSettingsData, setSetting, settings } from '../storage'
 import { clearPageCaches } from '../sessions'
+import { acceptJsonpCandidate } from '../password-capture'
+import { isPageView } from '../page-views'
+
+/** 与 `preload/page-capture.ts` 的 `CAPTURE_CHANNEL` 逐字一致。 */
+const passwordJsonpChannel = 'password:jsonp-candidate'
 import { translate } from '../../shared/i18n'
 import { settingsChannels } from '../../shared/settings'
 import { ntpChannels } from '../../shared/ntp'
@@ -71,6 +76,28 @@ export function registerBrowserIpc(): void {
   })
   ipcMain.handle(overlayChannels.command, (event, command: unknown) =>
     controllerFor(event)?.overlays.command(event, command) ?? false)
+
+  /**
+   * P1-d：页面侧 JSONP 捕获上报。
+   *
+   * 来源校验走 `isPageView(sender.id)`——与 Ruffle 运行时、网络 broker 同一套判据：
+   * **只认页面视图**，外壳与内部页一律不参与密码捕获。
+   *
+   * 为什么用 `ipcMain.on` 而不是 `handle`：捕获不需要回执，页面侧也不该挂一个
+   * 悬着的 Promise（见 `preload/page-capture.ts` 的 `send()`）。
+   */
+  ipcMain.on(passwordJsonpChannel, (event, payload: unknown) => {
+    if (!isPageView(event.sender.id)) return
+    let mainFrameUrl = ''
+    try { mainFrameUrl = event.sender.getURL() } catch { return }
+    acceptJsonpCandidate(payload, mainFrameUrl, {
+      onCandidate(host, credential) {
+        // P1-d 只记**不含凭据**的诊断行；去重与提示 UI 要等 P2 有存储。
+        console.info('[password] JSONP 候选 host=' + host + ' user=' +
+          (credential.username ? 'yes' : 'no') + ' pass=' + (credential.password ? 'yes' : 'no'))
+      }
+    })
+  })
 
   // 共享飞窗借外壳的桥发 IPC；独立进程的飞窗走 quick 角色。两条都校验主帧和文档来源。
   function downloadsController(event: IpcMainInvokeEvent): WindowController | undefined {

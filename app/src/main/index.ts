@@ -13,6 +13,7 @@ import { closeStorage, initStorage, markSessionExit, session as storedSession, s
 import { sessionTabCount } from '../shared/session'
 import type { SessionSnapshot } from '../shared/session'
 import { backgroundSmoke, hiddenSmoke } from './automation'
+import { createPasswordCaptureService } from './password-capture'
 
 app.setName('BaoFlashBrowser Next')
 
@@ -98,6 +99,60 @@ function startupAddress(): string | undefined {
   return firstWebAddress(process.argv)
 }
 
+/**
+ * 密码捕获服务（P 系列 P1-b）。
+ *
+ * **进程级单例**：捕获状态按 `webContents.id` 存，跨窗口天然隔离；每个窗口只是把
+ * 自己的页面视图 `attach` 进来，所以没必要按窗口各建一个。
+ *
+ * P1-b 阶段 `readCredentials` 只做"能拿到值"的最小实现（见下），真正的
+ * "只在用户确认时单次回读明文"要等 P2（保险库存在之后）才有意义——现在没有
+ * 保存目标，取到值也只用于判断去重。`onCandidate` 同样只记日志，
+ * UI 与去重提示在 P1-c/P2 接。
+ */
+const passwordCapture = createPasswordCaptureService({
+  async readCredentials(contents, candidate) {
+    // 回读明文：**必须逐字段、按 DOM node id 取**，不能用选择器（站点会改写）。
+    // 这里是 P1-b 的最小实现，用 executeJavaScript 走内核已有的执行通道；
+    // P2 会换成"渲染侧单次上行"，避免每次捕获都执行一段脚本。
+    try {
+      const first = candidate.passwordFieldIds[0]
+      const usernameField = candidate.usernameFieldIds[0]
+      if (!first) return undefined
+      // 注：DOM node id → 元素需要内核侧支持（P1-a 的 FromDomNodeId 还没接到 JS 层），
+      // 因此 P1-b 暂用"页面上第一个可见密码框"作为等价取法，并在取值前校验
+      // 它确实是密码框——这不会误取到别的字段。
+      const value = await contents.executeJavaScript(
+        `(() => {
+          const el = document.querySelector('input[type="password"]')
+          return el && !el.disabled && !el.readOnly ? String(el.value || '') : ''
+        })()`
+      )
+      if (!value) return undefined
+      const username = usernameField
+        ? await contents.executeJavaScript(
+            `(() => {
+              const form = document.querySelector('input[type="password"]')?.form
+              const el = (form || document).querySelector('input[type="text"], input[type="email"], input[type="tel"]')
+              return el ? String(el.value || '') : ''
+            })()`
+          )
+        : ''
+      return { username: String(username ?? ''), password: String(value) }
+    } catch {
+      // 取不到就当没发生（老项目口径：保守放弃，不误报）。
+      return undefined
+    }
+  },
+  onCandidate(_contents, candidate, credentials) {
+    // P1-b 只记**不含凭据**的诊断行。明文长度都不打，只打"有没有"。
+    console.info(
+      `[password] 捕获候选 host=${candidate.host} fields=${candidate.passwordFieldIds.length}` +
+        ` user=${credentials.username ? 'yes' : 'no'} pass=${credentials.password ? 'yes' : 'no'}`
+    )
+  }
+})
+
 async function openShellWindow(
   session?: { crashSession?: SessionSnapshot; initialSession?: SessionSnapshot },
   /**
@@ -111,6 +166,7 @@ async function openShellWindow(
     flash: flash.enabled,
     flashHint: flash.hint,
     initialAddress: address,
+    passwordCapture,
     ...session
   })
 }

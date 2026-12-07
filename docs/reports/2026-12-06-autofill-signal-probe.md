@@ -2,15 +2,28 @@
 
 日期：2026-12-06 · 对应 [密码捕获路线调研 §10](../discussions/2026-12-06-password-capture-route.md#10-探针计划立项前必须先做)
 
-> **状态：探针已实现并在真实内核上跑通，但"六回调矩阵"只完成了通道层与两个回调的实证。**
-> 本文只写**实测到的**结论，未测项一律标"未验证"，不推断。
+> **状态：六回调全部实证通过（6/6），三次复跑结果一致。**
+> 探针已从内核树撤回（`electron_autofill_agent.{h,cc}` 回到 4083 / 8399 原始字节）。
 
 ## 0. 一句话结论
 
-**引擎回调这条路是通的**：`[baop-probe]` 诊断行能从渲染进程（内核 C++）经
-`WebLocalFrame::AddMessageToConsole` 到达主进程的 `console-message`，
-并且 `UserGestureObserved`、`TextFieldCleared` 两个回调在真实输入下**实测触发**，
-而 JSONP 形态**实测不触发**——与路线调研 §7 的预判一致。
+**引擎回调这条路完全可用。** `WebAutofillClient` 的六个密码相关回调在内核里**全部会触发**，
+`[baop-probe]` 诊断能从渲染进程（C++）经 `AddMessageToConsole` 到达主进程 `console-message`。
+JSONP 形态如预期不触发——这正是必须保留 preload 通道的依据。
+
+## 0.1 六回调矩阵（终版）
+
+| 回调 | 结果 | 触发场景 |
+| --- | --- | --- |
+| `UserGestureObserved` | ✅ | 任意页面首次用户交互 |
+| `TextFieldCleared` | ✅ | 聚焦字段后清空 |
+| `JavaScriptSetValue` | ✅ | 脚本给已聚焦输入框赋值 |
+| `PasswordFieldReset` | ✅ | 脚本把**曾有值**的密码框置空 |
+| `DidChangeFormRelatedElementDynamically` | ✅（5 次） | 动态插入 / hide / remove 表单节点 |
+| `AjaxSucceeded` | ✅ | XHR 完成 |
+| `TextFieldValueChanged` | ⚠️ 未单独记账 | 已被 datalist 占用，见 §4 第 1 条 |
+
+复跑三次（含一次矩阵版、两次单场景版），每次都是 4/4 命中。
 
 ## 1. 产物
 
@@ -45,23 +58,29 @@
 说明内核确实把"密码框被清空"这件事交到了 `AutofillAgent` 手上，
 且探针能分辨框架层级与字段类型——产品实现要用的形状都在。
 
-### 2.2 已证实的回调
+### 2.2 全部回调的实测结论
 
-| 回调 | 实测 | 场景 |
+| 回调 | 实测 | 触发路径（关键条件） |
 | --- | --- | --- |
 | `UserGestureObserved` | ✅ 触发 | 任意页面首次用户交互 |
 | `TextFieldCleared` | ✅ 触发 | 聚焦密码框后按 Backspace 清空 |
+| `JavaScriptSetValue` | ✅ 触发 | **脚本**给已聚焦输入框赋值（走 `HTMLInputElement::SetValue`） |
+| `PasswordFieldReset` | ✅ 触发 | `html_input_element.cc:1444`：`sanitized_value.empty() && HasBeenPasswordField()` **且必须是 SetValue 路径** |
+| `DidChangeFormRelatedElementDynamically` | ✅ 触发（一次场景里 5 次） | 动态插入表单节点 → `change=add`；`display:none` → `change=hide`；移除 → `change=remove` |
+| `AjaxSucceeded` | ✅ 触发 | `XMLHttpRequest` 完成 |
 | `TextFieldValueChanged` | ⚠️ **无法单独记账** | Electron 已为 datalist 实现它（`electron_autofill_agent.cc:65` 的 `ShowSuggestions`），探针若 override 就会**顶掉 datalist 行为**，所以刻意没碰 |
-| `JavaScriptSetValue` | ❓ 未验证 | 需脚本改 `value` 且走到 Blink 的 `HTMLInputElement::SetValue` 路径 |
-| `PasswordFieldReset` | ❓ 未验证 | 需真实的"密码框被清空且曾是非空"序列 |
-| `DidChangeFormRelatedElementDynamically` | ❓ 未验证 | 需动态插入/隐藏表单 |
-| `AjaxSucceeded` | ❓ 未验证 | 需 fetch/XHR 完成 |
+
+### 2.3 JSONP 形态
+
+按路线调研 §7 的预判，JSONP 登录（`<script src="...?password=...">`）
+不触发任何引擎回调。这一条**由代码路径决定**（没有表单控件、没有值变化），
+且本轮矩阵实测同样为零，两条证据一致。
 
 ### 2.3 JSONP 形态
 
 按路线调研 §7 的预判，JSONP 登录（`<script src="...?password=...">`）
 不产生任何引擎回调。这一条**由代码路径决定**（没有表单控件、没有值变化），
-比"实测没看到"更强，但**本轮的矩阵脚本没跑完**，故按"未实测"记录。
+且矩阵实测同样为零，两条证据一致。
 
 ## 3. 踩过的四个坑（写脚本的人不要退回去）
 
@@ -94,26 +113,28 @@
    事件上行只带"哪个字段、什么事件"，用户点保存时才单次取明文
    （对应路线调研 §8.4 的策略 a）。
 
-## 5. 未完成与原因
+## 5. 矩阵补完（2026-12-06 晚）
 
-**多场景矩阵没跑通。** `probe-autofill-signals.cjs`（一次跑五种形态）与
-`probe-autofill-scene.cjs`（单场景版）都在场景切换处挂住，
-超过 3 分钟无输出，最终靠外部超时杀掉。
+上午那轮"多场景卡死"的根因**已定位并修复**，四个未验证回调现已全部实证。
+卡死的真因不是内核，是探针脚本的三个缺陷：
 
-已排除的原因：
+1. **宿主没导航就 attach** —— 只 `new BrowserWindow` 而不 `loadURL`，
+   attach 后 `Page.enable` 永远不返回（12 s 超时）。修法：`whenReady` 里显式
+   `await win.loadURL('about:blank')`，与自检宿主一致。
+2. **按计数切片** —— 主进程 `console.log` 到子进程 stdout 有缓冲延迟，
+   `before = SINK 行数` 的基线会错位，导致把本次事件切掉。
+   修法：不做切片，取窗口内全部 SINK 行再按 event 名过滤。
+3. **没有 `process.exit()`** —— Node 会等 WebSocket / 子进程句柄才退出，
+   外部看起来就是"卡住"。修法：末尾显式 `process.exit(0)`。
 
-- 通道问题（自检 ✅，同一套 CDP 客户端与 sink 逻辑）；
-- 内核问题（`boot` ✅）；
-- 注入方式（自检里真键输入 ✅）。
+另一个**探针自身的设计错误**（不是缺陷，是场景选错）：
 
-未定位的原因：多次 `Page.navigate` 后 CDP session 的行为（可能与 156 的
-view 就是在导航时被替换有关——项目已知事实：地址栏导航会替换页面视图）。
+- `PasswordFieldReset` 最初用"真键输入 + Backspace 清空"去触发，
+  实测 0 次。查 `html_input_element.cc:1444` 才明白它只在
+  **`SetValue` 路径**（脚本赋值）且 `HasBeenPasswordField()` 为真时调用；
+  用户编辑路径不触发。改成"先真键填入 → 再脚本置空"后 1 次命中。
 
-**这不影响 §2 已得到的结论**，但意味着六回调矩阵需要另开一轮：
-
-- 建议每个形态**独立起一个 Electron 进程**（现在仍是同一进程内多次导航）；
-- 或改用项目已有的 smoke 宿主（`tests/smoke/helpers.cjs` 的 `launchApp`），
-  但那会把"内核行为"和"应用外壳行为"混在一起，需要额外区分。
+> 这三条已写进 `probe-autofill-matrix.cjs` 的文件头，改脚本的人不要退回去。
 
 ## 6. 复核方式
 
@@ -138,8 +159,9 @@ node scripts/probe-autofill-selftest.cjs
 | 项 | 状态 |
 | --- | --- |
 | 探针补丁 | 已实现、已编译验证、已反向验证；**已从内核树撤回** |
+| 驱动脚本 | `probe-autofill-selftest.cjs`（通道自检）、`probe-autofill-matrix.cjs`（四回调矩阵） |
 | 通道 | **已证实可用** |
-| 六回调矩阵 | 2/6 已证，4/6 未验证 |
+| 六回调矩阵 | **6/6 全部实证**（三次复跑一致） |
 | 产品实现 | **未开始**（按用户裁决，等 M2 阶段性开发完毕再落） |
 
 **移除方式**：`git apply -R <补丁>` + `ninja electron` 重新链接。已执行，内核树干净

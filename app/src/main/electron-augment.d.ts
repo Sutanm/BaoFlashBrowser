@@ -1,0 +1,38 @@
+/**
+ * Electron 类型的**本项目扩展**。
+ *
+ * 为什么需要：`autofill-event` 是内核补丁 0013 新增的 `webContents` 事件
+ * （见 docs/reports/2026-12-06-p1a-autofill-uplink.md），Electron 官方的
+ * `electron.d.ts` 不包含它。TS 的 `on(...)` 是字面量联合重载，
+ * 所以不扩展就会报 `'autofill-event' is not assignable`。
+ *
+ * **扩展方式要对**：`node_modules/electron/electron.d.ts` 的 `WebContents`
+ * 声明在 `declare namespace Electron { ... }` 里面（第 12 行），
+ * 所以这里必须同样合并 **`Electron` namespace**，而不是
+ * `declare module 'electron' { interface WebContents ... }`——后者不会命中，
+ * 因为 `declare module 'electron'` 只是把 namespace 里的类型再导出一次。
+ *
+ * 只声明我们消费的那一个事件；不要顺手复制整张事件表，那会和上游 typings 漂移。
+ */
+
+declare namespace Electron {
+  /** 内核 `api.mojom` 的 `AutofillEvent::kind` 取值（顺序即枚举值）。 */
+  type KernelAutofillEventKind = 0 | 1 | 2 | 3 | 4 | 5 | 6
+
+  /** 事件载荷：与 `electron_autofill_driver.cc` 里 `dict.Set(...)` 的键逐字对应。 */
+  interface KernelAutofillEvent {
+    readonly kind: KernelAutofillEventKind
+    readonly fieldId: number
+    readonly fieldKind: number
+    readonly formChange: number
+    readonly wasAutofilled: boolean
+    readonly valueChanged: boolean
+    readonly isMainFrame: boolean
+  }
+
+  interface WebContents {
+    on(event: 'autofill-event', listener: (event: KernelAutofillEvent) => void): this
+    once(event: 'autofill-event', listener: (event: KernelAutofillEvent) => void): this
+    off(event: 'autofill-event', listener: (event: KernelAutofillEvent) => void): this
+  }
+}

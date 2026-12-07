@@ -1,0 +1,323 @@
+diff --git a/electron/shell/common/api/api.mojom b/electron/shell/common/api/api.mojom
+index 34e1bbf..4998462 100644
+--- a/electron/shell/common/api/api.mojom
++++ b/electron/shell/common/api/api.mojom
+@@ -92,10 +92,67 @@ interface ElectronAutofillAgent {
+   AcceptDataListSuggestion(mojo_base.mojom.String16 value);
+ };
+ 
++// ===========================================================================
++// 表单事件上行（P 系列 · P1-a）
++//
++// 背景：Blink 的 WebAutofillClient 已经由 Electron 挂在每一个 RenderFrame 上
++// （renderer_client_base.cc 的 RenderFrameCreated），但渲染侧只实现了 datalist
++// 需要的几个回调，密码相关的六个全部空转。本接口把它们汇成一个上行事件，
++// 交给浏览器进程消费——**不占用 webContents.debugger**，因此与 CDP Hub 解耦。
++//
++// 设计约束（不要改回去）：
++//  1. **不携带任何输入值**。字段身份 + 事件类型足够让浏览器进程决定"要不要问用户
++//     保存"；明文只在用户确认后由渲染侧单次读取上行（策略 a）。
++//  2. 字段身份用 DOM node id（Blink 的 WebNode::GetDomNodeId），
++//     它在同一个文档内稳定，且**不是 CSS 选择器**——选择器会被站点改写。
++//  3. 事件只是"发生了什么"，不是"该填什么"。所有策略留在浏览器进程。
++// ===========================================================================
++
++// 与 blink::WebAutofillClient 的密码相关回调一一对应。
++enum AutofillEventKind {
++  kUserGestureObserved,          // 页面首次用户交互
++  kTextFieldCleared,             // 文本框被清空
++  kPasswordFieldReset,           // 密码框（曾非空）被置空
++  kJavaScriptSetValue,           // 脚本改写了字段值
++  kFormElementChanged,           // 表单相关元素动态增/删/隐藏/重新关联
++  kAjaxSucceeded,                // XHR 完成
++  kTextFieldValueChanged,        // 文本框值变化（用户编辑）
++};
++
++// 表单相关元素的动态变化类型，对应 blink::WebFormRelatedChangeType。
++enum AutofillFormChange {
++  kFormChangeUnknown,
++  kFormChangeAdd,
++  kFormChangeRemove,
++  kFormChangeReassociate,
++  kFormChangeHide,
++};
++
++// 字段类型：只区分密码管理器真正关心的几类。
++enum AutofillFieldKind {
++  kFieldUnknown,
++  kFieldPassword,
++  kFieldUsername,
++};
++
++struct AutofillEvent {
++  AutofillEventKind kind;
++  // 发生事件的 DOM node id；0 表示该事件没有具体字段（例如 kUserGestureObserved）。
++  int32 field_id;
++  AutofillFieldKind field_kind;
++  // 仅 kFormElementChanged 有意义。
++  AutofillFormChange form_change;
++  // 仅 kJavaScriptSetValue 有意义。
++  bool was_autofilled;
++  bool value_changed;
++};
++
+ interface ElectronAutofillDriver {
+   ShowAutofillPopup(gfx.mojom.RectF bounds, array<mojo_base.mojom.String16> values, array<mojo_base.mojom.String16> labels);
+   HideAutofillPopup();
+-
++  // 渲染 -> 浏览器：表单事件上行。方向与 ElectronAutofillAgent 相反，
++  // 后者是浏览器 -> 渲染（AcceptDataListSuggestion）。
++  NotifyAutofillEvent(AutofillEvent event);
+ };
+ 
+ interface ElectronApiIPC {
+diff --git a/electron/shell/renderer/electron_autofill_agent.h b/electron/shell/renderer/electron_autofill_agent.h
+index 1d29f15..a7b09d5 100644
+--- a/electron/shell/renderer/electron_autofill_agent.h
++++ b/electron/shell/renderer/electron_autofill_agent.h
+@@ -69,6 +69,30 @@ class AutofillAgent : private content::RenderFrameObserver,
+   void OpenTextDataListChooser(const blink::WebInputElement&) override;
+   void DataListOptionsChanged(const blink::WebInputElement&) override;
+ 
++  // ===== P 系列 P1-a：密码相关回调（上行到浏览器进程）=====
++  //
++  // 这些回调在 Chromium 156 里由 Blink 的引擎路径直接驱动，页面 JS 看不见也拦不住
++  // （证据见 docs/reports/2026-12-06-autofill-signal-probe.md，六回调全部实测触发）。
++  // 它们只上报"发生了什么"，不读输入值——明文由浏览器进程在用户确认保存时按需索取。
++  void TextFieldCleared(const blink::WebFormControlElement&) override;
++  void PasswordFieldReset(const blink::WebInputElement&) override;
++  void JavaScriptSetValue(blink::WebFormControlElement element,
++                          const blink::WebString& old_value,
++                          bool was_autofilled,
++                          bool value_changed) override;
++  void DidChangeFormRelatedElementDynamically(
++      const blink::WebElement&,
++      blink::WebFormRelatedChangeType) override;
++  void AjaxSucceeded() override;
++  void UserGestureObserved() override;
++
++  // 组一个上行事件。field 可为 null（无具体字段的事件）。
++  void NotifyAutofillEvent(mojom::AutofillEventKind kind,
++                           const blink::WebFormControlElement* field,
++                           mojom::AutofillFormChange form_change,
++                           bool was_autofilled,
++                           bool value_changed);
++
+   // mojom::ElectronAutofillAgent
+   void AcceptDataListSuggestion(const std::u16string& suggestion) override;
+ 
+diff --git a/electron/shell/renderer/electron_autofill_agent.cc b/electron/shell/renderer/electron_autofill_agent.cc
+index 3e0499a..5044422 100644
+--- a/electron/shell/renderer/electron_autofill_agent.cc
++++ b/electron/shell/renderer/electron_autofill_agent.cc
+@@ -98,6 +98,13 @@ void AutofillAgent::TextFieldDidEndEditing(const blink::WebInputElement&) {
+ 
+ void AutofillAgent::TextFieldValueChanged(
+     const blink::WebFormControlElement& element) {
++  // ⚠️ P1-a：这里是**追加**，不是替换。
++  // 下面这段 datalist 逻辑是 Electron 既有行为（autofill.spec.ts 三条用例守着），
++  // 顶掉它会让 <datalist> 下拉失效。上行放在最前面，保证即使后续 return 也报得出去。
++  NotifyAutofillEvent(mojom::AutofillEventKind::kTextFieldValueChanged, &element,
++                      mojom::AutofillFormChange::kFormChangeUnknown, false,
++                      true);
++
+   if (!IsUserGesture() && !render_frame()->IsPasting())
+     return;
+ 
+@@ -137,6 +144,128 @@ void AutofillAgent::DataListOptionsChanged(
+   ShowSuggestions(element, {.requires_caret_at_end = true});
+ }
+ 
++// ===========================================================================
++// P 系列 P1-a：密码相关回调的上行实现
++//
++// 只做三件事：
++//   1. 把 Blink 的字段类型压成 AutofillFieldKind；
++//   2. 取 DOM node id 作为字段身份（同文档内稳定，且不是 CSS 选择器）；
++//   3. 通过 ElectronAutofillDriver 送到浏览器进程。
++//
++// 刻意不做的事：
++//   - 不读 value／不读长度（明文只在用户确认保存时另行索取）；
++//   - 不做去重、不判断"要不要提示保存"——那是浏览器进程的策略；
++//   - 不在渲染侧留任何缓存。
++//
++// 渲染 -> 浏览器的通道是 ElectronAutofillDriver（GetAutofillDriver 已存在），
++// 方向与 ElectronAutofillAgent 相反，别搞反。
++// ===========================================================================
++namespace {
++
++mojom::AutofillFieldKind ToFieldKind(
++    blink::mojom::FormControlType type) {
++  using blink::mojom::FormControlType;
++  switch (type) {
++    case FormControlType::kInputPassword:
++      return mojom::AutofillFieldKind::kFieldPassword;
++    case FormControlType::kInputText:
++    case FormControlType::kInputEmail:
++    case FormControlType::kInputTelephone:
++    case FormControlType::kInputSearch:
++    case FormControlType::kInputUrl:
++      // 用户名框在引擎层没有专门类型，只能算"可能承载账号的文本字段"。
++      // 具体是不是账号框由浏览器进程结合 name/id/autocomplete 判断。
++      return mojom::AutofillFieldKind::kFieldUsername;
++    default:
++      return mojom::AutofillFieldKind::kFieldUnknown;
++  }
++}
++
++mojom::AutofillFormChange ToFormChange(
++    blink::WebFormRelatedChangeType type) {
++  switch (type) {
++    case blink::WebFormRelatedChangeType::kAdd:
++      return mojom::AutofillFormChange::kFormChangeAdd;
++    case blink::WebFormRelatedChangeType::kRemove:
++      return mojom::AutofillFormChange::kFormChangeRemove;
++    case blink::WebFormRelatedChangeType::kReassociate:
++      return mojom::AutofillFormChange::kFormChangeReassociate;
++    case blink::WebFormRelatedChangeType::kHide:
++      return mojom::AutofillFormChange::kFormChangeHide;
++  }
++  return mojom::AutofillFormChange::kFormChangeUnknown;
++}
++
++}  // namespace
++
++void AutofillAgent::NotifyAutofillEvent(mojom::AutofillEventKind kind,
++                                        const blink::WebFormControlElement* field,
++                                        mojom::AutofillFormChange form_change,
++                                        bool was_autofilled,
++                                        bool value_changed) {
++  // mojom 生成的是结构体指针（AutofillEventPtr = mojo::StructPtr），不是值类型。
++  auto event = mojom::AutofillEvent::New();
++  event->kind = kind;
++  event->field_id = 0;
++  event->field_kind = mojom::AutofillFieldKind::kFieldUnknown;
++  event->form_change = form_change;
++  event->was_autofilled = was_autofilled;
++  event->value_changed = value_changed;
++
++  if (field) {
++    // GetDomNodeId 在同一个文档内稳定；比 CSS 选择器可靠（选择器会被站点改写）。
++    event->field_id = field->GetDomNodeId();
++    event->field_kind = ToFieldKind(field->FormControlTypeForAutofill());
++  }
++
++  // 没有连接时静默忽略：GetAutofillDriver() 会按需创建 remote，
++  // 若浏览器侧已断开，这次事件丢失是安全的（事件只影响"要不要提示保存"）。
++  GetAutofillDriver()->NotifyAutofillEvent(std::move(event));
++}
++
++void AutofillAgent::TextFieldCleared(
++    const blink::WebFormControlElement& element) {
++  NotifyAutofillEvent(mojom::AutofillEventKind::kTextFieldCleared, &element,
++                      mojom::AutofillFormChange::kFormChangeUnknown, false,
++                      true);
++}
++
++void AutofillAgent::PasswordFieldReset(const blink::WebInputElement& element) {
++  NotifyAutofillEvent(mojom::AutofillEventKind::kPasswordFieldReset, &element,
++                      mojom::AutofillFormChange::kFormChangeUnknown, false,
++                      true);
++}
++
++void AutofillAgent::JavaScriptSetValue(blink::WebFormControlElement element,
++                                       const blink::WebString& old_value,
++                                       bool was_autofilled,
++                                       bool value_changed) {
++  // 刻意不传 old_value —— 那可能是上一个密码。
++  NotifyAutofillEvent(mojom::AutofillEventKind::kJavaScriptSetValue, &element,
++                      mojom::AutofillFormChange::kFormChangeUnknown,
++                      was_autofilled, value_changed);
++}
++
++void AutofillAgent::DidChangeFormRelatedElementDynamically(
++    const blink::WebElement& element,
++    blink::WebFormRelatedChangeType type) {
++  // element 可能是容器而非表单控件，所以不强行取类型；只报变化种类。
++  NotifyAutofillEvent(
++      mojom::AutofillEventKind::kFormElementChanged, nullptr,
++      ToFormChange(type), false, false);
++}
++
++void AutofillAgent::AjaxSucceeded() {
++  NotifyAutofillEvent(mojom::AutofillEventKind::kAjaxSucceeded, nullptr,
++                      mojom::AutofillFormChange::kFormChangeUnknown, false,
++                      false);
++}
++
++void AutofillAgent::UserGestureObserved() {
++  NotifyAutofillEvent(mojom::AutofillEventKind::kUserGestureObserved, nullptr,
++                      mojom::AutofillFormChange::kFormChangeUnknown, false,
++                      false);
++}
+ void AutofillAgent::ShowSuggestions(const blink::WebFormControlElement& element,
+                                     const ShowSuggestionsOptions& options) {
+   if (!element.IsEnabled() || element.IsReadOnly())
+diff --git a/electron/shell/browser/electron_autofill_driver.h b/electron/shell/browser/electron_autofill_driver.h
+index ff9d517..cb646da 100644
+--- a/electron/shell/browser/electron_autofill_driver.h
++++ b/electron/shell/browser/electron_autofill_driver.h
+@@ -39,6 +39,8 @@ class AutofillDriver : public mojom::ElectronAutofillDriver {
+                          const std::vector<std::u16string>& values,
+                          const std::vector<std::u16string>& labels) override;
+   void HideAutofillPopup() override;
++  // P1-a：渲染侧送来的表单事件。只做转发，不放策略。
++  void NotifyAutofillEvent(mojom::AutofillEventPtr event) override;
+ 
+  private:
+   raw_ptr<content::RenderFrameHost> const render_frame_host_;
+diff --git a/electron/shell/browser/electron_autofill_driver.cc b/electron/shell/browser/electron_autofill_driver.cc
+index ed24929..c6002be 100644
+--- a/electron/shell/browser/electron_autofill_driver.cc
++++ b/electron/shell/browser/electron_autofill_driver.cc
+@@ -13,6 +13,7 @@
+ #include "shell/browser/api/electron_api_web_contents.h"
+ #include "shell/browser/javascript_environment.h"
+ #include "shell/browser/native_window.h"
++#include "shell/common/gin_helper/dictionary.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ 
+ namespace electron {
+@@ -97,4 +98,42 @@ void AutofillDriver::HideAutofillPopup() {
+     autofill_popup_->Hide();
+ }
+ 
++// ===========================================================================
++// P1-a：把渲染侧的表单事件转发给 WebContents 的 JS 侧
++//
++// 浏览器进程在这里**只做转发**：
++//   - 不判断"要不要提示保存"（那是应用层 password-capture 的策略）；
++//   - 不去重（同一 host+username 的 Chrome 语义在应用层）；
++//   - 不落日志中的字段内容（事件本身就不含值）。
++//
++// 事件名 'autofill-event' 与 Electron 现有命名惯例一致（全小写短横线）。
++// 应用层通过 webContents.on('autofill-event', cb) 消费。
++// ===========================================================================
++void AutofillDriver::NotifyAutofillEvent(mojom::AutofillEventPtr event) {
++  if (!event)
++    return;
++
++  content::WebContents* web_contents =
++      content::WebContents::FromRenderFrameHost(render_frame_host_);
++  if (!web_contents)
++    return;
++  auto* api_contents = api::WebContents::From(web_contents);
++  if (!api_contents)
++    return;
++
++  v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
++  v8::HandleScope scope(isolate);
++  gin_helper::Dictionary dict = gin_helper::Dictionary::CreateEmpty(isolate);
++  dict.Set("kind", static_cast<int>(event->kind));
++  dict.Set("fieldId", event->field_id);
++  dict.Set("fieldKind", static_cast<int>(event->field_kind));
++  dict.Set("formChange", static_cast<int>(event->form_change));
++  dict.Set("wasAutofilled", event->was_autofilled);
++  dict.Set("valueChanged", event->value_changed);
++  // 主框架与否：应用层要据此决定跨站子帧里的登录算不算数。
++  dict.Set("isMainFrame", render_frame_host_->IsInPrimaryMainFrame());
++
++  api_contents->EmitWithoutEvent("autofill-event", dict);
++}
++
+ }  // namespace electron

@@ -27,6 +27,9 @@ export default defineConfig({
           index: resolve(__dirname, 'src/preload/index.ts'),
           page: resolve(__dirname, 'src/preload/page.ts'),
           'popup-chrome': resolve(__dirname, 'src/preload/popup-chrome.ts'),
+          // 页面侧 JSONP 捕获旁路（P1-d）。**所有**页面视图都要挂，
+          // 包括 PPAPI 引擎的视图（7k7k 这类老站点默认走 PPAPI）。
+          'page-capture': resolve(__dirname, 'src/preload/page-capture-entry.ts'),
           // 内部设置页（bao://settings）只拿得到设置桥，拿不到外壳桥。
           internal: resolve(__dirname, 'src/preload/internal.ts')
         }
