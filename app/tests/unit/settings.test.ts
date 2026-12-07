@@ -28,6 +28,7 @@ describe('sanitizeSetting', () => {
     expect(sanitizeSetting('overlay.prewarm', 'always')).toEqual({ key: 'overlay.prewarm', value: 'always' })
     expect(sanitizeSetting('tab.discard', 'never')).toEqual({ key: 'tab.discard', value: 'never' })
     expect(sanitizeSetting('session.startup', 'continue')).toEqual({ key: 'session.startup', value: 'continue' })
+    expect(sanitizeSetting('omnibox.scope', 'tabs')).toEqual({ key: 'omnibox.scope', value: 'tabs' })
   })
 
   it('拒绝越界取值', () => {
@@ -45,6 +46,10 @@ describe('sanitizeSetting', () => {
     // 启动行为只有两档：别把 Chrome 的 "restore" 之类写法当成合法值静默接受。
     expect(sanitizeSetting('session.startup', 'restore')).toBeUndefined()
     expect(sanitizeSetting('session.startup', 'Continue')).toBeUndefined()
+    // 地址栏筛选只有那四档：`all` 之外都是来源名，别把 UI 文案当值收下。
+    expect(sanitizeSetting('omnibox.scope', 'history')).toEqual({ key: 'omnibox.scope', value: 'history' })
+    expect(sanitizeSetting('omnibox.scope', 'favorites')).toBeUndefined()
+    expect(sanitizeSetting('omnibox.scope', '')).toBeUndefined()
   })
 
   it('拒绝非字符串值（数据库被写坏时不会污染设置）', () => {
@@ -131,6 +136,7 @@ describe('settingsToRows', () => {
     const rows = settingsToRows({
       themeMode: 'dark', defaultEngine: 'ruffle', searchEngine: 'bing', locale: 'zh-CN',
       overlayPrewarm: 'never', tabDiscard: 'auto', sessionStartup: 'newtab', bookmarkBar: 'always',
+      omniboxScope: 'history',
       downloadsToolbarPinned: true, historyToolbarPinned: false,
       downloadDirectory: 'D:\\Downloads', downloadAskWhere: false, downloadCompletionNotice: true
     })
@@ -142,6 +148,7 @@ describe('settingsToRows', () => {
       { key: 'engine.default', value: 'ruffle' },
       { key: 'search.engine', value: 'bing' },
       { key: 'bookmark.bar', value: 'always' },
+      { key: 'omnibox.scope', value: 'history' },
       { key: 'toolbar.downloads-pinned', value: 'true' },
       { key: 'download.directory', value: 'D:\\Downloads' },
       { key: 'download.ask-where', value: 'false' },
@@ -156,7 +163,7 @@ describe('settingsToRows', () => {
     const original = {
       themeMode: 'light' as const, defaultEngine: 'ruffle' as const, locale: 'zh-CN' as const,
       searchEngine: 'google' as const, overlayPrewarm: 'always' as const, tabDiscard: 'auto' as const,
-      sessionStartup: 'continue' as const, bookmarkBar: 'never' as const,
+      sessionStartup: 'continue' as const, bookmarkBar: 'never' as const, omniboxScope: 'tabs' as const,
       downloadsToolbarPinned: false, historyToolbarPinned: true,
       downloadDirectory: '', downloadAskWhere: true, downloadCompletionNotice: false
     }

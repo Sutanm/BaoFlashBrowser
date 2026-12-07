@@ -5,6 +5,7 @@ import type { HeartbeatStats } from '../heartbeat'
 import type { InternalKind } from '../internal-pages'
 import type { SettingsSnapshot } from '../../shared/settings'
 import type { NtpCommand, NtpCommandResult, NtpSnapshot } from '../../shared/ntp'
+import type { OmniboxQuery, OmniboxSuggestion } from '../../shared/omnibox'
 import type { FavoritesCommand, FavoritesCommandResult, FavoritesSnapshot } from '../../shared/favorites'
 import type { SessionSnapshot } from '../../shared/session'
 import type { TabGroup } from '../../shared/tab-groups'
@@ -114,6 +115,14 @@ export interface Tab {
   barHold?: boolean
   /** 进入后台的时刻（毫秒），用于 TTL 判定。 */
   backgroundSince?: number
+  /**
+   * 这次加载的导航是**用户在地址栏/realbox 里自己敲的**（Chromium 的 typed navigation）。
+   *
+   * 为什么挂在标签上而不是直接写历史：历史是在 `did-navigate`（提交成功）之后才写的，
+   * 而"是不是用户敲的"只有发起导航的那一刻知道。中间还隔着重定向与失败，
+   * 所以标记从 `load()` 带下去、到 `did-navigate` 消费一次就清掉。
+   */
+  typedNavigation?: boolean
   host?: TabHost
 }
 
@@ -189,6 +198,14 @@ export interface WindowController extends TabHost {
   favoritesSender(event: IpcMainInvokeEvent): boolean
   /** 历史桥只接受外壳/quick 飞窗/本窗口 `bao://history` 主帧。 */
   historySender(event: IpcMainInvokeEvent): boolean
+  /** 地址栏建议桥只接受外壳主帧（每次按键一次，因此不进能力层）。 */
+  omniboxSender(event: IpcMainInvokeEvent): boolean
+  /** 地址栏建议：历史 + 收藏夹 + 已打开标签，排序在 `shared/omnibox.ts`。 */
+  suggestOmnibox(query: OmniboxQuery): OmniboxSuggestion[]
+  /** 删掉下拉里某一条的来源数据（只有历史行可删）；返回是否真的删掉了。 */
+  forgetOmniboxSuggestion(url: string): boolean
+  /** 清空下拉的全部建议来源（底栏「清除搜索记录」）。 */
+  clearOmniboxSuggestions(): boolean
   /** visit id 由主进程回查 URL，再在前台新标签打开。 */
   openHistoryVisit(id: number): boolean
   /** 管理页读到的状态（全量收藏树 + 站点图标 + 主题 + 存储状态）。 */

@@ -19,9 +19,13 @@ import { chooseResumableDownload } from './downloads'
 import { publicDownloadUrl } from './resumable-download'
 import { registerPageView } from './page-views'
 import * as engineRules from './engine-rules'
-import { addBookmarkData, bookmarkNodes, createBookmarkFolderData, recordHistoryVisitData, removeBookmarkData, setBookmarksExpanded, setSetting, settings as currentSettings, updateBookmarkData, updateHistoryTitleData } from './storage'
+import { addBookmarkData, bookmarkNodes, clearHistoryData, createBookmarkFolderData, queryHistorySuggestionsData, recordHistoryVisitData, removeBookmarkData, removeHistoryUrlData, setBookmarksExpanded, setSetting, settings as currentSettings, updateBookmarkData, updateHistoryTitleData } from './storage'
 import { BOOKMARK_BAR_MODES, BOOKMARK_BAR_ROOT, isBookmarkableAddress, showsBookmarkBar } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
+import {
+  OMNIBOX_MAX_LIMIT, cleanOmniboxText, isOmniboxScope, omniboxLimit, omniboxUrlKey, rankOmnibox
+} from '../shared/omnibox'
+import type { OmniboxCandidate, OmniboxQuery, OmniboxSuggestion } from '../shared/omnibox'
 import { bindInternalProtocol, HISTORY_URL, internalKindOf, internalTitles, internalUrls, isInternalUrl, isNewTabUrl, parseInternalAddress } from './internal-pages'
 import type { InternalKind } from './internal-pages'
 import { SETTINGS_DOWNLOADS_HASH, bookmarkBarModeLabels } from '../shared/settings'
@@ -46,7 +50,7 @@ import { isTabGroupColor, tabGroupName } from '../shared/tab-groups'
 import type { TabGroup } from '../shared/tab-groups'
 import { controllers, refreshAllWindows } from './browser-window/controllers'
 import { createEngineSwitch } from './browser-window/engine-switch'
-import { createWindowFavicons, faviconProjection } from './browser-window/favicons'
+import { createWindowFavicons, faviconForUrl, faviconProjection } from './browser-window/favicons'
 import { currentTheme, fail, nextNoticeId, safe } from './browser-window/helpers'
 import { bookmarkUpdateFailure, createInternalUi, expandedProjection } from './browser-window/internal-ui'
 import { recordClosedSessionWindow, releaseSessionHold, scheduleSessionSave, sessionIsQuitting, setSessionRestorePending } from './browser-window/session'
@@ -1089,7 +1093,12 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         }
       }
       // 历史只收已经提交成功的网页主文档；内部页、失败导航和子框架不会到这条写入路径。
-      if (!tab.internal && /^https?:\/\//i.test(url)) recordHistoryVisitData(url)
+      // `typed` 表示这次是用户自己敲进来的（地址栏/realbox），供地址栏建议排序使用；
+      // 读一次就清掉：同一个标记不能被后续的同标签导航（链接点击、重定向）继承。
+      if (!tab.internal && /^https?:\/\//i.test(url)) {
+        recordHistoryVisitData(url, '', Date.now(), tab.typedNavigation === true)
+      }
+      tab.typedNavigation = false
       tab.failedUrl = undefined
       /**
        * 新文档提交：图标先清掉，等这个页面自己上报。
@@ -1127,9 +1136,17 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     })
   }
 
-  function load(tab: Tab, url: string): void {
+  /**
+   * 发起一次加载。
+   *
+   * `typed` 只对"用户在地址栏里敲进去的"导航为真（见 `Tab.typedNavigation`）：它一路等到
+   * `did-navigate` 提交成功时才写进历史的 `typed_count`，重定向与失败都不会留下错误的记录。
+   * 其余调用方（恢复会话、撤销关闭、内部页重建）不传，等价于"不是用户敲的"。
+   */
+  function load(tab: Tab, url: string, typed = false): void {
     // 先把"要去的地址"记下来：文档提交前 `getURL()` 是空串，地址栏与会话投影都要用它顶替。
     tab.requestedUrl = url
+    tab.typedNavigation = typed
     if (!tab.view) return
     void tab.view.webContents.loadURL(url).catch(() => {})
   }
@@ -1139,7 +1156,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     initialTitle: string,
     url: string | null,
     engine: BrowserEngine,
-    source: EngineSource
+    source: EngineSource,
+    typed = false
   ): Tab {
     const view = createPageView(engine)
     const tab: Tab = {
@@ -1148,7 +1166,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     tabs.push(tab)
     registerTab(tab)
     bind(tab, view)
-    if (url !== null) load(tab, url)
+    if (url !== null) load(tab, url, typed)
     return tab
   }
 
@@ -1413,8 +1431,15 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    * - 新标签页里输入 http(s) → **同一个标签**换成页面视图（内部会话永不承载网页）；
    * - 设置页里输入 http(s) → 新开普通标签（既有 P2 决策：设置页原地不动）。
    */
-  function navigateTab(tab: Tab | undefined, raw: unknown): BrowserResult {
+  function navigateTab(tab: Tab | undefined, raw: unknown, options: { typed?: boolean } = {}): BrowserResult {
     if (!tab) return fail('unknown-tab')
+    /**
+     * `typed`：这次导航是不是用户在地址栏/realbox 里敲的。
+     *
+     * 只有 `human-ui` 的 `tab.navigate` 会把它置真（见 `runCapability`）；自动化与内部页之间
+     * 的就地跳转都不算——`typed_count` 的语义是"这个人亲手打过这个地址"，不是"这个地址被打开过"。
+     */
+    const typed = options.typed === true
     // 用户在准备期间输入新地址：导航优先，取消未提交的引擎切换（不覆盖这次导航）。
     cancelEngineSwitch(tab)
     const address = typeof raw === 'string' ? raw : ''
@@ -1434,9 +1459,9 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       // 内部页不变成网页容器，否则管理页一被顶掉，用户就回不来了）。
       if (tab.internal !== 'newtab') {
         const resolved = engineFor(opened)
-        select(addTab('新标签页', opened, resolved.engine, resolved.source), true)
+        select(addTab('新标签页', opened, resolved.engine, resolved.source, typed), true)
       } else {
-        leaveNewTab(tab, opened)
+        leaveNewTab(tab, opened, typed)
       }
       return { ok: true, state: state() }
     }
@@ -1448,23 +1473,160 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       : engineFor(url)
     if (resolved.engine !== tab.engine) {
       swapView(tab, resolved.engine, resolved.source)
-      load(tab, url)
+      load(tab, url, typed)
       return { ok: true, state: state() }
     }
     const contents = tab.view?.webContents
     if (!contents) {
       // 休眠标签：唤醒后再导航。
       revive(tab)
-      load(tab, url)
+      load(tab, url, typed)
       return { ok: true, state: state() }
     }
     if (contents.isDestroyed() || contents.isCrashed()) {
       rebuild(tab, url)
       return { ok: true, state: state() }
     }
-    load(tab, url)
+    load(tab, url, typed)
     focusContents(contents)
     return { ok: true, state: state() }
+  }
+
+  /**
+   * 地址栏建议（omnibox）：历史 + 收藏夹 + 已打开标签 → 统一排序。
+   *
+   * 为什么排序不在 SQL 里做完：三个来源的权重不是同一把尺子（只有历史有 `typed_count` /
+   * 访问次数，收藏夹与标签没有），最终次序必须在一处算——见 `shared/omnibox.ts` 的
+   * `rankOmnibox()`。这里只负责把三份候选凑齐，并把"这个网址已经开着"翻译成 `tabId`。
+   *
+   * 高频路径（每次按键一次）因此刻意不经过能力层：它没有副作用、也不产生审计价值，
+   * 与 `drag-move` 同一个理由（见 `run()` 里那条注释）。
+   */
+  function suggestOmnibox(input: OmniboxQuery = {}): OmniboxSuggestion[] {
+    const text = cleanOmniboxText(input.text)
+    const scope = isOmniboxScope(input.scope) ? input.scope : currentSettings().omniboxScope
+    const limit = omniboxLimit(input.limit)
+    /**
+     * 已打开的网址 → 标签 id。
+     *
+     * 与筛选范围**无关**地建这张表：选了「历史记录」时，命中的那条历史如果正好开在别的标签里，
+     * 回车仍然应该是"切过去"而不是再开一个（Edge 的下拉也是这个语义）。
+     */
+    const open = new Map<string, number>()
+    /**
+     * 当前标签**不参与**：你已经在那一页上了，再给一行"切换到该标签页"只会让列表顶部多一条
+     * 点不动的噪音（Chromium 的 omnibox 同样排除当前标签）。
+     */
+    const currentId = active?.id
+    for (const tab of tabs) {
+      if (tab.id === currentId) continue
+      const address = displayAddress(tab, safe(() => tab.view?.webContents.getURL() ?? '', ''))
+      if (!/^https?:\/\//i.test(address)) continue
+      const key = omniboxUrlKey(address)
+      if (!open.has(key)) open.set(key, tab.id)
+    }
+    const candidates: OmniboxCandidate[] = []
+    if (scope === 'all' || scope === 'history') {
+      // 多要几倍的行：SQL 只按"敲过 > 来过 > 最近"粗排，命中标题的候选要靠 JS 的评分翻上来。
+      for (const row of queryHistorySuggestionsData({ text, limit: OMNIBOX_MAX_LIMIT * 3 })) {
+        const tabId = open.get(omniboxUrlKey(row.url))
+        /**
+         * 图标兜底：历史行自带的那份是"页面自己上报过图标"时才有的，老页面/懒加载站点经常没有；
+         * 这时用站点缓存里那份（收藏夹兜底抓 `/favicon.ico` 也写在这里），
+         * 免得同一个网址从收藏进来有图标、从历史进来是空槽。
+         */
+        const favicon = row.favicon ?? faviconForUrl(row.url)
+        candidates.push({
+          source: 'history',
+          url: row.url,
+          title: row.title,
+          ...(favicon ? { favicon } : {}),
+          ...(tabId !== undefined ? { tabId } : {}),
+          typedCount: row.typedCount,
+          visitCount: row.visitCount,
+          lastVisitedAt: row.lastVisitedAt
+        })
+      }
+    }
+    if (scope === 'all' || scope === 'bookmarks') {
+      for (const node of bookmarkNodes()) {
+        if (node.kind !== 'url' || !node.url || !isBookmarkableAddress(node.url)) continue
+        const tabId = open.get(omniboxUrlKey(node.url))
+        /**
+         * 图标：书签表里**不存**图标，站点级那份在 `originFavicons`（`faviconProjection()` 的源）。
+         *
+         * 2026-12-07 用户反馈「收藏夹搜索怎么没有 favicon」：历史行自带 `history_urls.favicon`，
+         * 书签行当时什么都没带，于是同一条网址从历史进来有图标、从收藏进来就是个空图标槽。
+         * 这里按 origin 现查一次——那个站点只要在本进程被打开过（或收藏夹兜底抓过
+         * `/favicon.ico`），这里就查得到；查不到仍然画通用页形，不画占位方块。
+         */
+        const favicon = faviconForUrl(node.url)
+        candidates.push({
+          source: 'bookmark',
+          url: node.url,
+          title: node.title || node.url,
+          ...(favicon ? { favicon } : {}),
+          ...(tabId !== undefined ? { tabId } : {})
+        })
+      }
+    }
+    if (scope === 'all' || scope === 'tabs') {
+      for (const tab of tabs) {
+        if (tab.id === currentId) continue
+        // 标题/地址取投影：与标签栏上看到的那一行完全一致（内部页由地址前缀挡掉）。
+        const view = describe(tab)
+        if (!/^https?:\/\//i.test(view.address)) continue
+        candidates.push({
+          source: 'tab',
+          url: view.address,
+          title: view.title || view.address,
+          tabId: tab.id,
+          ...(view.favicon ? { favicon: view.favicon } : {})
+        })
+      }
+    }
+    return rankOmnibox(candidates, { text, scope, limit })
+  }
+
+  /**
+   * 地址栏建议通道的可信判定：只认**外壳主帧**。
+   *
+   * 用 `overlays.sender()` 而不是自己比 URL：叠加层文档与外壳同源同路径（只差 `?baoOverlay=`），
+   * 只比文档地址会把浮层也放进来。
+   */
+  function omniboxSender(event: IpcMainInvokeEvent): boolean {
+    return !closing && overlays.sender(event) === 'shell'
+  }
+
+  /**
+   * 删掉地址栏下拉里某一条的**来源数据**（目前只有历史）。
+   *
+   * 与 `suggestOmnibox()` 一样不进能力层：它只删"建议数据"，不动标签、不动导航，
+   * 删除对象也只能是历史表里已有的 URL（渲染层传字符串，主进程按库里的精确 URL 匹配）。
+   */
+  function forgetOmniboxSuggestion(url: string): boolean {
+    if (!removeHistoryUrlData(url)) return false
+    // 其它窗口的下拉同样不该再看到这条：删库是一次进程级动作，广播出去让所有人重取。
+    publish()
+    for (const other of controllers.values()) {
+      if (other !== controller) other.refreshProjection()
+    }
+    return true
+  }
+
+  /**
+   * 清空下拉的全部建议来源（底栏「清除搜索记录」）。
+   *
+   * 语义与历史页的「清除全部历史记录」是同一条数据（浏览历史里也存着搜索页地址，
+   * 所以它同时清掉搜索记录）——只是入口在这里更顺手。带二次确认，见 `OmniboxPanel.vue`。
+   */
+  function clearOmniboxSuggestions(): boolean {
+    if (!clearHistoryData()) return false
+    publish()
+    for (const other of controllers.values()) {
+      if (other !== controller) other.refreshProjection()
+    }
+    return true
   }
 
   /**
@@ -1474,7 +1636,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    * 「原地导航」这个选项；NTP 也不在这条新历史里——由 `fromNewTab` + `returnToNewTab`
    * 补出「Back 回 NTP」（`docs/discussions/2026-11-24-new-tab-page-alignment.md` §7 D1）。
    */
-  function leaveNewTab(tab: Tab, url: string): void {
+  function leaveNewTab(tab: Tab, url: string, typed = false): void {
     // 手动切过引擎的标签，Forward 回来要沿用同一个引擎。
     const resolved = tab.manualOverride
       ? { engine: tab.engine, source: 'manual' as EngineSource }
@@ -1488,7 +1650,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     tab.fromNewTab = true
     tab.newTabForwardUrl = undefined
     swapView(tab, resolved.engine, resolved.source)
-    load(tab, url)
+    load(tab, url, typed)
     holdBarUntilCommitted(tab)
   }
 
@@ -2717,6 +2879,10 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     favoritesSender,
     historySender,
     downloadsSender,
+    omniboxSender,
+    suggestOmnibox,
+    forgetOmniboxSuggestion,
+    clearOmniboxSuggestions,
     openHistoryVisit,
     favoritesSnapshot,
     runFavorites,
@@ -2830,7 +2996,9 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         setKeepAwake(tab, invocation.action.value)
         return { ok: true, state: state() }
       case 'tab.navigate':
-        return navigateTab(tab, invocation.action.address)
+        // 只有人（`human-ui`）在地址栏里敲的导航才计入 `typed_count`：自动化调用同一个能力时
+        // 不该把"机器打开过的地址"伪装成用户亲手输入的（那是排序信号，不是审计字段）。
+        return navigateTab(tab, invocation.action.address, { typed: invocation.context.actor === 'human-ui' })
       case 'tab.setEngine':
         return switchEngine(tab, invocation.action.engine)
       case 'tab.dragDetach':

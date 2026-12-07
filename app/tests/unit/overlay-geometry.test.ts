@@ -9,7 +9,8 @@ import {
   insideCard,
   clampBounds,
   flyoutBounds,
-  panelBounds
+  panelBounds,
+  addressDropdownBounds
 } from '../../src/shared/overlay-geometry'
 
 /**
@@ -141,6 +142,22 @@ describe('panelBounds（引擎面板初始位置）', () => {
 
   it('窄窗口下同样不越出左边缘', () => {
     expect(panelBounds({ anchorRight: 100, anchorBottom: 78, viewportWidth: 320 }, 232).x).toBe(0)
+  })
+})
+
+describe('addressDropdownBounds（地址栏下拉）', () => {
+  it('卡片左右缘与宽度都对齐地址栏，顶边贴地址栏下沿', () => {
+    const bounds = addressDropdownBounds({ left: 100, bottom: 80, width: 400 }, 200)
+    expect(bounds).toEqual({
+      x: 100 - OVERLAY_GUTTER_X,
+      y: 80,
+      width: 400 + 2 * OVERLAY_GUTTER_X,
+      height: 200 + OVERLAY_GUTTER_BOTTOM
+    })
+  })
+
+  it('地址栏贴左缘时视图收到 0（不能被画到窗口外）', () => {
+    expect(addressDropdownBounds({ left: 2, bottom: 40, width: 120 }, 60).x).toBe(0)
   })
 })
 

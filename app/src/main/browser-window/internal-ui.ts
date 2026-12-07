@@ -62,7 +62,7 @@ interface InternalUiHost {
   publishBookmarks(): void
   openUrlInNewTab(url: string): void
   openSettingsTab(): Tab
-  navigateTab(tab: Tab, raw: unknown): BrowserResult
+  navigateTab(tab: Tab, raw: unknown, options?: { typed?: boolean }): BrowserResult
 }
 
 export function createInternalUi({
@@ -388,7 +388,8 @@ export function createInternalUi({
         currentSettings().searchEngine
       )
       if (!url) return { ok: false, code: 'invalid-address' }
-      setImmediate(() => { if (!isClosing() && tabs.includes(tab)) navigateTab(tab, url) })
+      // realbox 里敲的地址同样是「用户自己输入的」：计入历史建议的 `typed_count`。
+      setImmediate(() => { if (!isClosing() && tabs.includes(tab)) navigateTab(tab, url, { typed: true }) })
       return { ok: true }
     }
     if (command.type === 'set-theme') {

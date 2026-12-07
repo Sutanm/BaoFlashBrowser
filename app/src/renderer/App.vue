@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from './locale'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { TAB_BAR_HEIGHT, TOOLBAR_HEIGHT, BOOKMARK_BAR_HEIGHT } from '../shared/browser'
 import type { BrowserCommand, BrowserTab, TabDropZone } from '../shared/browser'
@@ -12,10 +12,12 @@ import type { BookmarkNode } from '../shared/bookmarks'
 import { EMPTY_DOWNLOAD_TOOLBAR } from '../shared/downloads'
 import type { DownloadToolbarState } from '../shared/downloads'
 import { engineLabels, engineSourceLabels } from '../shared/engine'
-import type { OverlayBounds, QuickView } from '../shared/overlay'
+import { OMNIBOX_LIMIT } from '../shared/omnibox'
+import type { OmniboxScope, OmniboxSuggestion } from '../shared/omnibox'
+import type { OmniboxViewState, OverlayBounds, QuickView } from '../shared/overlay'
 import {
-  ENGINE_PANEL_INITIAL_HEIGHT, FLYOUT_CARD_WIDTH, OVERLAY_GUTTER_X, TOAST_HEIGHT, TOAST_WIDTH, flyoutBounds,
-  panelBounds as enginePanelBounds
+  ENGINE_PANEL_INITIAL_HEIGHT, FLYOUT_CARD_WIDTH, OVERLAY_GUTTER_X, TOAST_HEIGHT, TOAST_WIDTH,
+  addressDropdownBounds, flyoutBounds, panelBounds as enginePanelBounds
 } from '../shared/overlay-geometry'
 import type { FlyoutAnchor } from '../shared/overlay-geometry'
 import ShellIcon from './ShellIcon.vue'
@@ -162,6 +164,17 @@ watch(() => state.value?.theme, (theme) => {
 /** 地址栏回车：提交即视为「草稿已交出去」，之后跟随标签状态。 */
 function submitAddress(): void {
   addressDirty.value = false
+  // 下拉里有高亮行时回车走那一行（Chromium/Edge 同款）；没有高亮仍按地址栏原文导航——
+  // 这一条是有意保留的：我们不像 Chromium 那样把"你输入的内容"画成第一行，
+  // 所以不能让"随便敲个网址回车"被历史里的同名条目劫走。
+  const picked = omniboxOpen.value && omniboxSelected.value >= 0
+    ? omniboxItems.value[omniboxSelected.value]
+    : undefined
+  closeOmnibox(false)
+  if (picked) {
+    commitSuggestion(picked)
+    return
+  }
   void run({ type: 'navigate', address: address.value })
 }
 
@@ -307,7 +320,7 @@ const downloadsButtonVisible = computed(() => downloadsPinned.value || toolbarVi
 const historyButtonVisible = computed(() => historyPinned.value || toolbarView.value === 'history')
 
 /** 每个内容页的锚点按钮（星标在地址栏里，另外两个是工具栏按钮）。 */
-function quickAnchorFor(view: QuickView): HTMLButtonElement | undefined {
+function quickAnchorFor(view: QuickView): HTMLElement | undefined {
   // 横条上的文件夹：菜单从**那颗**按钮下面展开（与设置齿轮同一个机制，不是系统菜单）。
   if (view === 'bookmark-folder') return barFolderAnchor.value ?? bookmarksRoot.value
   if (view === 'bookmarks') return bookmarksRoot.value
@@ -349,6 +362,319 @@ function anchorOf(rect: { right: number; bottom: number; left?: number }): Flyou
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * 地址栏下拉（omnibox）：历史 + 收藏夹 + 标签页
+ *
+ * 为什么要单独一套（而不是复用飞窗的 `openQuick`）：两者的**焦点合同相反**。
+ * 飞窗打开就把焦点交给叠加层（里面的输入框/按钮要用键盘）；地址栏下拉必须让焦点
+ * **留在地址栏**，否则用户打的字直接丢掉。所以这里下发的是"内容 + 位置"，
+ * 键盘（↑↓ / Enter / Esc）全在外壳处理，叠加层只负责画和回报"点了第几行"。
+ *
+ * 数据由主进程算（它才有 SQLite 与收藏夹快照），排序规则在 `shared/omnibox.ts`。
+ * ------------------------------------------------------------------ */
+
+/** 下拉里一行的高度：与 `OmniboxPanel.vue` 的 `.omnibox-row` 必须一致（高度由这里算给视图）。 */
+const OMNIBOX_ROW_HEIGHT = 40
+/** 底栏（「筛选搜索」+ 三颗 chip）那一行。 */
+const OMNIBOX_FOOTER_HEIGHT = 34
+/** 卡片上下内距 4×2 + 分隔线 1 + 分隔线上下外边距 5×2（与 `OmniboxPanel.vue` 的排版逐项对应）。 */
+const OMNIBOX_CHROME_HEIGHT = 19
+/** 一行候选都没有时的空态高度。 */
+const OMNIBOX_EMPTY_HEIGHT = 34
+
+/** 地址栏那块底板（下拉的锚点：左右缘与宽度都对齐它，不是对齐输入框）。 */
+const addressBar = ref<HTMLDivElement>()
+const omniboxOpen = ref(false)
+/**
+ * 下拉当前的建议。
+ *
+ * 用 `shallowRef` 而不是 `ref`：这份数组只整体替换、从不原地改，而深响应式会让每个元素变成
+ * Proxy——那东西不能直接走结构化克隆（见 `omniboxState()` 的注释）。
+ */
+const omniboxItems = shallowRef<OmniboxSuggestion[]>([])
+/** 高亮第几行；`-1` = 没有高亮（此时回车按地址栏原文导航，见 `submitAddress`）。 */
+const omniboxSelected = ref(-1)
+/**
+ * 底栏「清除搜索记录」是否在等第二次确认。
+ *
+ * 放在外壳而不是面板里：面板是纯渲染层，浮层视图重新挂载会丢组件内状态（实测第二次点击
+ * 变成了"重新进入确认态"，看起来像按钮失灵）。它属于这次交互会话，与选中行、筛选档位同级。
+ */
+const omniboxConfirmingClear = ref(false)
+/** 取建议的序号：输入快时 IPC 不保证先后，迟到的旧结果必须丢掉。 */
+let omniboxToken = 0
+let omniboxTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * 筛选档位：来自设置（上次点的 chip 会记住，Edge 同款）。
+ *
+ * 用本地 ref 而不是 `computed`：写设置之后主进程要广播一圈才回来，而 chip 必须**立刻**生效
+ * （用户点了它，下拉就该马上换成那个来源）。广播到达时 `watch` 再对齐一次。
+ */
+const omniboxScope = ref<OmniboxScope>('all')
+watch(() => state.value?.settings.omniboxScope, (value) => {
+  if (value) omniboxScope.value = value
+}, { immediate: true })
+
+function omniboxCardHeight(count: number): number {
+  const body = count > 0 ? count * OMNIBOX_ROW_HEIGHT : OMNIBOX_EMPTY_HEIGHT
+  return OMNIBOX_CHROME_HEIGHT + body + OMNIBOX_FOOTER_HEIGHT
+}
+
+function omniboxBounds(count: number): OverlayBounds | null {
+  const rect = addressBar.value?.getBoundingClientRect()
+  if (!rect) return null
+  return addressDropdownBounds(rect, omniboxCardHeight(count))
+}
+
+/**
+ * 下发给叠加层的内容。
+ *
+ * **必须摊成纯对象**：`omniboxItems` 是 Vue 的响应式代理，直接把 `ref` 里的值塞进
+ * `ipcRenderer.invoke` 会在结构化克隆那一步抛 "An object could not be cloned"，
+ * 表现是下拉永远不出现（而外壳还认为自己开着）。2026-12-07 实测踩到。
+ */
+function omniboxState(): OmniboxViewState {
+  return {
+    items: omniboxItems.value.map((item) => ({
+      source: item.source,
+      url: item.url,
+      title: item.title,
+      ...(item.favicon ? { favicon: item.favicon } : {}),
+      ...(item.tabId !== undefined ? { tabId: item.tabId } : {}),
+      // 同上：漏一个字段 = 功能静默失效（✕ 不出现 / 不能删）。
+      ...(item.deletable ? { deletable: true } : {})
+    })),
+    selected: omniboxSelected.value,
+    scope: omniboxScope.value,
+    confirmingClear: omniboxConfirmingClear.value
+  }
+}
+
+/**
+ * 内容或高亮变了就推一次（下拉高度跟着行数走，所以每次都连 bounds 一起给）。
+ *
+ * 失败时把本地状态收回 `false`：留着一个"外壳以为开着的下拉"会让下一次按键走进
+ * 静默的分支，用户看到的就是"点了没反应"。
+ */
+async function pushOmnibox(): Promise<void> {
+  const bounds = omniboxBounds(omniboxItems.value.length)
+  if (!bounds) return
+  let shown = false
+  try {
+    shown = await window.baoOverlay.setOmnibox(bounds, omniboxState())
+    if (!shown) {
+      /**
+       * 共享进程模式下叠加层文档是外壳刚 `window.open` 出来的：主进程的接管与这条命令
+       * 可能撞在同一刻，视图还没就绪就返回 false。让一帧再试一次就够
+       * （与 `openSessionBubble` 的同一处理）。
+       */
+      await new Promise((done) => setTimeout(done, 120))
+      if (omniboxOpen.value) shown = await window.baoOverlay.setOmnibox(bounds, omniboxState())
+    }
+  } catch (error) {
+    console.error('[omnibox] 下拉下发失败', error)
+  }
+  if (!shown) omniboxOpen.value = false
+}
+
+/** 取一份建议；只有仍然开着、且序号仍是最新的结果才落地。 */
+async function refreshOmnibox(): Promise<void> {
+  const token = ++omniboxToken
+  /**
+   * 只有用户**改过**输入框时才按文字过滤。
+   *
+   * 点地址栏打开的那一下，输入框里是当前页的完整地址——拿它当关键词等于"只建议这一页"，
+   * 而用户点进来几乎总是想找**别的**页面。所以这时按空输入取"常去/最近"那一列
+   * （Chromium 点地址栏会把下拉切到常用站点，Edge 截图里那 8 行历史也是这个形态）。
+   */
+  const items = await window.baoOmnibox.suggest({
+    text: addressDirty.value ? address.value : '',
+    scope: omniboxScope.value,
+    limit: OMNIBOX_LIMIT
+  })
+  if (token !== omniboxToken || !omniboxOpen.value) return
+  omniboxItems.value = items
+  if (omniboxSelected.value >= items.length) omniboxSelected.value = items.length - 1
+  await pushOmnibox()
+}
+
+/** 打字时防抖：120 ms 足够合并连续按键，又不至于让人感到"卡了一下"。 */
+function scheduleOmnibox(): void {
+  clearTimeout(omniboxTimer)
+  omniboxTimer = setTimeout(() => { void refreshOmnibox() }, 120)
+}
+
+/**
+ * 打开下拉。
+ *
+ * 只由**用户动作**触发（点击地址栏 / 开始输入 / ↓），不在 `focus` 上开：
+ * 新标签页会程序化把焦点送进地址栏（`ShouldFocusLocationBarByDefault`），
+ * 挂 `focus` 的话每开一个 NTP 都自动弹一层列表，很吵。
+ */
+async function openOmnibox(): Promise<void> {
+  if (omniboxOpen.value) return
+  // 先占位再 await：`click` 与第一次 `input` 可能在同一帧里连发，不占位会开两次、各取一次建议。
+  omniboxOpen.value = true
+  omniboxSelected.value = -1
+  closeEnginePanel()
+  closeQuick(false)
+  // 共享进程模式下浮层文档要现开：先确保它在，再下发内容（否则第一条 set-omnibox 会失败）。
+  await ensureSharedOverlay()
+  if (!omniboxOpen.value) return
+  await refreshOmnibox()
+}
+
+/**
+ * 收起下拉。
+ *
+ * `restoreAddress` = 用户按 Esc 放弃：把地址栏还原成当前标签的地址（与 Chromium 一致）；
+ * 点外部/提交后收起的路径不还原——那时地址栏的值要么已经交出去，要么用户还要接着改。
+ */
+function closeOmnibox(restoreAddress = false): void {
+  clearTimeout(omniboxTimer)
+  // 让在途的 suggest 结果作废：关掉之后到达的结果不能把下拉又画出来。
+  omniboxToken += 1
+  if (!omniboxOpen.value) return
+  omniboxOpen.value = false
+  omniboxItems.value = []
+  omniboxSelected.value = -1
+  // 确认态不跨会话保留：下次打开应该是干净的"清除搜索记录"，而不是一个等着被点的"确认？"。
+  omniboxConfirmingClear.value = false
+  if (restoreAddress) {
+    // 还原 = 用户放弃这次输入：草稿标记一起清掉，否则下次打开下拉会被"旧草稿"当成关键词过滤。
+    addressDirty.value = false
+    address.value = active.value?.address ?? ''
+  }
+  void window.baoOverlay.setOmnibox(null)
+}
+
+/** 采纳一条建议：已经开着的标签就切过去，否则按地址导航（主进程统一解析地址/搜索）。 */
+function commitSuggestion(item: OmniboxSuggestion): void {
+  addressDirty.value = false
+  if (item.tabId !== undefined) void run({ type: 'select', id: item.tabId })
+  else void run({ type: 'navigate', address: item.url })
+}
+
+/** 叠加层里点了第 `index` 行（索引只有外壳持有，两边不各存一份）。 */
+function pickOmnibox(index: number): void {
+  const item = omniboxItems.value[index]
+  if (!item) return
+  closeOmnibox(false)
+  commitSuggestion(item)
+}
+
+/**
+ * 删掉下拉里某一条（✕ / `Shift+Delete`）。
+ *
+ * 只有历史行可删（`deletable`）：书签行删了会删掉用户真正想留的东西——Chromium 的
+ * `AutocompleteMatch` 对书签同样不给删除（源码注释写的是"那只能靠删掉底层书签"）。
+ * 删完立刻重取：列表要当场少一行，而不是等下一次按键。
+ */
+async function forgetOmnibox(index: number): Promise<void> {
+  const item = omniboxItems.value[index]
+  if (!item?.deletable) return
+  if (!await window.baoOmnibox.forget(item.url)) return
+  // 被删的那行之后的行整体上移：高亮跟着走，避免指到别的条目上。
+  if (omniboxSelected.value > index) omniboxSelected.value -= 1
+  else if (omniboxSelected.value === index) omniboxSelected.value = -1
+  await refreshOmnibox()
+}
+
+/**
+ * 底栏「清除搜索记录」：第一次点进确认态，第二次才真的清。
+ *
+ * 为什么要点两次：它清的是下拉的全部建议来源（浏览历史，搜索页地址也在里面），
+ * 与历史页的「清除全部历史记录」是同一条数据——一次误点就让所有历史没了，代价太大。
+ * Chromium 没有这个按钮（只有逐条删除 + 设置里的"清除浏览数据"对话框），所以这里得自己负责。
+ */
+async function requestOmniboxClear(): Promise<void> {
+  if (!omniboxConfirmingClear.value) {
+    omniboxConfirmingClear.value = true
+    await pushOmnibox()
+    return
+  }
+  omniboxConfirmingClear.value = false
+  if (!await window.baoOmnibox.clear()) {
+    // 清失败就把按钮摆回确认态之前的样子，别让它停在"确认？"上假装等着。
+    await pushOmnibox()
+    return
+  }
+  omniboxSelected.value = -1
+  await refreshOmnibox()
+}
+
+async function cancelOmniboxClear(): Promise<void> {
+  if (!omniboxConfirmingClear.value) return
+  omniboxConfirmingClear.value = false
+  await pushOmnibox()
+}
+
+function onAddressInput(): void {
+  addressDirty.value = true
+  if (omniboxOpen.value) scheduleOmnibox()
+  else void openOmnibox()
+}
+
+function onAddressKeydown(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  const count = omniboxItems.value.length
+  /**
+   * `Shift+Delete`：删掉当前高亮的那条（Chromium 的同款手势）。
+   *
+   * 放在方向键之前：它是"对当前选中项的动作"，与"移动选中项"是两条互斥的路。
+   */
+  if (event.key === 'Delete' && event.shiftKey && omniboxOpen.value) {
+    if (omniboxSelected.value < 0) return
+    event.preventDefault()
+    void forgetOmnibox(omniboxSelected.value)
+    return
+  }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    // 单行输入框里上下键本来没有语义：Chromium 用它打开下拉/移动高亮，这里照抄。
+    if (!count) return
+    event.preventDefault()
+    if (!omniboxOpen.value) {
+      void openOmnibox()
+      return
+    }
+    const step = event.key === 'ArrowDown' ? 1 : -1
+    // 允许走到 -1（"不要任何候选"）：这样 ↑ 能退回"按原文导航"那一档，而不是卡在第 0 行。
+    const next = Math.max(-1, Math.min(count - 1, omniboxSelected.value + step))
+    if (next === omniboxSelected.value) return
+    omniboxSelected.value = next
+    void pushOmnibox()
+    return
+  }
+  if (event.key === 'Escape' && omniboxOpen.value) {
+    event.preventDefault()
+    closeOmnibox(true)
+  }
+}
+
+/**
+ * 失焦：下拉开着时**不清空**地址栏。
+ *
+ * 下拉里的行在叠加层视图里，点它会让外壳失焦；此时清空等于把用户刚打的字抹掉，
+ * 而随后到达的 `omnibox-picked` 还要用那份输入。收起由「点外部 / Esc / 提交」负责。
+ */
+function onAddressBlur(): void {
+  if (omniboxOpen.value) return
+  syncAddressFromActive()
+}
+
+/** 底栏 chip：先写设置（稳定偏好），成功再换档并重新取建议；写失败保持原档，不假装成功。 */
+async function chooseOmniboxScope(scope: OmniboxScope): Promise<void> {
+  if (scope === omniboxScope.value) return
+  if (!await run({ type: 'set-setting', key: 'omnibox.scope', value: scope })) return
+  omniboxScope.value = scope
+  if (!omniboxOpen.value) return
+  omniboxSelected.value = -1
+  // 换筛选档位 = 换了一份列表：还挂着"确认清除？"会让人以为清的是这个档位。
+  omniboxConfirmingClear.value = false
+  await refreshOmnibox()
+}
+
 /**
  * 打开飞窗的指定页（不管当前开没开）。
  *
@@ -358,6 +684,8 @@ function anchorOf(rect: { right: number; bottom: number; left?: number }): Flyou
 async function openQuick(view: QuickView, target?: string): Promise<void> {
   const bounds = quickBounds(view)
   if (!bounds) return
+  // 地址栏下拉与飞窗是同一只叠加层视图：先把它收掉，否则会留下"外壳以为下拉还开着"的假状态。
+  closeOmnibox(false)
   if (!quickOpen.value) closeEnginePanel()
   await ensureSharedOverlay()
   quickView.value = view
@@ -608,6 +936,16 @@ function closeQuick(restoreFocus = false): void {
 /** 焦点归还目标：飞窗挂在哪颗按钮下就还给谁（星标 ↔ 收藏夹 ↔ 齿轮）。 */
 function focusQuickAnchor(): void {
   const view = quickView.value
+  // 地址栏下拉的"锚点"就是地址栏自己：焦点回到输入框，用户可以直接接着改。
+  if (view === 'omnibox') {
+    addressField.value?.focus({ preventScroll: true })
+    return
+  }
+  // 标签搜索没有自己的按钮了：焦点还给锚点槽里的那颗 `+`（`addTabSlot` 只是个布局槽）。
+  if (view === 'tab-search') {
+    addTabSlot.value?.querySelector<HTMLButtonElement>('.add-tab')?.focus()
+    return
+  }
   const ephemeral = view === 'history' && !historyPinned.value || view === 'downloads' && !downloadsPinned.value
   const target = ephemeral ? gearRoot.value : quickAnchorFor(view)
   target?.focus()
@@ -703,6 +1041,8 @@ async function toggleEnginePanel(): Promise<void> {
     return
   }
   closeQuick(false)
+  // 引擎面板也是同一只叠加层视图：下拉还开着的话先收掉，别让两个内容抢一个视图。
+  closeOmnibox(false)
   const bounds = panelBounds()
   if (!bounds) return
   await ensureSharedOverlay()
@@ -728,6 +1068,9 @@ function onShellPointerDown(event: PointerEvent): void {
   if (anchor) return
   closeEnginePanel()
   closeQuick(false)
+  // 地址栏自己（含输入框）的点击不收起下拉：它就是下拉的开关与输入区。
+  // 注意只有**下拉**享受这条豁免：其它飞窗点地址栏照样收（既有用例就压在这一点上）。
+  if (!addressBar.value?.contains(event.target)) closeOmnibox(false)
 }
 
 function clearToast(): void {
@@ -762,12 +1105,27 @@ watch(() => active.value?.notice, (notice) => {
   }
 })
 watch(() => active.value?.id, closeEnginePanel)
-watch(() => active.value?.id, () => closeQuick(false))
+watch(() => active.value?.id, () => {
+  closeQuick(false)
+  /**
+   * 切标签 = 换页面：地址栏跟随新标签，**草稿作废**。
+   *
+   * 这条以前由 `blur → syncAddressFromActive()` 顺带完成；下拉把 blur 的还原让开了
+   * （否则点下拉里的行会被清空），所以这里要显式补上，否则 A 标签里敲了一半的地址
+   * 会跟着你跑到 B 标签的地址栏上。
+   */
+  addressDirty.value = false
+  address.value = active.value?.address ?? ''
+  // 切标签后下拉里的候选也过期了；重开一次比"留着旧结果"更符合直觉。
+  closeOmnibox(false)
+})
 
 function onShellResize(): void {
   // Close anchored settings rather than leave them detached from the trigger.
   closeEnginePanel()
   closeQuick(false)
+  // 下拉的宽度跟着地址栏走，窗口一变就得重算；收起比"算一次新宽度"更简单，也符合"锚点没了就收"。
+  closeOmnibox(false)
   // 气泡跟着锚点按钮走（Chromium 的 bubble 会随窗口重锚），不关——它还在等回答。
   if (sessionBubbleOpen.value) void openSessionBubble()
 }
@@ -782,8 +1140,33 @@ onMounted(() => {
       enginePanelOpen.value = false
       if (event.restoreFocus) engineRoot.value?.focus()
     } else if (event.type === 'quick-closed') {
+      const wasOmnibox = omniboxOpen.value
       quickOpen.value = false
+      // 主进程已经收起叠加层（Esc、点页面、失焦）：本地状态跟着清，**不再**回一条 set-omnibox(null)
+      // ——那会把随后可能刚打开的另一个飞窗一起收掉。
+      omniboxOpen.value = false
+      omniboxItems.value = []
+      omniboxSelected.value = -1
+      /**
+       * 主进程主动收起下拉 = 用户"去别处了"（点了页面 / 切了窗口 / 在浮层里按了 Esc）。
+       * 这时地址栏要还原成当前标签的地址——否则刚打的半截字会留在那里假装是个地址
+       * （Chromium 的地址栏失焦还原就是这个语义）。
+       */
+      if (wasOmnibox) {
+        addressDirty.value = false
+        syncAddressFromActive()
+      }
       if (event.restoreFocus) focusQuickAnchor()
+    } else if (event.type === 'omnibox-picked') {
+      pickOmnibox(event.index)
+    } else if (event.type === 'omnibox-scope') {
+      void chooseOmniboxScope(event.scope)
+    } else if (event.type === 'omnibox-forget') {
+      void forgetOmnibox(event.index)
+    } else if (event.type === 'omnibox-clear-request') {
+      void requestOmniboxClear()
+    } else if (event.type === 'omnibox-clear-cancel') {
+      void cancelOmniboxClear()
     } else if (event.type === 'bubble-closed') {
       // 气泡已经收起（用户回答、被别的浮层顶掉、或提示被清除）。不还焦点：
       // 回答完该落到恢复出来的页面/标签上，由主进程的 `select()` 决定焦点。
@@ -1632,7 +2015,7 @@ onBeforeUnmount(() => {
         :disabled="!active"
         @click="run({ type: 'reload' })"
       ><span class="glyph refresh" aria-hidden="true"></span></button>
-      <div class="address-bar">
+      <div ref="addressBar" class="address-bar">
         <input
           ref="addressField"
           v-model="address"
@@ -1640,8 +2023,12 @@ onBeforeUnmount(() => {
           :placeholder="t('输入网址或搜索')"
           autocomplete="off"
           spellcheck="false"
-          @input="addressDirty = true"
-          @blur="syncAddressFromActive"
+          aria-haspopup="listbox"
+          :aria-expanded="omniboxOpen"
+          @input="onAddressInput"
+          @click="openOmnibox"
+          @keydown="onAddressKeydown"
+          @blur="onAddressBlur"
         >
         <!-- 星标在**地址栏内部右端**（Chromium 的 StarView 是 location bar 的 page action）：
              内部页不显示它（Chromium 对 chrome:// 页同样不显示；地址栏是弹性的，隐藏不会改工具栏宽度）。 -->

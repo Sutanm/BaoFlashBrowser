@@ -35,11 +35,32 @@ export type OverlayKind = 'panel' | 'toast' | 'quick' | 'bubble'
  * 为解决"下拉伸进页面区会被页面视图压住"而存在的机制，横条下拉用它才是同一套做法
  * （2026-11-27 反馈）。
  */
-export const QUICK_VIEWS = ['settings', 'history', 'downloads', 'bookmarks', 'bookmark-edit', 'bookmark-editor', 'bookmark-folder', 'tab-search', 'tab-group'] as const
+export const QUICK_VIEWS = ['settings', 'history', 'downloads', 'bookmarks', 'bookmark-edit', 'bookmark-editor', 'bookmark-folder', 'tab-search', 'tab-group', 'omnibox'] as const
 export type QuickView = (typeof QUICK_VIEWS)[number]
 
 export function isQuickView(value: unknown): value is QuickView {
   return typeof value === 'string' && (QUICK_VIEWS as readonly string[]).includes(value)
+}
+
+/**
+ * 地址栏下拉要画什么（`quick` 的 `omnibox` 页）。
+ *
+ * 数据由**外壳**推过来，浮层只负责画：输入焦点必须留在外壳的地址栏里（否则用户打的字会丢），
+ * 所以"取建议、算高亮、决定回车去哪"都在外壳；浮层只回两条"用户点了什么"。
+ */
+export interface OmniboxViewState {
+  items: OmniboxSuggestion[]
+  /** 高亮第几行；`-1` = 没有高亮（此时回车 = 按地址栏里的原文导航）。 */
+  selected: number
+  scope: OmniboxScope
+  /**
+   * 底栏「清除搜索记录」是否处于**确认态**。
+   *
+   * 为什么这个状态在外壳而不在面板：面板是"只画"的纯渲染层，浮层视图重新挂载（换内容页、
+   * 隐藏后再显示）会丢掉组件内状态——实测第二次点击因此变成了"重新进入确认态"，
+   * 看起来像按钮失灵。确认态属于这次交互会话，和选中行、筛选档位一样归外壳。
+   */
+  confirmingClear: boolean
 }
 
 export const overlayChannels = {
@@ -52,6 +73,7 @@ export const overlayChannels = {
 
 /** Bounds in window client coordinates (device-independent pixels). */
 import type { OverlayBounds } from './overlay-geometry'
+import type { OmniboxScope, OmniboxSuggestion } from './omnibox'
 
 export type { OverlayBounds }
 
@@ -76,12 +98,36 @@ export type OverlayEvent =
   | { type: 'bookmarks-requested' }
   // 快捷设置里的「历史记录」入口：外壳先显示临时工具栏按钮，再把飞窗锚到它下面。
   | { type: 'history-requested' }
+  /**
+   * 打开标签搜索（`Ctrl+Shift+A`）。
+   *
+   * 标签栏上那颗按钮 2026-12-07 去掉了（挤在标签栏右端太占地方），键盘入口留在主进程，
+   * 飞窗的锚点与开关仍在外壳那边，所以这里只转一句话。
+   */
+  | { type: 'tab-search-requested' }
   | { type: 'downloads-requested' }
   | { type: 'download-started' }
   | { type: 'download-toolbar'; state: DownloadToolbarState }
   | { type: 'download-completed'; name: string }
   // 气泡里的「更多」：外壳把同一只飞窗换到完整编辑器那一页（锚点仍是星标）。
   | { type: 'bookmark-editor-requested' }
+  /**
+   * 地址栏下拉的数据（`quick` 的 `omnibox` 页）。
+   *
+   * 推送而不是让浮层自己问：输入焦点在外壳，浮层不知道用户打了什么；而 `pull-overlay`
+   * 那条兜底只在文档刚挂载时有用，之后每次按键都得靠这条事件。
+   */
+  | { type: 'omnibox-state'; state: OmniboxViewState }
+  /** 浮层里点了某一行：交给外壳导航或切标签（它才知道当前活动标签）。 */
+  | { type: 'omnibox-picked'; index: number }
+  /** 浮层里点了底栏那颗 chip：外壳负责持久化档位并重新取建议。 */
+  | { type: 'omnibox-scope'; scope: OmniboxScope }
+  /** 下拉里点了某行的 ✕（或 `Shift+Delete`）：外壳负责删数据并重新取建议。 */
+  | { type: 'omnibox-forget'; index: number }
+  /** 底栏「清除搜索记录」：外壳负责在"进入确认态 / 真的清除"之间切换。 */
+  | { type: 'omnibox-clear-request' }
+  /** 底栏取消确认。 */
+  | { type: 'omnibox-clear-cancel' }
   | { type: 'quick-closed'; restoreFocus: boolean }
   | { type: 'toast-closed' }
   /** 飞窗被隐藏（视图 detach）：让它暂停动画/定时器，等下次打开再恢复。 */
@@ -104,6 +150,24 @@ export type OverlayCommand =
   | { type: 'close-panel'; restoreFocus: boolean }
   /** 齿轮快捷设置（M2）：飞窗永远在窗口内，主进程按内容区夹取。 */
   | { type: 'set-quick'; bounds: OverlayBounds | null; view?: QuickView; target?: string }
+  /**
+   * Shell only. 地址栏下拉：非空即显示/更新（`bounds` 一变就重排），null 收起。
+   *
+   * 为什么不是 `set-quick`：它有一条"同一页重复下发时**保留旧高度**"的规则（防测量自激），
+   * 而地址栏下拉的高度必须跟着行数变（0 行和 8 行差一整屏）。所以另开一条命令，
+   * 把"内容 + 位置"一次下发，省掉"先开窗再推数据"的时序问题。
+   */
+  | { type: 'set-omnibox'; bounds: OverlayBounds | null; state?: OmniboxViewState }
+  /** Quick(omnibox) only. 点中了第几行。 */
+  | { type: 'omnibox-pick'; index: number }
+  /** Quick(omnibox) only. 点了底栏 chip。 */
+  | { type: 'omnibox-scope'; scope: OmniboxScope }
+  /** Quick(omnibox) only. 点了某行的 ✕ / 按了 `Shift+Delete`。 */
+  | { type: 'omnibox-forget'; index: number }
+  /** Quick(omnibox) only. 底栏「清除搜索记录」被点了（确认态由外壳推进）。 */
+  | { type: 'omnibox-clear-request' }
+  /** Quick(omnibox) only. 取消确认。 */
+  | { type: 'omnibox-clear-cancel' }
   | { type: 'resize-quick'; height: number; view: QuickView }
   | { type: 'close-quick'; restoreFocus: boolean }
   /**
@@ -161,6 +225,18 @@ export interface OverlayBridge {
   closePanel(restoreFocus?: boolean): Promise<boolean>
   /** Shell only. 齿轮飞窗的开/合与尺寸（复用同一套 WCV 机制）。`view` 换内容页不换视图。 */
   setQuick(bounds: OverlayBounds | null, view?: QuickView, target?: string): Promise<boolean>
+  /** Shell only. 地址栏下拉（内容 + 位置一次下发）；`bounds=null` 收起。 */
+  setOmnibox(bounds: OverlayBounds | null, state?: OmniboxViewState): Promise<boolean>
+  /** Quick(omnibox) only. 点中第 `index` 行（外壳负责导航/切标签）。 */
+  pickOmnibox(index: number): Promise<boolean>
+  /** Quick(omnibox) only. 切底栏筛选档位（外壳负责持久化并重新取建议）。 */
+  chooseOmniboxScope(scope: OmniboxScope): Promise<boolean>
+  /** Quick(omnibox) only. 删掉第 `index` 行的来源数据（只有历史行可删）。 */
+  forgetOmnibox(index: number): Promise<boolean>
+  /** Quick(omnibox) only. 底栏「清除搜索记录」：外壳决定这是"进入确认"还是"真的清空"。 */
+  requestOmniboxClear(): Promise<boolean>
+  /** Quick(omnibox) only. 取消清除确认。 */
+  cancelOmniboxClear(): Promise<boolean>
   /** Quick only. 飞窗里点了「收藏夹」：请外壳在星标下重新展开。 */
   openBookmarks(): Promise<boolean>
   /** Quick only. 请求外壳显示临时历史按钮并打开历史飞窗。 */

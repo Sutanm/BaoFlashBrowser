@@ -5,7 +5,9 @@ import { browserChannels } from '../shared/browser'
 import type { BrowserState } from '../shared/browser'
 import { OVERLAY_QUERY, isQuickView, overlayChannels } from '../shared/overlay'
 import { OVERLAY_GUTTER_BOTTOM, clampBelow, clampBounds, insideCard } from '../shared/overlay-geometry'
-import type { OverlayBounds, OverlayEvent, OverlayKind, QuickView } from '../shared/overlay'
+import type { OmniboxViewState, OverlayBounds, OverlayEvent, OverlayKind, QuickView } from '../shared/overlay'
+import { isOmniboxScope } from '../shared/omnibox'
+import type { OmniboxSuggestion } from '../shared/omnibox'
 import type { PrewarmMode } from '../shared/settings'
 import { beginOpen, markContent, markVisible, readSamples, resetSamples, summarize } from './overlay-metrics'
 import { getShellSession } from './sessions'
@@ -23,6 +25,8 @@ interface HostedView {
   target?: string
   /** 崩溃恢复气泡要报出的可恢复标签数（`kind === 'bubble'` 时有效）。 */
   tabs?: number
+  /** 地址栏下拉当前内容（`quick.omnibox` 时有效）：`pull-overlay` 与重开时要补发。 */
+  omnibox?: OmniboxViewState
 }
 
 /** 浮层长任务阈值（毫秒）：超过就当"浮层里放了重活"。 */
@@ -73,6 +77,50 @@ function readBounds(value: unknown): OverlayBounds | undefined {
 
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 4096
+}
+
+/** 下拉最多接受几行：与 `OMNIBOX_MAX_LIMIT` 同一档（主进程不信任渲染层传的行数）。 */
+const OMNIBOX_MAX_ITEMS = 20
+
+/**
+ * 校验外壳推来的地址栏下拉内容。
+ *
+ * 逐字段收紧（行数上限、URL/标题必须是字符串、`selected` 落在合法区间）：外壳是我们自己的
+ * 代码，但 IPC 值一律当不可信处理——这是这个仓库所有通道的共同约定（见 `readBounds`）。
+ * 校验失败返回 `undefined`，调用方按"这条命令不合法"处理，绝不半截状态地画出去。
+ */
+function readOmniboxState(value: unknown): OmniboxViewState | undefined {
+  if (!isRecord(value)) return
+  if (!Array.isArray(value.items) || value.items.length > OMNIBOX_MAX_ITEMS) return
+  const scope = value.scope
+  if (!isOmniboxScope(scope)) return
+  const items: OmniboxSuggestion[] = []
+  for (const raw of value.items) {
+    if (!isRecord(raw)) return
+    if (typeof raw.url !== 'string' || raw.url.length === 0 || raw.url.length > 8192) return
+    if (typeof raw.title !== 'string') return
+    if (raw.source !== 'history' && raw.source !== 'bookmark' && raw.source !== 'tab') return
+    if (raw.tabId !== undefined && !isFiniteNumber(raw.tabId)) return
+    if (raw.favicon !== undefined && typeof raw.favicon !== 'string') return
+    if (raw.deletable !== undefined && typeof raw.deletable !== 'boolean') return
+    items.push({
+      source: raw.source,
+      url: raw.url,
+      title: raw.title,
+      ...(raw.favicon ? { favicon: raw.favicon } : {}),
+      ...(isFiniteNumber(raw.tabId) ? { tabId: raw.tabId } : {}),
+      // `deletable` 必须一起带过去：这个校验函数是"重建对象"，漏一个字段就等于把功能悄悄关掉
+      // （2026-12-07 实测：✕ 不出现，因为校验时把标记丢了）。
+      ...(raw.deletable === true ? { deletable: true } : {})
+    })
+  }
+  const selected = Number(value.selected)
+  if (!isFiniteNumber(selected)) return
+  const index = Math.trunc(selected)
+  if (index < -1 || index >= Math.max(1, items.length)) return
+  // 确认态是布尔：缺省按 false（老版本外壳不带这个字段时不能把按钮卡在"确认？"上）。
+  const confirmingClear = value.confirmingClear === true
+  return { items, selected: index, scope, confirmingClear }
 }
 
 /**
@@ -148,6 +196,11 @@ export function createShellOverlays(
     'resize-bubble', 'close-bubble',
     // 飞窗里的「收藏夹」入口同样由浮层文档发起（它不知道该把飞窗挂到哪个按钮下）。
     'open-bookmarks', 'open-history', 'open-downloads',
+    // 地址栏下拉里的点击同样由浮层文档发起：导航/切标签/持久化筛选都要外壳来做。
+    'omnibox-pick', 'omnibox-scope',
+    // 下拉里的删除（✕ / Shift+Delete）与「清除搜索记录」：数据在主进程，但"要不要重取"
+    // 与确认态在外壳，所以同样是转一句话。
+    'omnibox-forget', 'omnibox-clear-request', 'omnibox-clear-cancel',
     // 气泡里的「更多」：同上，锚点与换页都在外壳那边。
     'open-bookmark-editor'
   ])
@@ -162,6 +215,7 @@ export function createShellOverlays(
     item.kind = undefined
     item.quick = undefined
     item.tabs = undefined
+    item.omnibox = undefined
     shownKind = undefined
     shownQuick = undefined
     shownTarget = undefined
@@ -341,12 +395,20 @@ export function createShellOverlays(
     if (kind !== 'toast' && (!alreadyVisible || reopened)) {
       // 后台窗口不抢前台（与 browser-window 的 focusContents 同一合同）：
       // 自动化或窗口被盖住时，打开飞窗不应该把窗口拉到前台。
-      if (window.isFocused()) item.view.webContents.focus()
+      //
+      // 地址栏下拉是**例外**：输入焦点必须留在外壳的地址栏里（用户在打字），
+      // 浮层只是被动展示的一列候选；抢走焦点会让下一次按键直接丢掉。
+      const keepsShellFocus = kind === 'quick' && nextQuick === 'omnibox'
+      if (window.isFocused() && !keepsShellFocus) item.view.webContents.focus()
       // 打开时把当前主题一起带上：叠加层是常驻文档，只靠推送会因为「文档还没订阅」而漏。
       const theme = currentTheme()
       if (kind === 'panel') send(item.view.webContents, { type: 'panel-opened', theme })
       else if (kind === 'quick') {
         send(item.view.webContents, { type: 'quick-opened', theme, view: nextQuick ?? 'settings', target: nextTarget })
+        // 地址栏下拉的数据跟着开门一起补：`quick-opened` 只说明"画哪一页"。
+        if (nextQuick === 'omnibox' && item.omnibox) {
+          send(item.view.webContents, { type: 'omnibox-state', state: item.omnibox })
+        }
       }
       else if (kind === 'bubble') send(item.view.webContents, { type: 'bubble-opened', theme, tabs: item.tabs ?? 0 })
     }
@@ -635,6 +697,10 @@ export function createShellOverlays(
           send(live.view.webContents, {
             type: 'quick-opened', theme: currentTheme(), view: live.quick ?? 'settings', target: live.target
           })
+          // 地址栏下拉：数据与"画哪一页"分两条事件，漏掉的话视图亮着但一行候选都没有。
+          if (live.quick === 'omnibox' && live.omnibox) {
+            send(live.view.webContents, { type: 'omnibox-state', state: live.omnibox })
+          }
         }
         return true
       }
@@ -668,6 +734,65 @@ export function createShellOverlays(
           return true
         }
         return showOverlay('quick', bounds, quick, target)
+      }
+      /**
+       * 地址栏下拉（内容 + 位置一次下发）。
+       *
+       * 与 `set-quick` 分开是因为它有一条"同一页重复下发保留旧高度"的规则（防测量自激），
+       * 而地址栏下拉的高度必须跟行数走。这里每次都按外壳给的高度重排，视图已经在显示时
+       * 再显式补一条数据事件——`sync()` 只在"刚显示/换内容"时发 `*-opened`。
+       */
+      case 'set-omnibox': {
+        if (role !== 'shell') return false
+        if (value.bounds === null) {
+          if (flyout?.kind === 'quick') hide(flyout)
+          return true
+        }
+        const bounds = readBounds(value.bounds)
+        if (!bounds) return false
+        const state = readOmniboxState(value.state)
+        if (!state) return false
+        const item = host()
+        if (!item) return false
+        const wasVisible = item.kind === 'quick' && item.quick === 'omnibox' && item.view.getVisible()
+        item.omnibox = state
+        if (!showOverlay('quick', bounds, 'omnibox')) return false
+        if (wasVisible && item.ready && item.view.getVisible()) {
+          send(item.view.webContents, { type: 'omnibox-state', state })
+        }
+        return true
+      }
+      /** 下拉里点中一行：转给外壳（导航还是切标签，只有它知道当前活动标签）。 */
+      case 'omnibox-pick': {
+        if (role !== 'quick' || flyout?.kind !== 'quick' || flyout.quick !== 'omnibox' || !flyout.bounds) return false
+        if (!isFiniteNumber(value.index) || value.index < 0) return false
+        sendToShell({ type: 'omnibox-picked', index: Math.trunc(value.index) })
+        return true
+      }
+      /** 底栏 chip：档位存哪、要不要重新取建议，都是外壳的事。 */
+      case 'omnibox-scope': {
+        if (role !== 'quick' || flyout?.kind !== 'quick' || flyout.quick !== 'omnibox' || !flyout.bounds) return false
+        if (!isOmniboxScope(value.scope)) return false
+        sendToShell({ type: 'omnibox-scope', scope: value.scope })
+        return true
+      }
+      /** 删掉某一行：外壳去删数据并重取（主进程这里只转发，不自己改建议列表）。 */
+      case 'omnibox-forget': {
+        if (role !== 'quick' || flyout?.kind !== 'quick' || flyout.quick !== 'omnibox' || !flyout.bounds) return false
+        if (!isFiniteNumber(value.index) || value.index < 0) return false
+        sendToShell({ type: 'omnibox-forget', index: Math.trunc(value.index) })
+        return true
+      }
+      /** 「清除搜索记录」：确认态由外壳推进（见 `OmniboxViewState.confirmingClear`）。 */
+      case 'omnibox-clear-request': {
+        if (role !== 'quick' || flyout?.kind !== 'quick' || flyout.quick !== 'omnibox' || !flyout.bounds) return false
+        sendToShell({ type: 'omnibox-clear-request' })
+        return true
+      }
+      case 'omnibox-clear-cancel': {
+        if (role !== 'quick' || flyout?.kind !== 'quick' || flyout.quick !== 'omnibox' || !flyout.bounds) return false
+        sendToShell({ type: 'omnibox-clear-cancel' })
+        return true
       }
       /**
        * 飞窗里的「收藏夹」入口：外壳负责锚点（它才知道星标按钮在哪），

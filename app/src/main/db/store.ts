@@ -611,6 +611,58 @@ export function queryHistory(db: Database, input: HistoryQuery = {}): HistoryQue
   }
 }
 
+/** 地址栏建议用的一行历史（比 `HistoryEntry` 少一半字段：下拉只要"画一行 + 排序"）。 */
+export interface HistorySuggestionRow {
+  url: string
+  title: string
+  favicon?: string
+  /** 用户**自己敲过**这个地址的次数（Chromium 的 `typed_count`）。 */
+  typedCount: number
+  visitCount: number
+  lastVisitedAt: number
+}
+
+/**
+ * 地址栏建议的历史候选。
+ *
+ * 与 `queryHistory()` 的区别是**聚合口径**：历史页按「URL × 本地自然日」一行（删除要整行语义），
+ * 而地址栏要的是"这个网址一共来过几次"——同一个网址今天来过、昨天来过，在下拉里都只该出现一行。
+ * 所以这里直接读 `history_urls` 的聚合列，不做 visit 级分组。
+ *
+ * 排序放在 SQL 里只做粗排（`typed_count → visit_count → last_visit_at`），最终次序由
+ * `shared/omnibox.ts` 的 `rankOmnibox()` 按输入重新算：这里取 `limit` 倍的行数，就是为了
+ * 让"标题命中"的那些候选有机会在 JS 层翻上来（SQL 的 LIKE 只负责把无关行筛掉）。
+ */
+export function queryHistorySuggestions(
+  db: Database,
+  input: { text?: string; limit?: number } = {}
+): HistorySuggestionRow[] {
+  const limit = Math.max(1, Math.min(120, Math.trunc(Number(input.limit) || 24)))
+  const text = typeof input.text === 'string' ? input.text.trim().slice(0, 256) : ''
+  // 与 `queryHistory()` 同一套转义：`%` / `_` / `\` 都是 LIKE 的通配符，不能当字面量放过。
+  const pattern = `%${text.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
+  const rows = db.all(
+    `SELECT u.url, u.title, u.favicon, u.typed_count, u.visit_count, u.last_visit_at
+     FROM history_urls u
+     WHERE u.visit_count > 0
+       AND (? = '' OR u.title LIKE ? ESCAPE '\\' OR u.url LIKE ? ESCAPE '\\')
+     ORDER BY u.typed_count DESC, u.visit_count DESC, u.last_visit_at DESC
+     LIMIT ?`,
+    text,
+    pattern,
+    pattern,
+    limit
+  )
+  return rows.map((row) => ({
+    url: String(row.url ?? ''),
+    title: String(row.title ?? '') || String(row.url ?? ''),
+    ...(typeof row.favicon === 'string' && row.favicon ? { favicon: row.favicon } : {}),
+    typedCount: Number(row.typed_count) || 0,
+    visitCount: Number(row.visit_count) || 0,
+    lastVisitedAt: Number(row.last_visit_at) || 0
+  }))
+}
+
 /**
  * 给本页的行补上它代表的全部 visit id（删除要用）。
  *
@@ -686,6 +738,28 @@ export function clearHistory(db: Database): void {
   db.transaction(() => {
     db.run('DELETE FROM history_visits')
     db.run('DELETE FROM history_urls')
+  })
+}
+
+/**
+ * 按**网址**删掉它在历史里的全部访问（地址栏下拉的「删除这一条」）。
+ *
+ * 为什么按 URL 而不是按 visit id：下拉里一行就是"这个网址"，用户点 ✕ 的意思是这个网址
+ * 以后别再建议了——只删最近一次 visit 的话，它下一次访问又会冒出来。Chromium 的
+ * `AutocompleteMatch::deletable` 走的也是"删这个 URL 的历史"。
+ *
+ * 返回被删掉的 URL（不存在时返回 `undefined`），调用方据此判断"是不是白点了一下"。
+ */
+export function removeHistoryUrl(db: Database, url: string): string | undefined {
+  const cleanUrl = url.trim().slice(0, 8_192)
+  if (!cleanUrl) return undefined
+  return db.transaction(() => {
+    const row = db.get('SELECT id FROM history_urls WHERE url = ?', cleanUrl)
+    const urlId = Number(row?.id)
+    if (!Number.isInteger(urlId) || urlId <= 0) return undefined
+    db.run('DELETE FROM history_visits WHERE url_id = ?', urlId)
+    db.run('DELETE FROM history_urls WHERE id = ?', urlId)
+    return cleanUrl
   })
 }
 

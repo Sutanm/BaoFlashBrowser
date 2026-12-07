@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { QuickView } from '../shared/overlay'
+import type { OmniboxViewState, QuickView } from '../shared/overlay'
 import { OVERLAY_GUTTER_BOTTOM, OVERLAY_GUTTER_X } from '../shared/overlay-geometry'
 import { useBrowserStore } from './stores/browser'
 import { applyShellTheme } from './theme'
@@ -21,6 +21,7 @@ const QuickSettings = defineAsyncComponent(() => import('./QuickSettings.vue'))
 const HistoryPanel = defineAsyncComponent(() => import('./HistoryPanel.vue'))
 const DownloadsPanel = defineAsyncComponent(() => import('./DownloadsPanel.vue'))
 const TabSearchPanel = defineAsyncComponent(() => import('./TabSearchPanel.vue'))
+const OmniboxPanel = defineAsyncComponent(() => import('./OmniboxPanel.vue'))
 const TabGroupPanel = defineAsyncComponent(() => import('./TabGroupPanel.vue'))
 const BookmarksPanel = defineAsyncComponent(() => import('./BookmarksPanel.vue'))
 const BookmarkEditPanel = defineAsyncComponent(() => import('./BookmarkEditPanel.vue'))
@@ -35,6 +36,13 @@ const view = ref<QuickView>('settings')
 const target = ref<string>()
 /** 崩溃恢复气泡的可恢复标签数（`bubble-opened` 带过来）。 */
 const bubbleTabs = ref(0)
+/**
+ * 地址栏下拉的内容。
+ *
+ * 与其它页不同，它**不自己取数据**：输入焦点在外壳的地址栏里，只有外壳知道用户打了什么。
+ * 这里只保管主进程推过来的那一份（`omnibox-state`）。
+ */
+const omniState = ref<OmniboxViewState>({ items: [], selected: -1, scope: 'all', confirmingClear: false })
 /** toast 文本存在宿主里：toast 组件是异步挂载的，事件可能先于挂载到达。 */
 const toastText = ref('')
 /** 是否正在显示；隐藏时暂停 CSS 动画与日晷的时钟动画（视图 detach 后页面仍是 visible）。 */
@@ -126,6 +134,9 @@ onMounted(() => {
       kind.value = 'toast'
       active.value = true
       markOpening()
+    } else if (event.type === 'omnibox-state') {
+      // 数据事件可能在 `quick-opened` 前后到达（换页时先发视图、再发数据），只更新内容不动显隐。
+      omniState.value = event.state
     } else if (event.type === 'panel-closed' || event.type === 'quick-closed' ||
                event.type === 'bubble-closed' || event.type === 'toast-closed' ||
                event.type === 'overlay-hidden') {
@@ -159,6 +170,11 @@ onBeforeUnmount(() => {
   </div>
   <DownloadsPanel v-if="active && quickShown && view === 'downloads'" />
   <TabSearchPanel v-if="active && quickShown && view === 'tab-search'" />
+  <!--
+    地址栏下拉：`v-if` 而不是 `v-show`——它的行数每次按键都变，常驻挂载没有收益；
+    而且它不抢焦点，重新挂载不存在"焦点丢失"问题。
+  -->
+  <OmniboxPanel v-if="active && quickShown && view === 'omnibox'" :state="omniState" />
   <TabGroupPanel v-if="active && quickShown && view === 'tab-group' && target" :key="target" :group-id="target" />
   <div v-show="quickShown && view === 'bookmark-edit'" class="overlay-slot">
     <BookmarkEditPanel :paused="!active || view !== 'bookmark-edit'" />

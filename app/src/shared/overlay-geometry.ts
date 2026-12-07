@@ -120,6 +120,28 @@ export function panelBounds(anchor: FlyoutAnchor, cardHeight: number): OverlayBo
 }
 
 /**
+ * 地址栏下拉的初始 bounds。
+ *
+ * 与飞窗的区别只有一条：飞窗是**右缘对齐触发按钮**，而地址栏下拉要**左右缘都对齐地址栏**
+ * （Chromium/Edge 的 omnibox 弹窗就是地址栏那一整块的正下方，宽窄与地址栏一致）。
+ * 所以这里不套 `flyoutBounds()`，直接按锚点矩形的左缘与宽度算，只保留同一套投影边距。
+ *
+ * 顶边同样贴锚点下沿：中间不留缝，否则地址栏与下拉之间会露出一条页面。
+ */
+export function addressDropdownBounds(
+  anchor: { left: number; bottom: number; width: number },
+  cardHeight: number
+): OverlayBounds {
+  const cardWidth = Math.max(0, Math.round(anchor.width))
+  return {
+    x: Math.max(0, Math.round(anchor.left) - OVERLAY_GUTTER_X),
+    y: Math.max(0, Math.round(anchor.bottom)),
+    width: cardWidth + 2 * OVERLAY_GUTTER_X,
+    height: Math.max(0, Math.round(cardHeight)) + OVERLAY_GUTTER_BOTTOM
+  }
+}
+
+/**
  * 视图里属于**卡片**的那块（其余是透明投影边距）。
  *
  * 主进程用它做命中判定：落在卡片外的鼠标事件要转发给页面，不能凭空吞掉

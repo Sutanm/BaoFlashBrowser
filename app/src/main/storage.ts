@@ -12,9 +12,10 @@ import type { StoredDownload } from './db/downloads'
 import {
   addBookmark, clearBookmarks, clearEngineRules, clearSession, deleteBookmark, deleteRule, importBookmarks, moveBookmark, openStore,
   readBookmarks, renameBookmark, resetSettings, updateBookmark, updateBookmarkUrl, writeBookmarksExpanded, writeRule, writeSession, writeSessionExit, writeSetting,
-  clearHistory, historyUrlForVisit, queryHistory, recordHistoryVisit, removeHistoryVisits, updateHistoryFavicon, updateHistoryTitle
+  clearHistory, historyUrlForVisit, queryHistory, queryHistorySuggestions, recordHistoryVisit,
+  removeHistoryUrl, removeHistoryVisits, updateHistoryFavicon, updateHistoryTitle
 } from './db/store'
-import type { AddBookmarkInput, OpenedStore, SessionExitState } from './db/store'
+import type { AddBookmarkInput, HistorySuggestionRow, OpenedStore, SessionExitState } from './db/store'
 import { parseBookmarksHtml } from '../shared/bookmark-import'
 import type { ParsedBookmarks } from '../shared/bookmark-import'
 import { toDatabaseError } from './db/sqlite'
@@ -359,10 +360,21 @@ export function clearSessionData(): boolean {
   }
 }
 
-export function recordHistoryVisitData(url: string, title = '', visitedAt = Date.now()): number | undefined {
+/**
+ * 记一次已提交成功的网页导航。
+ *
+ * `typed` = 这次导航是用户**在地址栏/realbox 里自己敲的**（Chromium 的 `typed_count`）：
+ * 地址栏建议的排序靠它区分"我常去的地方"和"我随手点过的地方"，不记的话下拉永远只有时间序。
+ */
+export function recordHistoryVisitData(
+  url: string,
+  title = '',
+  visitedAt = Date.now(),
+  typed = false
+): number | undefined {
   if (!store) return undefined
   try {
-    return recordHistoryVisit(store.db, url, title, visitedAt)
+    return recordHistoryVisit(store.db, url, title, visitedAt, typed)
   } catch (error) {
     console.error('[storage] 历史访问写入失败。', error)
     return undefined
@@ -401,6 +413,24 @@ export function queryHistoryData(input: HistoryQuery = {}): HistoryQueryResult {
   }
 }
 
+/**
+ * 地址栏建议的历史候选（聚合口径，见 `queryHistorySuggestions()`）。
+ *
+ * 读失败不抛：下拉里少几行历史是小事，让它把整个建议通道拖垮才是大事——所以失败即空数组，
+ * 收藏夹与标签页的候选仍然照常返回。
+ */
+export function queryHistorySuggestionsData(
+  input: { text?: string; limit?: number } = {}
+): HistorySuggestionRow[] {
+  if (!store) return []
+  try {
+    return queryHistorySuggestions(store.db, input)
+  } catch (error) {
+    console.error('[storage] 地址栏建议读取失败。', error)
+    return []
+  }
+}
+
 export function removeHistoryVisitsData(ids: readonly number[]): boolean {
   if (!store) return false
   try {
@@ -418,6 +448,22 @@ export function clearHistoryData(): boolean {
     return true
   } catch (error) {
     console.error('[storage] 历史记录清除失败。', error)
+    return false
+  }
+}
+
+/**
+ * 按网址删掉它在历史里的全部访问（地址栏下拉的「删除这一条」）。
+ *
+ * 与 `removeHistoryVisitsData()` 的区别只在入口：那个按 visit id 删（历史页按行删，
+ * 一行 = 一个 URL 的某一天），这里按 URL 删（下拉里一行 = 这个网址本身）。
+ */
+export function removeHistoryUrlData(url: string): boolean {
+  if (!store) return false
+  try {
+    return removeHistoryUrl(store.db, url) !== undefined
+  } catch (error) {
+    console.error('[storage] 历史记录删除失败。', error)
     return false
   }
 }

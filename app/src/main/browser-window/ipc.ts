@@ -19,6 +19,8 @@ import { favoritesChannels } from '../../shared/favorites'
 import type { FavoritesCommand } from '../../shared/favorites'
 import { historyChannels } from '../../shared/history'
 import type { HistoryQuery } from '../../shared/history'
+import { omniboxChannels } from '../../shared/omnibox'
+import type { OmniboxQuery } from '../../shared/omnibox'
 import { downloadChannels, EMPTY_DOWNLOAD_TOOLBAR } from '../../shared/downloads'
 import {
   chooseResumableDownload, controlDownload, downloadSourcePage, downloadToolbarState, listDownloads,
@@ -363,6 +365,42 @@ export function registerBrowserIpc(): void {
     if (confirmClear !== undefined && typeof confirmClear !== 'boolean') return false
     setImmediate(() => { if (controller.isAlive()) controller.openHistoryPage(confirmClear) })
     return true
+  })
+
+  /**
+   * 地址栏建议（omnibox）：外壳每次按键一次，**不进能力层**。
+   *
+   * 只读、无副作用、也不产生审计价值；拒绝时回空数组而不是报错——下拉空着能继续打字，
+   * 报错反而会打断输入。发送者身份由 `omniboxSender()` 判定（外壳主帧，不含叠加层文档）。
+   */
+  ipcMain.handle(omniboxChannels.suggest, (event, input: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.omniboxSender(event)) return []
+    const record = input && typeof input === 'object' ? input as OmniboxQuery : {}
+    return controller.suggestOmnibox({
+      text: typeof record.text === 'string' ? record.text : '',
+      scope: record.scope,
+      limit: typeof record.limit === 'number' ? record.limit : undefined
+    })
+  })
+
+  /**
+   * 删掉下拉里某一条（✕ / `Shift+Delete`），以及底栏的「清除搜索记录」。
+   *
+   * 与 `suggest` 同一条通道、同一个发送者校验：这两个动作只碰**建议数据**（历史表），
+   * 不动标签、不动导航。渲染层只能传一个 URL 字符串，主进程按库里的精确 URL 匹配，
+   * 不认"任意 URL"（同 `history:open` 的口径）。
+   */
+  ipcMain.handle(omniboxChannels.forget, (event, url: unknown) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.omniboxSender(event)) return false
+    if (typeof url !== 'string' || url.length === 0 || url.length > 8_192) return false
+    return controller.forgetOmniboxSuggestion(url)
+  })
+  ipcMain.handle(omniboxChannels.clear, (event) => {
+    const controller = controllerFor(event)
+    if (!controller || !controller.omniboxSender(event)) return false
+    return controller.clearOmniboxSuggestions()
   })
 
   /**

@@ -68,6 +68,23 @@ export function faviconProjection(): Record<string, string> {
   return out
 }
 
+/**
+ * 某个地址所在站点的图标（拿不到返回 `undefined`）。
+ *
+ * 地址栏下拉用它给**收藏夹**建议补图标：书签表里不存图标（`bookmarks` 没有 favicon 列），
+ * 站点级那份就在 `originFavicons` —— 也就是 `faviconProjection()` 的来源。2026-12-07 用户
+ * 反馈「收藏夹搜索怎么没有 favicon」就是这么来的：历史行自带 `history_urls.favicon`，
+ * 书签行当时什么都没带，于是同一个网址从历史进来有图标、从收藏进来是个空图标槽。
+ */
+export function faviconForUrl(url: string): string | undefined {
+  try {
+    const origin = new URL(url).origin
+    return origin && origin !== 'null' ? originFavicons.get(origin) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function createWindowFavicons(
   pageSession: Session,
   publish: () => void,

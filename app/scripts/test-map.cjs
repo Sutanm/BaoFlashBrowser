@@ -60,17 +60,27 @@ const RULES = [
       /^src\/renderer\/BookmarksPanel\.vue$/,
       /^src\/renderer\/BookmarkEditPanel\.vue$/,
       /^src\/renderer\/BookmarkEditorPanel\.vue$/,
+      /^src\/renderer\/OmniboxPanel\.vue$/,
       /^src\/renderer\/ShellOverlay\.vue$/
     ],
     tests: ['overlay-prewarm-hidden', 'overlay-prewarm-policy', 'quick-settings', 'bookmarks', 'bookmark-bar',
-      'favorites', 'history', 'downloads', 'toolbar-pins', 'theme', 'engine', 'shell-crash-heal']
+      'favorites', 'history', 'downloads', 'toolbar-pins', 'theme', 'engine', 'shell-crash-heal', 'omnibox']
   },
   {
     // 外壳 UI 主体（标签栏/工具栏/地址栏/飞窗入口）。
     match: [/^src\/renderer\/App\.vue$/, /^src\/renderer\/ShellIcon\.vue$/],
     tests: ['tabs', 'tab-ops', 'tearoff', 'quick-settings', 'bookmarks', 'bookmark-bar', 'favorites', 'favicon', 'engine',
       'theme', 'titlebar', 'newtab', 'internal-page', 'input', 'downloads', 'toolbar-pins', 'overlay-prewarm-hidden',
-      'overlay-prewarm-policy']
+      'overlay-prewarm-policy', 'omnibox']
+  },
+  {
+    // 地址栏建议（omnibox）：纯排序逻辑 + 历史候选查询 + 建议通道。
+    match: [
+      /^src\/shared\/omnibox\.ts$/,
+      /^src\/main\/browser-window\/ipc\.ts$/,
+      /^src\/renderer\/OmniboxPanel\.vue$/
+    ],
+    tests: ['omnibox', 'history', 'newtab', 'tabs']
   },
   {
     // 页面视图生命周期 + 标签拖拽。
@@ -186,7 +196,9 @@ const RULES = [
   },
   {
     // 样式：配色/间距类断言分布在这几个用例里。
-    match: [/^src\/renderer\/[^/]*\.css$/],
+    // `shared/shell-tokens.ts`（Fluent token → CSS 变量）也归这条：改了它，配色类断言
+    // 与内部页首帧都跟着变。`brand-tokens` 是单元层，不在冒烟清单里，但这条映射只管冒烟。
+    match: [/^src\/renderer\/[^/]*\.css$/, /^src\/shared\/shell-tokens\.ts$/],
     tests: ['theme', 'titlebar', 'newtab', 'internal-page', 'quick-settings', 'bookmarks']
   },
   {

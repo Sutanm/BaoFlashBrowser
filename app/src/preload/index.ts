@@ -7,6 +7,7 @@ import type { OverlayBridge, OverlayCommand, OverlayEvent } from '../shared/over
 import { heartbeatChannels } from '../shared/heartbeat'
 import type { RuntimeVersions } from '../shared/runtime'
 import type { HistoryBridge } from '../shared/history'
+import type { OmniboxBridge } from '../shared/omnibox'
 import { downloadChannels } from '../shared/downloads'
 import type { DownloadsBridge } from '../shared/downloads'
 
@@ -16,6 +17,17 @@ const historyChannels = {
   query: 'history:query', remove: 'history:remove', clear: 'history:clear',
   open: 'history:open', openPage: 'history:open-page'
 } as const
+
+/**
+ * 地址栏建议通道（下一个键一次）。
+ *
+ * 与 `historyChannels` 同样**手抄**字面量而不是 import 共享值：见上面那条，preload 是
+ * sandbox 单文件，任何跨模块引用都会让 Rollup 拆 chunk 从而整条桥失效。
+ */
+const omniboxSuggestChannel = 'omnibox:suggest'
+/** 下拉里删一条 / 清空全部：与 `suggest` 同一条桥，理由同上（单文件、字面量）。 */
+const omniboxForgetChannel = 'omnibox:forget'
+const omniboxClearChannel = 'omnibox:clear'
 
 /**
  * 心跳回执：**必须在渲染线程上同步发回**。
@@ -98,6 +110,12 @@ const overlay: OverlayBridge = {
   resizePanel: (height) => runOverlay({ type: 'resize-panel', height }),
   closePanel: (restoreFocus = true) => runOverlay({ type: 'close-panel', restoreFocus }),
   setQuick: (bounds, view, target) => runOverlay({ type: 'set-quick', bounds, view, target }),
+  setOmnibox: (bounds, state) => runOverlay({ type: 'set-omnibox', bounds, state }),
+  pickOmnibox: (index) => runOverlay({ type: 'omnibox-pick', index }),
+  chooseOmniboxScope: (scope) => runOverlay({ type: 'omnibox-scope', scope }),
+  forgetOmnibox: (index) => runOverlay({ type: 'omnibox-forget', index }),
+  requestOmniboxClear: () => runOverlay({ type: 'omnibox-clear-request' }),
+  cancelOmniboxClear: () => runOverlay({ type: 'omnibox-clear-cancel' }),
   resizeQuick: (height, view) => runOverlay({ type: 'resize-quick', height, view }),
   openBookmarks: () => runOverlay({ type: 'open-bookmarks' }),
   openHistory: () => runOverlay({ type: 'open-history' }),
@@ -132,6 +150,12 @@ const history: HistoryBridge = {
   openPage: (confirmClear) => ipcRenderer.invoke(historyChannels.openPage, confirmClear)
 }
 
+const omnibox: OmniboxBridge = {
+  suggest: (query) => ipcRenderer.invoke(omniboxSuggestChannel, query),
+  forget: (url) => ipcRenderer.invoke(omniboxForgetChannel, url),
+  clear: () => ipcRenderer.invoke(omniboxClearChannel)
+}
+
 const downloads: DownloadsBridge = {
   toolbar: () => ipcRenderer.invoke(downloadChannels.toolbar),
   list: () => ipcRenderer.invoke(downloadChannels.list),
@@ -152,4 +176,5 @@ contextBridge.exposeInMainWorld('baoWindowControl', windowControl)
 contextBridge.exposeInMainWorld('baoBrowser', browser)
 contextBridge.exposeInMainWorld('baoOverlay', overlay)
 contextBridge.exposeInMainWorld('baoHistory', history)
+contextBridge.exposeInMainWorld('baoOmnibox', omnibox)
 contextBridge.exposeInMainWorld('baoDownloads', downloads)

@@ -7,7 +7,9 @@ import {
   historyUrlForVisit,
   openStore,
   queryHistory,
+  queryHistorySuggestions,
   recordHistoryVisit,
+  removeHistoryUrl,
   removeHistoryVisits,
   updateHistoryFavicon,
   updateHistoryTitle
@@ -156,5 +158,78 @@ describe('历史记录存储（历史表始于 schema v4，当前 v5）', () => 
     clearHistory(store.db)
     expect(queryHistory(store.db).entries).toEqual([])
     expect(() => recordHistoryVisit(store.db, 'https://again.example/', '再来')).not.toThrow()
+  })
+})
+
+/**
+ * 地址栏建议的候选查询（2026-12-07 新增）。
+ *
+ * 与历史页的差别是**聚合口径**：历史页按「URL × 本地自然日」一行（删除要整行语义），
+ * 下拉里同一个网址必须只有一行。`typed_count` 是"用户自己敲过几次"，
+ * 它是这个下拉唯一的排序信号，所以单独钉住。
+ */
+describe('地址栏建议（历史候选）', () => {
+  it('同一网址多天多次访问只聚合成一行，typed 只统计用户敲的那几次', async () => {
+    const store = await fresh()
+    const base = new Date(2026, 11, 5, 10, 0).getTime()
+    recordHistoryVisit(store.db, 'https://typed.example/', '常敲的', base, true)
+    recordHistoryVisit(store.db, 'https://typed.example/', '常敲的', base + 24 * 60 * 60 * 1_000, true)
+    recordHistoryVisit(store.db, 'https://typed.example/', '常敲的', base + 25 * 60 * 60 * 1_000)
+    recordHistoryVisit(store.db, 'https://clicked.example/', '点过的', base + 26 * 60 * 60 * 1_000)
+
+    const rows = queryHistorySuggestions(store.db)
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({
+      url: 'https://typed.example/', title: '常敲的', typedCount: 2, visitCount: 3
+    })
+    expect(rows[1]).toMatchObject({ url: 'https://clicked.example/', typedCount: 0, visitCount: 1 })
+  })
+
+  it('按标题或地址过滤，且 LIKE 通配符被转义成字面量', async () => {
+    const store = await fresh()
+    recordHistoryVisit(store.db, 'https://games.example/flash', '摩尔庄园')
+    expect(queryHistorySuggestions(store.db, { text: '摩尔' })).toHaveLength(1)
+    expect(queryHistorySuggestions(store.db, { text: 'games.example' })).toHaveLength(1)
+    expect(queryHistorySuggestions(store.db, { text: '不存在' })).toEqual([])
+    // `%` 是 LIKE 通配符：不转义的话这里会把整张表都捞出来。
+    expect(queryHistorySuggestions(store.db, { text: '%' })).toEqual([])
+    expect(queryHistorySuggestions(store.db, { text: '_' })).toEqual([])
+  })
+
+  it('图标与最近访问时间一起带出来（下拉要画图标、空输入要按最近排）', async () => {
+    const store = await fresh()
+    const url = 'https://icon.example/'
+    const favicon = 'data:image/png;base64,iVBORw0KGgo='
+    const visitedAt = new Date(2026, 11, 6, 9, 0).getTime()
+    recordHistoryVisit(store.db, url, '图标页', visitedAt)
+    updateHistoryFavicon(store.db, url, favicon)
+    expect(queryHistorySuggestions(store.db)[0]).toMatchObject({ url, favicon, lastVisitedAt: visitedAt })
+  })
+})
+
+/**
+ * 地址栏下拉的「删除这一条」（2026-12-07）。
+ *
+ * 语义是**按网址删全部访问**，不是删最近一次：只删一条 visit 的话，这个网址下一次访问
+ * 又会回到下拉里，用户会觉得"删不掉"。
+ */
+describe('地址栏下拉的单条删除', () => {
+  it('删掉某网址的全部访问，其它网址不受影响', async () => {
+    const store = await fresh()
+    const base = new Date(2026, 11, 6, 10, 0).getTime()
+    recordHistoryVisit(store.db, 'https://keep.example/', '留着', base)
+    recordHistoryVisit(store.db, 'https://drop.example/', '删掉', base)
+    recordHistoryVisit(store.db, 'https://drop.example/', '删掉', base + 24 * 60 * 60 * 1_000)
+
+    expect(removeHistoryUrl(store.db, 'https://drop.example/')).toBe('https://drop.example/')
+    expect(queryHistorySuggestions(store.db).map((row) => row.url)).toEqual(['https://keep.example/'])
+    // 历史页也一起没了（同一张表）。
+    expect(queryHistory(store.db).entries.map((entry) => entry.url)).toEqual(['https://keep.example/'])
+  })
+
+  it('不存在的网址返回 undefined（不会把"没删到"报成成功）', async () => {
+    const store = await fresh()
+    expect(removeHistoryUrl(store.db, 'https://never.example/')).toBeUndefined()
+    expect(removeHistoryUrl(store.db, '   ')).toBeUndefined()
   })
 })

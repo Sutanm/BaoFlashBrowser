@@ -2,6 +2,8 @@ import { isBookmarkBarMode } from './bookmarks'
 import type { BookmarkBarMode } from './bookmarks'
 import { isBrowserEngine } from './engine'
 import type { BrowserEngine } from './engine'
+import { isOmniboxScope } from './omnibox'
+import type { OmniboxScope } from './omnibox'
 import { DEFAULT_SEARCH_ENGINE, isSearchEngine } from './search'
 import type { SearchEngine } from './search'
 
@@ -80,6 +82,14 @@ export interface Settings {
    * 但它又是新标签页上「收藏了哪些常用站」的唯一入口。三档的取值见 `shared/bookmarks.ts`。
    */
   bookmarkBar: BookmarkBarMode
+  /**
+   * 地址栏下拉的「筛选搜索」档位：上次选中的那颗 chip（`all` = 不过滤）。
+   *
+   * 为什么值得持久化：Edge 的下拉底栏就是记住上次的选择的。每次打开都要重新点一遍的话，
+   * 三颗 chip 只是三个"一次性开关"，用户会干脆不用它——何况这个选择表达的是"我习惯从哪找"，
+   * 属于稳定偏好，不是每次会话的状态。
+   */
+  omniboxScope: OmniboxScope
   downloadsToolbarPinned: boolean
   downloadDirectory: string
   downloadAskWhere: boolean
@@ -101,6 +111,8 @@ export const DEFAULT_SETTINGS: Settings = {
   searchEngine: DEFAULT_SEARCH_ENGINE,
   // 对齐全家桶的默认：横条只在新标签页上出现（见 `Settings.bookmarkBar`）。
   bookmarkBar: 'ntp',
+  // 默认不过滤：大多数人打开下拉就是想找"最近看过的那个页面"，先给全线候选。
+  omniboxScope: 'all',
   downloadsToolbarPinned: false,
   downloadDirectory: '',
   downloadAskWhere: false,
@@ -118,6 +130,7 @@ export const SETTING_COLUMNS = {
   'engine.default': 'defaultEngine',
   'search.engine': 'searchEngine',
   'bookmark.bar': 'bookmarkBar',
+  'omnibox.scope': 'omniboxScope',
   'toolbar.downloads-pinned': 'downloadsToolbarPinned',
   'download.directory': 'downloadDirectory',
   'download.ask-where': 'downloadAskWhere',
@@ -138,6 +151,7 @@ export type SettingValue = {
   'engine.default': BrowserEngine
   'search.engine': SearchEngine
   'bookmark.bar': BookmarkBarMode
+  'omnibox.scope': OmniboxScope
   'toolbar.downloads-pinned': boolean
   'download.directory': string
   'download.ask-where': boolean
@@ -186,6 +200,7 @@ export function sanitizeSetting(key: unknown, value: unknown): SanitizedSetting 
   if (key === 'engine.default') return isBrowserEngine(value) ? { key, value } : undefined
   if (key === 'search.engine') return isSearchEngine(value) ? { key, value } : undefined
   if (key === 'bookmark.bar') return isBookmarkBarMode(value) ? { key, value } : undefined
+  if (key === 'omnibox.scope') return isOmniboxScope(value) ? { key, value } : undefined
   if (key === 'download.directory') {
     return typeof value === 'string' && !/[\u0000-\u001f]/.test(value) ? { key, value } : undefined
   }
