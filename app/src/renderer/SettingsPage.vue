@@ -14,6 +14,7 @@ import type { SearchEngine } from '../shared/search'
 import type { BrowserEngine } from '../shared/engine'
 import { engineLabels } from '../shared/engine'
 import ShellIcon from './ShellIcon.vue'
+import PasswordsPanel from './PasswordsPanel.vue'
 import { applyShellTheme } from './theme'
 import './overlay-panel.css'
 
@@ -71,6 +72,7 @@ const sections = [
   { id: 'startup', label: '启动', icon: 'home', group: 2 },
   { id: 'performance', label: '性能', icon: 'gauge', group: 2 },
   { id: 'downloads', label: '下载', icon: 'download', group: 2 },
+  { id: 'passwords', label: '密码', icon: 'lock', group: 2 },
   { id: 'language', label: '语言', icon: 'translate', group: 3 },
   { id: 'about', label: '关于', icon: 'info', group: 3 }
 ] as const
@@ -1083,6 +1085,14 @@ function goFlashSection(): void {
       </section>
 
       <p v-if="error" class="error" role="status">{{ error }}</p>
+      <section class="setting-section" :hidden="section !== 'passwords'" aria-labelledby="passwords-title">
+        <header class="section-heading">
+          <h2 id="passwords-title">{{ t('密码') }}</h2>
+          <p class="section-caption">{{ t('保存的密码由系统密钥加密，只有这台机器上的这个账户能解开') }}</p>
+        </header>
+        <PasswordsPanel />
+      </section>
+
     </main>
   </div>
 </template>

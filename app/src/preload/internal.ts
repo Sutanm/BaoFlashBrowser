@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
+import { passwordChannels } from '../shared/password-ui'
+import type { PasswordBridge } from '../shared/password-ui'
 import { settingsChannels } from '../shared/settings'
 import type { Locale, SettingsBridge, SettingsSnapshot, SettingsWriteResult } from '../shared/settings'
 import { ntpChannels } from '../shared/ntp'
@@ -26,6 +28,23 @@ const historyChannels = {
  *
  * 这里没有 `baoBrowser`、没有 `baoOverlay`、没有 `baoWindowControl`、没有任意 URL 读写。
  */
+/**
+ * 密码桥（P2-UI）。
+ *
+ * 与 `baoSettings` 分开暴露：密码有自己的密钥与鉴权边界，
+ * 混进设置桥会让「设置页能做什么」不可枚举。
+ *
+ * 主进程侧按**三条件**校验发送者（内部会话 + 主帧 + `bao://settings`），
+ * 见 `main/password-ipc.ts`。
+ */
+const passwords: PasswordBridge = {
+  status: () => ipcRenderer.invoke(passwordChannels.status),
+  enable: () => ipcRenderer.invoke(passwordChannels.enable),
+  list: () => ipcRenderer.invoke(passwordChannels.list),
+  remove: (id) => ipcRenderer.invoke(passwordChannels.remove, id),
+  clear: () => ipcRenderer.invoke(passwordChannels.clear)
+}
+
 const settings: SettingsBridge = {
   read: () => ipcRenderer.invoke(settingsChannels.read),
   write: (key, value) => ipcRenderer.invoke(settingsChannels.write, { key, value }),
@@ -79,6 +98,7 @@ const history: HistoryBridge = {
 }
 
 contextBridge.exposeInMainWorld('baoSettings', settings)
+contextBridge.exposeInMainWorld('baoPasswords', passwords)
 contextBridge.exposeInMainWorld('baoLocale', {
   subscribe(listener: (locale: Locale) => void): () => void {
     const relay = (_event: IpcRendererEvent, locale: Locale) => listener(locale)

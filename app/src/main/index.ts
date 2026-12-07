@@ -15,6 +15,7 @@ import type { SessionSnapshot } from '../shared/session'
 import { backgroundSmoke, hiddenSmoke } from './automation'
 import { createPasswordCaptureService } from './password-capture'
 import { createPasswordVault } from './password-vault'
+import { registerPasswordIpc } from './password-ipc'
 
 app.setName('BaoFlashBrowser Next')
 
@@ -222,6 +223,8 @@ const started = app.whenReady()
      * 捕获与填充会在状态非 `ok` 时自行放弃，页面浏览完全不受影响。
      * 这里不 await 失败——`loadKey()` 自己吞掉分类，只返回快照。
      */
+    // 密码管理 IPC：独立注册，不依赖任何窗口（保险库是进程级单例）。
+    registerPasswordIpc(passwordVault)
     const vaultSnapshot = await passwordVault.loadKey()
     if (vaultSnapshot.status !== 'ok') {
       console.info(

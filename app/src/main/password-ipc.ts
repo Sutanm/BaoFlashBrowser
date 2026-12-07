@@ -1,0 +1,121 @@
+import { ipcMain } from 'electron'
+import type { IpcMainInvokeEvent } from 'electron'
+import { isSettingsUrl } from './internal-pages'
+import { getInternalSession } from './sessions'
+import { toPasswordStatusView, passwordChannels, sortPasswordEntries } from '../shared/password-ui'
+import type { PasswordEntryView, PasswordOpCode, PasswordOpResult, PasswordStatusView } from '../shared/password-ui'
+import type { PasswordVault } from './password-vault'
+
+/**
+ * 密码管理的 IPC（P 系列 P2-UI）。
+ *
+ * ## 为什么单独成文件，而不是塞进 `browser-window/ipc.ts`
+ *
+ * 那是外壳命令的集中注册处，任何功能都在往里面加行。密码这块**自带完整的所有权**
+ * （保险库是进程级单例，不依赖任何窗口状态），独立注册反而更清楚。
+ *
+ * 更现实的原因：那里同时是别的功能线在改的地方，能不动就不动。
+ */
+
+/**
+ * 发送者校验：**三条件**，与 `internalSender` 同构，但不依赖窗口对象。
+ *
+ * 1. 发送者用的是**内部页会话**（页面视图与外壳都用别的会话）；
+ * 2. 是**主帧**（子帧不许调）；
+ * 3. 文档 URL 是 `bao://settings`。
+ *
+ * 与 `internalSender` 的唯一差别：这里不校验"这个设置页属于当前窗口"。
+ * 理由是密码保险库是**进程级单例**，任何窗口的设置页操作的都是同一份数据，
+ * 跨窗口访问不构成越权（而设置项是分窗口广播的，所以那边必须校验）。
+ */
+function isSettingsSender(event: IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame
+  if (!frame) return false
+  if (frame !== event.sender.mainFrame) return false
+  try {
+    if (event.sender.session !== getInternalSession()) return false
+  } catch {
+    return false
+  }
+  return isSettingsUrl(frame.url)
+}
+
+const fail = (code: PasswordOpCode): PasswordOpResult => ({ ok: false, code })
+const OK: PasswordOpResult = { ok: true, code: 'ok' }
+
+/** 把 `SaveResult`/`RevealResult` 之类的失败原因翻成稳定码。 */
+function codeForReason(reason: string | undefined): PasswordOpCode {
+  switch (reason) {
+    case 'not-ready':
+      return 'not-initialized'
+    case 'invalid':
+      return 'unknown-entry'
+    case 'no-store':
+      return 'storage-unavailable'
+    case 'write-failed':
+      return 'save-failed'
+    case 'missing':
+      return 'unknown-entry'
+    default:
+      return 'save-failed'
+  }
+}
+
+export function registerPasswordIpc(vault: PasswordVault): void {
+  ipcMain.handle(passwordChannels.status, (event): PasswordStatusView | null => {
+    if (!isSettingsSender(event)) return null
+    const snapshot = vault.snapshot()
+    return toPasswordStatusView({
+      status: snapshot.status,
+      issue: snapshot.issue,
+      initialized: snapshot.initialized,
+      entryCount: snapshot.entryCount
+    })
+  })
+
+  /**
+   * 启用保险库（建库 = 写密钥文件）。
+   *
+   * **必须由用户显式触发**：这是"同意把密码存到磁盘"这个动作的唯一入口。
+   * 启动期只 `loadKey()`，绝不建库。
+   */
+  ipcMain.handle(passwordChannels.enable, async (event): Promise<PasswordOpResult> => {
+    if (!isSettingsSender(event)) return fail('forbidden-sender')
+    const snapshot = await vault.initVault()
+    if (snapshot.status === 'ok') return OK
+    if (snapshot.status === 'blocked') return fail('blocked')
+    if (snapshot.status === 'unavailable') {
+      // 有 issue 说明"建过库但出问题"，与"从没建过"要分开报
+      return fail(snapshot.issue ? 'blocked' : 'unavailable')
+    }
+    return fail('save-failed')
+  })
+
+  ipcMain.handle(passwordChannels.list, (event): PasswordEntryView[] => {
+    if (!isSettingsSender(event)) return []
+    const entries = vault.list().map((entry) => ({
+      id: entry.id,
+      host: entry.host,
+      username: entry.username,
+      title: entry.title,
+      updatedAt: entry.updatedAt
+    }))
+    return sortPasswordEntries(entries)
+  })
+
+  ipcMain.handle(passwordChannels.remove, (event, id: unknown): PasswordOpResult => {
+    if (!isSettingsSender(event)) return fail('forbidden-sender')
+    if (typeof id !== 'string' || !id) return fail('unknown-entry')
+    return vault.remove(id) ? OK : fail('unknown-entry')
+  })
+
+  ipcMain.handle(passwordChannels.clear, (event): PasswordOpResult => {
+    if (!isSettingsSender(event)) return fail('forbidden-sender')
+    // clearEntries **只清条目、不动密钥**（与 rebuild 的区别见 password-vault.ts）。
+    // 界面上的"清空全部密码"就是这个语义：保险库仍然可用，只是没有条目了。
+    const removed = vault.clearEntries()
+    return removed >= 0 ? OK : fail('save-failed')
+  })
+}
+
+export { codeForReason }
