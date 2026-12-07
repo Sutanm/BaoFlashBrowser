@@ -5,11 +5,12 @@ import { join } from 'node:path'
 import { localizeBookmarkRoots, translate } from '../shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { isWebAddress, placeholderTitle, resolveNavigation, sameDocument } from './address'
+import { decideWindowOpen } from './popup-policy'
+import { consumeUserGesture, hasUserGesture, trackUserGestures } from './popup-gesture'
 import { FlashPresenceCache, detectFlashContent } from './flash-probe'
 import { browserChannels, browserFailureText, BOOKMARK_BAR_HEIGHT, TAB_BAR_HEIGHT, TOOLBAR_HEIGHT } from '../shared/browser'
 import type { BrowserCommand, BrowserResult, BrowserSessionPrompt, BrowserState, BrowserTab } from '../shared/browser'
 import { hostOf } from '../shared/engine'
-import { isSameSite, siteBoundary } from '../shared/site'
 import type { BrowserEngine, EngineSource } from '../shared/engine'
 import { HeartbeatMonitor } from './heartbeat'
 import { heartbeatChannels } from '../shared/heartbeat'
@@ -700,20 +701,21 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   /**
    * 页面级窗口策略（架构 §3 权限与会话「对弹窗、新窗口、导航及外部协议设显式策略」）。
    *
-   * 只允许**同站**（协议一致 + 可注册域相同）的 http(s) 弹窗，其余（跨站、`file:`/
-   * `about:blank`/自定义协议）拒绝；非 http(s) 的主帧导航与重定向一并拦截。
+   * 弹窗判据：**用户手势 + 站点级开关**，判定表在 `main/popup-policy.ts`
+   * （2026-12-07 裁决，见 `docs/discussions/2026-12-07-popup-policy-plan.md` §3.1）。
+   * 三段：
+   * 1. 非 http(s)（`file:`/`about:blank`/自定义协议/内联凭据）→ 拒绝；
+   * 2. 站点「阻止」→ 拒绝；站点「始终允许」→ 放行（连无手势也放）；
+   * 3. 其余按手势：有手势 + 带 features（或 POST）→ 真窗口（保留 `window.opener` 与返回值，
+   *    Flash 大厅→游戏、银行→支付网关都是这条）；有手势 + 无 features → 当前窗口开新标签；
+   *    无手势 → 拒绝。
+   *
+   * 「同站」**不参与判定**（它只是 M1 的替代判据；实测 4399 频道页 → 100bt 游戏、银行 → 支付
+   * 网关都是跨站且必须放行）。
    *
    * **递归**：真实子窗口自己再开窗、再导航时，装的是同一套策略（2026-11-23 审计 P1-3：
    * 子窗口原先只登记 WebContents，完全没有策略）。子窗口继承 opener 的引擎偏好——
    * PPAPI 需要 `plugins: true`，Ruffle 需要页面 preload 与子帧注入。
-   *
-   * 新窗口的形态按 Chrome 语义区分（2026-11-24 修订，见
-   * `docs/reports/2026-11-24-popup-vs-newtab.md`）：
-   * - **没有 `features`**（`<a target="_blank">`、`window.open(url)`）：开**新标签**。
-   *   这是用户点链接最常见的路径，用弹窗承载会让每次点链接都多一个窗口；
-   * - **有 `features`**（`window.open(url, name, 'width=…')`）或表单 `target=_blank` 的 POST：
-   *   用**真实子窗口**承载，保留 `window.opener` 与返回值——Flash 大厅→游戏的交接通道，
-   *   POST 体也无法用 GET 重放。弹窗继续沿用 M1 的同站限制。
    */
   function guardContents(
     contents: WebContents,
@@ -732,24 +734,38 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       openTab: (url: string) => void
     }
   ): void {
+    // 手势兜底：本视图的「最近一次真实输入」（内核补丁 0014 到位前是唯一来源）。
+    trackUserGestures(contents)
     contents.setWindowOpenHandler((details) => {
       const { url } = details
       if (!context.live() || !context.allow(url)) return { action: 'deny' }
-      // 没有 features、也不是 POST 表单：按 Chrome 语义开新标签（不建窗口）。
-      const features = (details.features ?? '').trim()
-      if (features === '' && !details.postBody && details.disposition !== 'new-window') {
+      const decision = decideWindowOpen({
+        url,
+        features: details.features ?? '',
+        disposition: details.disposition,
+        hasPostBody: Boolean(details.postBody),
+        // 内核补丁 0014 起 `details.userGesture` 是 Chromium 在**发起帧**上算好的
+        // transient activation（跨站 iframe 也有值）；`popup-gesture` 在没有它时才退回
+        // `input-event` 时间窗（那条路看不到 OOPIF 里的输入）。
+        userGesture: hasUserGesture(contents, details.userGesture),
+        // B2 会把站点设置接进来；B1 一律走默认（无例外）。
+        siteSetting: null
+      })
+      if (decision.action === 'tab') {
+        // 与 2026-11-24 的行为一致：`deny` 掉原生创建后由宿主开标签（`window.open` 因此返回 null）。
         context.openTab(url)
         return { action: 'deny' }
       }
-      const opener = siteBoundary(context.openerUrl())
-      const target = siteBoundary(url)
-      if (!isSameSite(opener, target)) {
-        console.warn(`[popup] 拒绝非同站弹窗：${url}`)
+      if (decision.action === 'block') {
+        // B1 只记日志；B2 会把这里换成「进已拦截队列 + 地址栏气泡」。
+        console.info(`[popup] 已拦截（${decision.reason}）：${url}`)
         return { action: 'deny' }
       }
       const engine = context.engine()
       const ruffle = engine === 'ruffle' || !plugins
-      console.info(`[popup] 允许同站弹窗：${url}（引擎 ${engine}）`)
+      console.info(`[popup] 允许（${decision.reason}）：${url}（引擎 ${engine}）`)
+      // 一次手势只放行一个窗口请求（对齐 Chromium 的 ConsumeTransientUserActivation）。
+      consumeUserGesture(contents, details.userGesture)
       // 自绘 chrome（架构 A5）：frame:false，右上角浮一个小控制簇，不用 Windows 原生帧。
       const size = popupSize(details)
       return {

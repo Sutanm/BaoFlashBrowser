@@ -147,6 +147,17 @@ else if (suite === 'packaged') env.BAO_EXPECT_PROFILE = 'internal'
 // 会把 --foreground 删掉的 BAO_SMOKE_HIDDEN 又设回来，导致前台用例永远被跳过
 // （2026-11-25 修复；见 docs/reports/2026-11-25-foreground-smoke.md）。
 if (!foreground) env.BAO_SMOKE_HIDDEN = '1'
+/*
+ * 弹窗闸门（2026-12-07，见 docs/discussions/2026-12-07-popup-policy-plan.md）。
+ *
+ * 隐藏窗口里 `sendInputEvent` 的鼠标事件不会产生真实点击（未显示 → 不上屏 → 命中测试不跑，
+ * 实测见 scripts/probes/probe-input-vs-window-open.cjs），而冒烟统一用 `executeJavaScript(code, true)` 造点击：
+ * 渲染侧有 transient activation，主进程侧却收不到 `input-event`。所以默认把「窗口请求」当作
+ * 有手势（等价于内核补丁 0014 到位后的 `details.userGesture === true`）。
+ *
+ * 不需要它的用例（比如「无手势真被拦」）在文件内自己关掉：`launchApp({ env: { ... } })`。
+ */
+if (!env.BAO_SMOKE_TRUST_GESTURE) env.BAO_SMOKE_TRUST_GESTURE = '1'
 
 if (suite !== 'packaged') buildIfChanged()
 

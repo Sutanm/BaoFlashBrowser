@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { isSameSite, registrableDomain, siteBoundary } from '../../src/shared/site'
+import { registrableDomain } from '../../src/shared/site'
 
 /**
- * 站点边界（审计 P1-3）：`a.com.cn` 与 `b.com.cn` 的末两段是公共后缀 `com.cn`，
- * 它们是**不同站点**。这段逻辑决定弹窗/新窗口的放行，错判等于放开跨站。
+ * 可注册域（`main/crossdomain-rules.ts` 用它判 Ruffle 的跨域读取范围）。
+ *
+ * 历史上的 `siteBoundary()` / `isSameSite()`（弹窗同站准入）已于 2026-12-07 删除，
+ * 见 `docs/discussions/2026-12-07-popup-policy-plan.md`；判据搬到 `main/popup-policy.ts`。
  */
 describe('registrableDomain', () => {
   it('普通域名取末两段', () => {
@@ -32,46 +34,5 @@ describe('registrableDomain', () => {
     expect(registrableDomain('localhost')).toBe('localhost')
     expect(registrableDomain('example.com:8080')).toBe('')
     expect(registrableDomain('')).toBe('')
-  })
-})
-
-describe('siteBoundary', () => {
-  it('保留 origin（含端口），站点取可注册域', () => {
-    expect(siteBoundary('https://game.example.com.cn:8443/play')).toEqual({
-      site: 'example.com.cn',
-      origin: 'https://game.example.com.cn:8443'
-    })
-  })
-
-  it('非 http(s)、空值与非法输入都不算站点', () => {
-    expect(siteBoundary('file:///C:/x.html')).toBeUndefined()
-    expect(siteBoundary('bao://settings/')).toBeUndefined()
-    expect(siteBoundary(undefined)).toBeUndefined()
-    expect(siteBoundary('not a url')).toBeUndefined()
-  })
-})
-
-describe('isSameSite', () => {
-  const site = (url: string) => siteBoundary(url)
-
-  it('同站不同子域放行（Flash 时代 lobby → game 的交接）', () => {
-    expect(isSameSite(site('https://www.example.com/lobby'), site('https://game.example.com/play'))).toBe(true)
-  })
-
-  it('不同可注册域拒绝', () => {
-    expect(isSameSite(site('https://a.com.cn/'), site('https://b.com.cn/'))).toBe(false)
-  })
-
-  it('协议不一致拒绝（不让 https 页面开 http 弹窗降级）', () => {
-    expect(isSameSite(site('https://example.com/'), site('http://example.com/'))).toBe(false)
-  })
-
-  it('端口不影响同站判定', () => {
-    expect(isSameSite(site('https://example.com:443/'), site('https://example.com:8443/'))).toBe(true)
-  })
-
-  it('任一侧缺失都返回 false', () => {
-    expect(isSameSite(undefined, site('https://example.com/'))).toBe(false)
-    expect(isSameSite(site('https://example.com/'), undefined)).toBe(false)
   })
 })

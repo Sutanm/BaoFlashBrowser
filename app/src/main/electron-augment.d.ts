@@ -35,4 +35,19 @@ declare namespace Electron {
     once(event: 'autofill-event', listener: (event: KernelAutofillEvent) => void): this
     off(event: 'autofill-event', listener: (event: KernelAutofillEvent) => void): this
   }
+
+  /**
+   * 内核补丁 0014 新增的 `HandlerDetails.userGesture`
+   * （见 `docs/kernel/0014-156-window-open-user-gesture.patch`）。
+   *
+   * 为什么不直接改 `node_modules/electron/electron.d.ts`：那是 npm 依赖，`npm ci` 会覆盖。
+   * 上游一旦把这一参合入，这里就可以删掉（与 `KERNEL_EXPOSES_WINDOW_OPEN_GESTURE` 同批）。
+   *
+   * 语义：Chromium 在**发起帧**上算好的 `effective_transient_activation_state`。
+   * 跨站（OOPIF）iframe 里点出来的弹窗同样有值——那正是 `webContents.on('input-event')`
+   * 永远看不到的场景。旧运行时不带这一参时为 `undefined`，**不能当成 `false`**。
+   */
+  interface HandlerDetails {
+    readonly userGesture?: boolean
+  }
 }

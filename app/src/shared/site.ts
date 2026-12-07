@@ -36,37 +36,3 @@ export function registrableDomain(hostname: string): string {
   return labels.slice(-take).join('.')
 }
 
-export interface SiteBoundary {
-  /** 可注册域（同站判定的依据） */
-  readonly site: string
-  /** 完整 origin（scheme + host + port） */
-  readonly origin: string
-}
-
-export function siteBoundary(url: string | undefined): SiteBoundary | undefined {
-  if (!url) return undefined
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return undefined
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
-  const site = registrableDomain(parsed.hostname)
-  if (!site) return undefined
-  return { site, origin: parsed.origin }
-}
-
-/**
- * 同站判定：协议一致且可注册域相同。
- *
- * 要求「协议一致」是为了不让 https 页面开 http 弹窗降级；Flash 时代 lobby→game 的
- * 跨子域交接（`www.x.com` → `game.x.com`）仍然放行。
- */
-export function isSameSite(opener: SiteBoundary | undefined, target: SiteBoundary | undefined): boolean {
-  if (!opener || !target) return false
-  const openerScheme = opener.origin.slice(0, opener.origin.indexOf(':'))
-  const targetScheme = target.origin.slice(0, target.origin.indexOf(':'))
-  if (openerScheme !== targetScheme) return false
-  return opener.site === target.site
-}

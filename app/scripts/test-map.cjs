@@ -212,6 +212,16 @@ const RULES = [
     tests: ['popup']
   },
   {
+    // 弹窗闸门（2026-12-07 裁决）：判定表与手势来源。
+    // `kernel-features.ts` 是能力开关，改它等于改闸门的输入，一并挂在这里。
+    match: [
+      /^src\/main\/popup-policy\.ts$/,
+      /^src\/main\/popup-gesture\.ts$/,
+      /^src\/main\/kernel-features\.ts$/
+    ],
+    tests: ['popup', 'link-target', 'tearoff']
+  },
+  {
     match: [/^src\/preload\/page\.ts$/],
     tests: ['isolation', 'permissions', 'link-target', 'popup']
   },

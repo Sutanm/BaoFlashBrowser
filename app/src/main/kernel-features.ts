@@ -19,3 +19,21 @@
  * 右侧停靠就走"打开时直接右侧"的原生路径——既不弹窗、也不跳、也不白边。
  */
 export const KERNEL_DOCKS_DEVTOOLS_RIGHT = true
+
+/**
+ * 内核是否把 `window.open` 的**用户手势**透给 `setWindowOpenHandler` 的 `details.userGesture`
+ * （`docs/kernel/0014-156-window-open-user-gesture.patch`）。
+ *
+ * 背景：Chromium 在 `render_frame_host_impl.cc:10677` 已经把
+ * `effective_transient_activation_state` 算好并交给 embedder 的 `CanCreateWindow`，但
+ * Electron 的 `OnWillCreateWindow` 没接这一参，所以 JS 侧只拿得到「同站」这类替代判据。
+ *
+ * **`true`（2026-12-07 起）**：0014 已编进运行时（tag 追加 `+window-open-user-gesture`），
+ * 通道探针 `scripts/probe-window-open-gesture.cjs` 三组场景 PASS，含**跨站 iframe**：
+ * 那是 `webContents.on('input-event')` 永远收不到的场景（OOPIF 有自己的 RenderWidgetHost），
+ * 也是「4399 频道页 → 100bt 游戏帧」这条链唯一可行的判据来源。
+ *
+ * 回退：换回不带 0014 的运行时必须同时把它改回 `false`，否则每个弹窗都会被判成无手势
+ * （`details.userGesture` 是 `undefined`）而进拦截队列。
+ */
+export const KERNEL_EXPOSES_WINDOW_OPEN_GESTURE = true
