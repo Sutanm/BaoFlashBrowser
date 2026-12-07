@@ -46,7 +46,10 @@ $files = Get-ChildItem $scanRoot -Recurse -File -Filter *.md |
     $_.FullName -notmatch '\\node_modules\\' -and
     $_.FullName -notmatch '\\\.workbuddy\\' -and
     $_.FullName -notmatch '\\dist\\' -and
-    $_.FullName -notmatch '\\test-results\\'
+    $_.FullName -notmatch '\\test-results\\' -and
+    # app/.cache 是打包/预览的本地产物（gitignore 里已忽略），里面的 NOTICE/licenses
+    # 是 win-unpacked 的副本，按打包目录深度写相对链接，必然对不上仓库树。
+    $_.FullName -notmatch '\\\.cache\\'
   }
 
 $broken   = New-Object System.Collections.Generic.List[string]

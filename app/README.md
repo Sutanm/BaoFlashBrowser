@@ -43,11 +43,11 @@ AssertionError: 请设置 ELECTRON_EXEC_PATH 为自编译 Electron 的绝对路�
 | 你要验证什么 | 命令 | 用时（实测） |
 | --- | --- | --- |
 | 类型 | `npm run typecheck` | 3–5 s |
-| 纯逻辑 | `npx vitest run --reporter=dot`（或 `node scripts/test.cjs unit`） | ~2 s，28 个文件 / 399 条 |
+| 纯逻辑 | `npx vitest run --reporter=dot`（或 `node scripts/test.cjs unit`） | ~2 s，36 个文件 / 537 条 |
 | 存储合同（真 SQLite、不启动窗口） | `node scripts/test.cjs data` | ~20 s，11 条 |
 | **改了一个模块的日常验证** | `node scripts/test.cjs smoke --only=bookmarks,bookmark-bar` | 8–30 s |
 | 拿不准改了哪些用例 | `node scripts/test.cjs smoke --changed` | 按 `scripts/test-map.cjs` 选，命中全局文件自动全量 |
-| 提交前/大改动 | `node scripts/test.cjs smoke` | 37 个文件 ~140 s（4 并发） |
+| 提交前/大改动 | `node scripts/test.cjs smoke` | 41 个文件 ~200 s（4 并发） |
 | 原生 Flash / 最大化 / 指针锁 / DevTools / 预热档 | `node scripts/test.cjs smoke --foreground [--only=…]` | 会**弹窗并抢焦点** |
 
 几条硬规则：
@@ -124,7 +124,7 @@ npm run dev
 | `npm run smoke:changed` | **按 `git diff` 自动选用例**。映射表在 `scripts/test-map.cjs`（手写的近似依赖：改 `shell-overlays.ts` → 叠加层与快捷设置；改 `activity-lease.ts` → 休眠与拖出）。碰到 `browser-window.ts`、`package.json`、`preload/index.ts` 这类全局文件、或 `src/` 里没有规则的新模块，会自动退回全量。改动只在文档/记忆时不跑用例。 |
 | 构建缓存 | `test.cjs` 会先算 `src/scripts/tests/package.json/配置文件` 的指纹，没变就跳过 typecheck + build（约省 6–7 s）；`BAO_FORCE_BUILD=1` 强制重建，`BAO_SKIP_TYPECHECK=1` 只构建不检查类型。 |
 | `npm run smoke:foreground` | 显式前台验收：**会弹出真实窗口并抢焦点**，覆盖最大化/全屏、指针锁、DevTools、Ruffle 画布焦点、叠加层预热（`overlay.prewarm` 开关，含"关掉即释放/再开即升温"）、宿主最小化→还原与原生 Flash。2026-11-27 实测 **115 个用例 / 113 通过 / 0 跳过 / 2 失败**，其中 `overlay-prewarm-policy` 的「开关」子用例在 `76e34f9`（本次修复前）同样失败，属**既有问题**，与最小化还原无关；期间不要切走焦点。 |
-| `node scripts/test.cjs unit` | 单元层（vitest，纯 Node，不启动 Electron）：设置校验与回落、引擎与站点规则、站点边界（公共后缀）、日晷日夜换算、`bao://` 地址解析、收藏夹树与导入、标签拖拽几何、能力合同校验。28 个文件 / **399 条**，约 2 s；`npm run test:unit`。 |
+| `node scripts/test.cjs unit` | 单元层（vitest，纯 Node，不启动 Electron）：设置校验与回落、引擎与站点规则、站点边界（公共后缀）、日晷日夜换算、`bao://` 地址解析、收藏夹树与导入、标签拖拽几何、能力合同校验。36 个文件 / **537 条**，约 2 s；`npm run test:unit`。 |
 | `node scripts/test.cjs data` | 无窗口跑存储合同用例：设置落库与跨重启、非法值拒绝、`engine-rules.json` 一次性迁移与幂等、坏值回落、硬杀后数据完整、写失败不应用。终端可用 `npm run test:data`。 |
 | `npm run runtime:check` | 校验 `.runtime/win-x64` 的内核与插件 SHA-256（按 `scripts/runtime-manifest.json`），失败时给出拷贝/重建两条恢复路径。 |
 | `npm run runtime:export` / `:byop` | 导出运行时 zip（`internal` 含插件、`byop` 不含 Adobe 二进制）+ 包内 `RUNTIME-MANIFEST.json`，供其它机器搭建环境。 |
@@ -242,3 +242,4 @@ Ruffle，引擎面板里的「Flash」档会置灰并在悬停时给出投放路
 | --- | --- | --- |
 | `npm run pack:win` | internal：带插件 | 内部验证；**默认拒绝签名**（`BAO_ALLOW_SIGN_INTERNAL=1` 才放行），不得对外分发 |
 | `npm run pack:win:public` | public：**不带** Adobe 二进制 | 可签名、可分发；用户按上面的 BYOP 方式自备插件 |
+

@@ -34,6 +34,11 @@
 | 外壳三行 chrome 的紧凑度 | [向 Edge 看齐报告](reports/2026-12-06-chrome-compact-edge.md) | **现行（2026-12-06 改口径）** | 用「照抄 Chromium 41/46」**改为跟 Edge 40/40**：标签顶边留白 4、标签高 31、地址栏 32，页面视图 y **87 → 80**。用户决策：接受偏离 Chromium 基线换取紧凑 |
 | 标签的焦点环（"两条浅紫竖条"） | [标签焦点环报告](reports/2026-12-06-tab-focus-ring.md) | **已修复（2026-12-06）** | 不是多出元素，是**环被裁掉大半**：鼠标点标签会把焦点留在 `.tab-title` 上，开关 DevTools 时外壳重获焦点使 `:focus-visible` 变真，而环画在撑满标签高度的按钮上、向外扩 1px，被 `overflow-x: auto` 的标签栏裁掉上下横边。修法：`pointerdown` 不让标签抢焦点（对齐 `Tab::SetFocusBehavior(ACCESSIBLE_ONLY)`）+ 环改画在 `.tab` 上向内 2px |
 | 标签右键菜单的开关项怎么写 | [菜单勾选项报告](reports/2026-12-06-tab-menu-checkbox.md) | **已修复（2026-12-06）** | 约定只有一条：**文案 = 状态名（恒定不翻转），对钩 = 该状态此刻开着**。修前「保持活跃」是唯一的勾选项、文案却翻成对偶动作（勾着写「允许自动休眠」），同一行同时表达"现在是什么"和"点下去会变成什么"，只能二选一猜。现在固定/静音/保持活跃三颗开关一律按这条画 |
+| 标签栏上的悬停样式 | [标签栏悬停报告](reports/2026-12-06-tab-strip-hover.md) | **已修复（2026-12-06）** | 「`+` 悬浮没有悬浮样式」不是缺 `:hover`，是**悬停面与标签栏底色同值**：`--surface-hover`(Background1Hover) 与 `--surface-tab-strip`(Background3) 浅色都是 `#f5f5f5`，深色才分得开，所以是**浅色独有**。同源还压住了标签搜索与未选中标签的悬停。修法：新增 `--surface-tab-strip-hover`(Background3Hover)，三条规则改指向它；**`--surface-hover` 本身不动**（工具栏/菜单/列表行靠它）。判据必须是区域主色像素，`getComputedStyle` 与中心点像素都会误判成"有样式" |
+| 地址栏下拉（omnibox）与 `typed_count` | [omnibox 报告](reports/2026-12-07-omnibox-suggestions.md) | **已交付（2026-12-07）** | 三颗 chip 在下拉**底栏**（不是地址栏左侧常驻按钮）；焦点留在地址栏、叠加层不抢；高度由外壳按行数算（面板不自量，避免每键一次的自激）；`typed_count` 只记 `human-ui` 的导航。**逐条删除**（悬停 ✕ / `Shift+Delete`）只对历史行开放，底栏「清除搜索记录」要点两次确认且不动收藏夹与已开标签；建议图标优先 favicon（**书签行也走站点缓存**，这是"收藏夹没有 favicon"的修法） |
+| 标签搜索的入口 | [标签搜索入口报告](reports/2026-12-07-tab-search-entry.md) | **已交付（2026-12-07）** | 标签栏右端那颗常驻按钮已移除（标签栏是唯一"每开一个标签就变挤"的一行）；入口改为 `Ctrl+Shift+A`，飞窗锚在 `+` 槽下方，鼠标路径走地址栏下拉的「标签页」筛选 |
+| 内部页下拉框的箭头内距 | [下拉框箭头报告](reports/2026-12-07-select-arrow-inset.md) | **已修复（2026-12-07）** | 原生 `<select>` 的箭头由内核画在离右边框 **4 CSS px** 处，`padding-right` 推不动（实测 8/16/24/32 四档恒为 4.0，被推远的只有文字）；下载筛选与设置页语言改为 `appearance: none` + `ShellIcon` chevron（右内距 10、图标 12），墨迹 4.0 → 12.7 px。判据必须用**像素列扫描**，`getComputedStyle` 只能证明 CSS 写对了 |
+| 固定标签的站点图标位置 | [固定标签 favicon 报告](reports/2026-12-07-pinned-tab-icon.md) | **已修复（2026-12-07）** | 不是图标画大了，是**它被摆在内容盒里**：固定标签盒宽 44、左右内距各 20（为标题/关闭按钮留的），内容盒只剩 2，16 宽的图标槽从 20.67 溢到 36.67 —— 中心比盒中心偏右 6.67、右缘越过可见主体（12..32）4.67。修法：固定标签 `padding-inline: 0` + `justify-content: center`，图标落 14..30；标题按钮压成 0 宽但**留在流里**（固定标签唯一的键盘焦点目标）；保持活跃圆点改挂图标右下角。判据是 `getBoundingClientRect` 的几何，冒烟 `tab-ops` 里也钉了一条 |
 | 内核演进策略 | [ADR-0006](adr/0006-kernel-baseline-e45-156.md) · [移植系列](reports/port/README.md) | **现行** | PPAPI Flash 已抽为独立抽象层，跟进新版时按需适配 API 与行为差异。138 → 150 的[早期可行性评估](specs/2026-11-15-forward-version-feasibility.md)留作历史 |
 | Electron 45.5 → 45.6 | [运行时与升级状态](kernel/README.md#0-当前运行时唯一权威数值) | **已切换** | 自编译运行时和应用的 npm Electron 依赖均已切换到 45.6.1 |
 | 上游 API 原文 | [`api/web-contents.md`](api/README.md) | 参考 | Electron `webContents` 原文快照；判断「这个 API 在哪一版有、签名是什么」先查这里，再回代码核对 |
@@ -119,6 +124,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | --- | --- |
 | [`agent-automation-architecture.md`](agent-automation-architecture.md) | **现行权威**：产品定位、Agent、自动化、CDP、感知、身份、权限与交付顺序 |
 | [`kickoff/README.md`](kickoff/README.md) · [`m0`](kickoff/m0-reproducible-runtime.md) · [`m1`](kickoff/m1-browser-slice.md) · [`m2-beta.md`](kickoff/m2-beta.md) · [`m3`](kickoff/m3-specialized-capabilities.md) | 阶段索引与 M2 实施/验收记录 |
+| [`kickoff/p-series-password.md`](kickoff/p-series-password.md) | **P 系列立项（待批）**：密码自动捕获与填充。P1 捕获/填充 → P2 保险库 → P3 门禁；不占 CDP、不依赖 M3，老站点支持为硬需求 |
 | [`kickoff/dev-environment.md`](kickoff/dev-environment.md) | 换机器 / 新成员：运行时获取与校验、重建内核的慢路径、已知坑 |
 
 ### 7.2 决策（ADR）
@@ -185,7 +191,12 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | Flash 与引擎 | [自动发现](reports/2026-11-24-flash-auto-discovery.md) · [中文文本渲染根因（142）](reports/2026-11-27-flash-font-rendering.md) · [**156 上是否随升级带过来**](reports/port/2026-12-06-156-flash-font-carryover.md) |
 | 观测与测试 | [启动心跳](reports/2026-11-26-startup-heartbeat.md) · [冒烟 flake](reports/2026-11-25-smoke-flake.md) · [前台冒烟](reports/2026-11-25-foreground-smoke.md) · [测试提速](reports/2026-11-24-test-runtime-optimization.md) |
 | 审计 | [审计复核与修复](reports/2026-11-28-audit-verification.md) |
-| 密码（探针） | [内核 autofill 信号探针的实证结果](reports/2026-12-06-autofill-signal-probe.md)（**PROBE ONLY**：通道已证、2/6 回调已证，产品实现等 M2 收口） |
+| 密码（探针） | [内核 autofill 信号探针的实证结果](reports/2026-12-06-autofill-signal-probe.md)（**PROBE ONLY**，六回调 6/6 全部实证；探针已从内核树撤回） |
+| 密码（P1-a） | [内核 autofill 事件上行](reports/2026-12-06-p1a-autofill-uplink.md)（**已交付**：mojom 上行通道 + 通道验收 + datalist 回归；内核补丁 0013 已进交付运行时） |
+| 密码（P1-b） | [应用层捕获服务](reports/2026-12-06-p1b-password-capture.md)（**已交付**：纯逻辑 24 单测 + 模块级探针 5/5 + **真实应用集成 7/7**；去重 UI 与持久化属 P1-c/P2） |
+| 密码（P1-c） | [密码填充](reports/2026-12-06-p1c-password-fill.md)（**已交付**：33 单测 + 填充验收 **11/11**；暂不接应用运行——当前无凭据来源，接线在 P2） |
+| 密码（P1-c 补漏） | [iframe 与 Shadow DOM 覆盖](reports/2026-12-06-p1c-iframe-shadow.md)（**已交付**：跨源 iframe 靠 `WebFrameMain` 逐帧执行 + Shadow DOM 深度穿透，**8/8**；主框架回归 11/11） |
+| 密码（P1-d） | [JSONP / URL 形态捕获](reports/2026-12-06-p1d-password-jsonp.md)（**已交付**：老站点唯一通道，**5/5**；主通道用 `PerformanceObserver` 只读旁路，不劫持 `window.fetch`） |
 | 其他 | [新标签页对齐](reports/2026-11-24-newtab-alignment.md) · [新窗口形态](reports/2026-11-24-popup-vs-newtab.md) · [聚焦环调研](reports/2026-11-24-focus-ring-research.md) |
 
 ### 7.6 上游原文与工具
