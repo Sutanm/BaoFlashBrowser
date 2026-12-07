@@ -5,7 +5,7 @@ import { browserChannels } from '../shared/browser'
 import type { BrowserState } from '../shared/browser'
 import { OVERLAY_QUERY, isQuickView, overlayChannels } from '../shared/overlay'
 import { OVERLAY_GUTTER_BOTTOM, clampBelow, clampBounds, insideCard } from '../shared/overlay-geometry'
-import type { OmniboxViewState, OverlayBounds, OverlayEvent, OverlayKind, QuickView } from '../shared/overlay'
+import type { BubbleClosedEvent, BubblePayload, OmniboxViewState, OverlayBounds, OverlayEvent, OverlayKind, QuickView } from '../shared/overlay'
 import { isOmniboxScope } from '../shared/omnibox'
 import type { OmniboxSuggestion } from '../shared/omnibox'
 import type { PrewarmMode } from '../shared/settings'
@@ -23,8 +23,13 @@ interface HostedView {
   quick?: QuickView
   /** 这一页要画哪一个（目前只有 `bookmark-folder` 用：被点开的文件夹 id）。 */
   target?: string
-  /** 崩溃恢复气泡要报出的可恢复标签数（`kind === 'bubble'` 时有效）。 */
-  tabs?: number
+  /**
+   * 气泡载荷（`kind === 'bubble'` 时有效）。
+   *
+   * 两种气泡共用同一个叠加层文档，靠它区分内容——叠加层没有 `BrowserState`，
+   * 不知道主进程此刻在想什么，所以载荷必须**推**过去。
+   */
+  bubble?: BubblePayload
   /** 地址栏下拉当前内容（`quick.omnibox` 时有效）：`pull-overlay` 与重开时要补发。 */
   omnibox?: OmniboxViewState
 }
@@ -152,7 +157,9 @@ export function createShellOverlays(
    *
    * 由 `browser-window` 提供：气泡只负责收集回答，恢复/丢弃是窗口控制器的事。
    */
-  onBubbleAnswer: (restore: boolean) => void
+  onBubbleAnswer: (restore: boolean) => void,
+  /** 密码气泡的回答（`save=true` 保存）。迟到判定在主进程的提示服务里做。 */
+  onPasswordAnswer: (id: string, save: boolean) => void
 ) {
   const shell = window.webContents
   let flyout: HostedView | undefined
@@ -214,7 +221,7 @@ export function createShellOverlays(
     item.text = undefined
     item.kind = undefined
     item.quick = undefined
-    item.tabs = undefined
+    item.bubble = undefined
     item.omnibox = undefined
     shownKind = undefined
     shownQuick = undefined
@@ -238,7 +245,7 @@ export function createShellOverlays(
     if (restoreFocus && !window.isDestroyed() && window.isFocused() && !shell.isDestroyed()) shell.focus()
     if (kind === 'panel') send(shell, { type: 'panel-closed', restoreFocus })
     else if (kind === 'quick') send(shell, { type: 'quick-closed', restoreFocus })
-    else if (kind === 'bubble') send(shell, { type: 'bubble-closed' })
+    else if (kind === 'bubble') send(shell, bubbleClosedEvent(item))
     return true
   }
 
@@ -252,8 +259,42 @@ export function createShellOverlays(
   function answerBubble(restore: boolean): boolean {
     if (flyout?.kind !== 'bubble' || !flyout.bounds) return false
     hide(flyout)
-    send(shell, { type: 'bubble-closed' })
+    send(shell, bubbleClosedEvent(flyout))
     onBubbleAnswer(restore)
+    return true
+  }
+
+  /** 打开事件要带上载荷：叠加层是独立文档，它没有 `BrowserState`。 */
+  function bubbleOpenedEvent(item: HostedView, theme: 'light' | 'dark'): OverlayEvent {
+    const payload = item.bubble ?? { kind: 'session' as const, tabs: 0 }
+    return { type: 'bubble-opened', theme, ...payload } as OverlayEvent
+  }
+
+  /** 收起事件要带上"是哪一种气泡"（密码气泡还要带 id，供主进程判迟到回答）。 */
+  function bubbleClosedEvent(item: HostedView): BubbleClosedEvent {
+    const payload = item.bubble
+    if (payload?.kind === 'password') {
+      return { type: 'bubble-closed', kind: 'password', id: payload.id }
+    }
+    return { type: 'bubble-closed', kind: 'session' }
+  }
+
+  /**
+   * 密码气泡的回答：交给**外壳命令通道**，与崩溃恢复气泡不同。
+   *
+   * 为什么不同：恢复会话是"本窗口的事"，直接调控制器；而保存密码要落进
+   * 进程级的保险库，且必须做**迟到回答判定**——那条判定在
+   * `password-save-prompt.ts` 里，外壳命令 `answer-password` 是它的唯一入口。
+   * 若在这里直接写库，就等于绕过判定。
+   */
+  function answerPasswordBubble(id: string, save: boolean): boolean {
+    if (flyout?.kind !== 'bubble' || !flyout.bounds) return false
+    if (flyout.bubble?.kind !== 'password') return false
+    // id 不匹配 = 叠加层看到的还是旧提示：直接丢弃，不回话。
+    if (flyout.bubble.id !== id) return false
+    hide(flyout)
+    send(shell, bubbleClosedEvent(flyout))
+    onPasswordAnswer(id, save)
     return true
   }
 
@@ -410,7 +451,9 @@ export function createShellOverlays(
           send(item.view.webContents, { type: 'omnibox-state', state: item.omnibox })
         }
       }
-      else if (kind === 'bubble') send(item.view.webContents, { type: 'bubble-opened', theme, tabs: item.tabs ?? 0 })
+      else if (kind === 'bubble') {
+        send(item.view.webContents, bubbleOpenedEvent(item, theme))
+      }
     }
   }
 
@@ -692,7 +735,7 @@ export function createShellOverlays(
         if (live.kind === 'toast') send(live.view.webContents, { type: 'toast', text: live.text ?? '' })
         else if (live.kind === 'panel') send(live.view.webContents, { type: 'panel-opened', theme: currentTheme() })
         else if (live.kind === 'bubble') {
-          send(live.view.webContents, { type: 'bubble-opened', theme: currentTheme(), tabs: live.tabs ?? 0 })
+          send(live.view.webContents, bubbleOpenedEvent(live, currentTheme()))
         } else {
           send(live.view.webContents, {
             type: 'quick-opened', theme: currentTheme(), view: live.quick ?? 'settings', target: live.target
@@ -868,18 +911,36 @@ export function createShellOverlays(
         }
         const bounds = readBounds(value.bounds)
         if (!bounds) return false
-        if (!isFiniteNumber(value.tabs) || value.tabs < 0) return false
-        const tabs = Math.floor(value.tabs)
+        // 校验按气泡种类走：session 要标签数，password 要完整载荷。
+        if (value.kind === 'password') {
+          if (typeof value.id !== 'string' || !value.id) return false
+          if (typeof value.host !== 'string' || !value.host) return false
+          if (value.action !== 'save' && value.action !== 'update') return false
+          if (typeof value.username !== 'string') return false
+        } else if (!isFiniteNumber(value.tabs) || value.tabs < 0) {
+          return false
+        }
         const item = host()
         if (!item) return false
-        // 上次显示时的标签数：只在**数字变了**时补发一条打开事件。窗口缩放会重发
-        // `set-bubble`（换个 bounds），那时标签数没变，补发会白白让气泡重新抢一次焦点。
-        const previous = item.kind === 'bubble' ? item.tabs : undefined
-        item.tabs = tabs
+        /*
+         * 只在**载荷真的变了**时补发打开事件。窗口缩放会重发 `set-bubble`
+         * （换个 bounds），那时内容没变，补发会白白让气泡重新抢一次焦点。
+         */
+        const payload: BubblePayload = value.kind === 'password'
+          ? {
+              kind: 'password',
+              id: value.id as string,
+              host: value.host as string,
+              username: value.username as string,
+              action: value.action as 'save' | 'update'
+            }
+          : { kind: 'session', tabs: Math.floor((value.tabs ?? 0) as number) }
+        const previous = item.kind === 'bubble' ? item.bubble : undefined
+        item.bubble = payload
         if (!showOverlay('bubble', bounds)) return false
-        // 视图已经可见时 `sync()` 不会重发打开事件，文案就停在旧数字上。
-        if (item.ready && previous !== undefined && previous !== tabs) {
-          send(item.view.webContents, { type: 'bubble-opened', theme: currentTheme(), tabs })
+        // 视图已经可见时 `sync()` 不会重发打开事件，内容就停在上一次的样子上。
+        if (item.ready && previous !== undefined && JSON.stringify(previous) !== JSON.stringify(payload)) {
+          send(item.view.webContents, bubbleOpenedEvent(item, currentTheme()))
         }
         return true
       }

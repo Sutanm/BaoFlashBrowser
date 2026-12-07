@@ -993,14 +993,14 @@ async function openSessionBubble(): Promise<void> {
   await ensureSharedOverlay()
   sessionBubbleOpen.value = true
   const bounds = sessionBubbleBounds()
-  if (await window.baoOverlay.setBubble(bounds, sessionBubbleTabs.value)) return
+  if (await window.baoOverlay.setBubble(bounds, { kind: 'session', tabs: sessionBubbleTabs.value })) return
   /**
    * 共享进程模式下，叠加层文档是外壳刚 `window.open` 出来的：主进程接管与这条
    * `set-bubble` 可能撞在同一刻，视图还没就绪就会返回 false。接管是同步完成的，
    * 让一帧再试一次就够——不留重试的话，气泡要等到下一次投影变化才出现（可能就是永远不出现）。
    */
   await new Promise((done) => setTimeout(done, 120))
-  if (!await window.baoOverlay.setBubble(sessionBubbleBounds(), sessionBubbleTabs.value)) {
+  if (!await window.baoOverlay.setBubble(sessionBubbleBounds(), { kind: 'session', tabs: sessionBubbleTabs.value })) {
     sessionBubbleOpen.value = false
   }
 }
@@ -1009,7 +1009,7 @@ async function openSessionBubble(): Promise<void> {
 function closeSessionBubble(): void {
   if (!sessionBubbleOpen.value) return
   sessionBubbleOpen.value = false
-  void window.baoOverlay.setBubble(null, 0)
+  void window.baoOverlay.setBubble(null, { kind: 'session', tabs: 0 })
 }
 
 /**
@@ -1025,7 +1025,7 @@ watch(() => state.value?.sessionPrompt?.tabs, (tabs) => {
   }
   if (sessionBubbleOpen.value) {
     // 已经在显示：只把标签数与锚点刷新一遍（窗口缩放、多窗口会话并回后重开提示）。
-    void window.baoOverlay.setBubble(sessionBubbleBounds(), tabs)
+    void window.baoOverlay.setBubble(sessionBubbleBounds(), { kind: 'session', tabs })
     return
   }
   void openSessionBubble()

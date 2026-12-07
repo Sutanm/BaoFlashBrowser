@@ -249,9 +249,27 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     if (!view || !contents || contents.isDestroyed() || view.getVisible() === false) return undefined
     return { contents, bounds: view.getBounds() }
   }
+  /**
+   * 密码气泡的回答入口。
+   *
+   * 与外壳命令 `answer-password` **落在同一段逻辑**上（`passwordSavePrompt.answer`），
+   * 这样"叠加层点按钮"和"外壳发命令"不会有第二套语义。
+   */
+  async function runPasswordAnswer(id: string, decision: 'save' | 'dismiss'): Promise<void> {
+    const service = options.passwordSavePrompt
+    if (!service) return
+    if (service.answer(id, decision)) publish()
+  }
+
   const overlays = createShellOverlays(window, shellUrl, sameDocument, (input) => (active ? handleShortcut(active, input) : false), currentTheme, () => !hidden && !background, overlayPrewarmPolicy, sharedOverlayMode, pageFrame,
     // 气泡的回答（恢复 / 忽略）走与命令通道**同一对函数**：两条入口一套语义，不另写一份。
-    (restore) => { if (restore) restoreCrashSession(); else dismissCrashSession() })
+    (restore) => { if (restore) restoreCrashSession(); else dismissCrashSession() },
+    /*
+     * 密码气泡的回答**不在这里直接写库**：它必须经过提示服务做迟到回答判定，
+     * 而那条判定只在外壳命令 `answer-password` 里有。所以这里把回答塞回命令处理，
+     * 让两条入口最终落在同一个函数上。
+     */
+    (id, save) => { void runPasswordAnswer(id, save ? 'save' : 'dismiss') })
   const tabs: Tab[] = []
   const recentlyClosed: ClosedTab[] = []
   let active: Tab | undefined
@@ -456,6 +474,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       flash: plugins,
       flashHint: plugins ? undefined : options.flashHint,
       sessionPrompt: sessionPromptOf(),
+      // 保存密码提示（P2-UI Phase B）。投影**不含明文**，明文只在主进程的待确认槽里。
+      passwordPrompt: options.passwordSavePrompt?.current(),
       bookmarks: localizeBookmarkRoots(currentSettings().locale, bookmarkNodes()),
       bookmarkBarShown: bookmarkBarShown(active),
       bookmarksExpanded: expandedProjection(),
@@ -3123,6 +3143,17 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       case 'dismiss-session':
         if (!crashSession) return fail('no-session')
         dismissCrashSession()
+        break
+      /**
+       * 保存密码提示的回答（P2-UI Phase B）。
+       *
+       * `id` 不匹配 = 迟到回答（提示已被新候选替换），按 `stale-prompt` 拒绝——
+       * 若照做，会把"用户以为在保存 A"变成"实际保存了 B"。
+       */
+      case 'answer-password':
+        if (!options.passwordSavePrompt) return fail('no-prompt')
+        if (!options.passwordSavePrompt.answer(command.id, command.decision)) return fail('stale-prompt')
+        publish()
         break
       case 'drag-move':
         // 每帧一次相位同步，不进能力层：否则一次拖动会灌进上百条审计记录。

@@ -16,6 +16,8 @@ import { backgroundSmoke, hiddenSmoke } from './automation'
 import { createPasswordCaptureService } from './password-capture'
 import { createPasswordVault } from './password-vault'
 import { registerPasswordIpc } from './password-ipc'
+import { createPasswordSavePrompt } from './password-save-prompt'
+import { controllers } from './browser-window/controllers'
 
 app.setName('BaoFlashBrowser Next')
 
@@ -133,6 +135,35 @@ const passwordVault = createPasswordVault({
   db: () => vaultDatabase()
 })
 
+/**
+ * 保存密码提示（P2-UI Phase B）。
+ *
+ * 只在**保险库已启用**时才真的弹（见 `password-save-prompt.ts` 的 `offer`）：
+ * 没启用时用户点「保存」也存不进去，那种提示是骗人的。
+ *
+ * `onChange` 要广播到**所有窗口**：捕获发生在某个页面视图上，
+ * 但提示要出现在用户当前看的那个窗口——而保险库是进程级的，不归属任何窗口。
+ */
+const passwordSavePrompt = createPasswordSavePrompt({
+  vault: passwordVault,
+  onChange() {
+    for (const controller of controllers.values()) controller.refreshProjection()
+  }
+})
+
+/**
+ * 从文档 URL 取 origin（`scheme://host:port`）。取不到返回空串。
+ *
+ * 只做解析，不做判定——`http` 与 `https` 的区别由填充侧决定。
+ */
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
+  }
+}
+
 const passwordCapture = createPasswordCaptureService({
   async readCredentials(contents, candidate) {
     // 回读明文：**必须逐字段、按 DOM node id 取**，不能用选择器（站点会改写）。
@@ -168,11 +199,24 @@ const passwordCapture = createPasswordCaptureService({
     }
   },
   onCandidate(_contents, candidate, credentials) {
-    // P1-b 只记**不含凭据**的诊断行。明文长度都不打，只打"有没有"。
+    // 诊断行**不含凭据**：明文长度都不打，只打"有没有"。
     console.info(
       `[password] 捕获候选 host=${candidate.host} fields=${candidate.passwordFieldIds.length}` +
         ` user=${credentials.username ? 'yes' : 'no'} pass=${credentials.password ? 'yes' : 'no'}`
     )
+    /*
+     * 交给提示。明文在这里进主进程内存槽，**不进 BrowserState**。
+     *
+     * `shouldPromptSave()` 的判定在服务内部（没有明文 / 没有 host / 保险库没启用 → 不弹）。
+     */
+    passwordSavePrompt.offer({
+      host: candidate.host,
+      username: credentials.username,
+      password: credentials.password,
+      // `origin` 从文档 URL 取：保险库用它做协议判定（http 站点不填）
+      origin: originOf(candidate.url),
+      title: candidate.title ?? ''
+    })
   }
 })
 
@@ -190,6 +234,7 @@ async function openShellWindow(
     flashHint: flash.hint,
     initialAddress: address,
     passwordCapture,
+    passwordSavePrompt,
     ...session
   })
 }

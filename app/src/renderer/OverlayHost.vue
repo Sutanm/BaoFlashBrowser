@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { OmniboxViewState, QuickView } from '../shared/overlay'
+import type { BubblePayload, OmniboxViewState, QuickView } from '../shared/overlay'
 import { OVERLAY_GUTTER_BOTTOM, OVERLAY_GUTTER_X } from '../shared/overlay-geometry'
 import { useBrowserStore } from './stores/browser'
 import { applyShellTheme } from './theme'
@@ -28,6 +28,7 @@ const BookmarkEditPanel = defineAsyncComponent(() => import('./BookmarkEditPanel
 const BookmarkEditorPanel = defineAsyncComponent(() => import('./BookmarkEditorPanel.vue'))
 const BookmarkFolderMenu = defineAsyncComponent(() => import('./BookmarkFolderMenu.vue'))
 const SessionRestoreBubble = defineAsyncComponent(() => import('./SessionRestoreBubble.vue'))
+const PasswordSaveBubble = defineAsyncComponent(() => import('./PasswordSaveBubble.vue'))
 
 const store = useBrowserStore()
 const kind = ref<'panel' | 'quick' | 'toast' | 'bubble'>('panel')
@@ -36,6 +37,8 @@ const view = ref<QuickView>('settings')
 const target = ref<string>()
 /** 崩溃恢复气泡的可恢复标签数（`bubble-opened` 带过来）。 */
 const bubbleTabs = ref(0)
+/** 密码气泡的载荷（`kind === 'password'` 时有效）。明文不在里面——主进程从不发明文。 */
+const passwordBubble = ref<Extract<BubblePayload, { kind: 'password' }> | undefined>()
 /**
  * 地址栏下拉的内容。
  *
@@ -125,7 +128,15 @@ onMounted(() => {
       active.value = true
       markOpening()
     } else if (event.type === 'bubble-opened') {
-      bubbleTabs.value = event.tabs
+      if (event.kind === 'password') {
+        passwordBubble.value = {
+          kind: 'password', id: event.id, host: event.host,
+          username: event.username, action: event.action
+        }
+      } else {
+        passwordBubble.value = undefined
+        bubbleTabs.value = event.tabs
+      }
       kind.value = 'bubble'
       active.value = true
       markOpening()
@@ -194,7 +205,14 @@ onBeforeUnmount(() => {
     会让"已经关掉的气泡"继续留在 DOM 里，测试和辅助技术都会以为它还在。
   -->
   <div v-show="active && kind === 'bubble'" class="overlay-slot">
-    <SessionRestoreBubble :tabs="bubbleTabs" />
+    <PasswordSaveBubble
+      v-if="passwordBubble"
+      :prompt-id="passwordBubble.id"
+      :host="passwordBubble.host"
+      :username="passwordBubble.username"
+      :action="passwordBubble.action"
+    />
+    <SessionRestoreBubble v-else :tabs="bubbleTabs" />
   </div>
 </template>
 

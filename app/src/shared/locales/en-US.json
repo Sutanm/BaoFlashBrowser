@@ -456,5 +456,11 @@
   "还没有保存任何密码。": "No passwords saved yet.",
   "密码": "Passwords",
   "保存的密码由系统密钥加密，只有这台机器上的这个账户能解开": "Saved passwords are encrypted with a system key and can only be unlocked by this account on this device.",
-  "删除 {0} 的密码": "Delete the password for {0}"
+  "删除 {0} 的密码": "Delete the password for {0}",
+  "更新这个账号的密码？": "Update the password for this account?",
+  "保存这个密码？": "Save this password?",
+  "不保存": "Do not save",
+  "更新": "Update",
+  "这条保存提示已经消失了": "That save prompt is gone",
+  "提示已更新，请重新确认": "The prompt has changed, please confirm again"
 }

@@ -3,6 +3,7 @@ import type { BookmarkNode } from './bookmarks'
 import type { BrowserEngine, EngineSource } from './engine'
 import type { Locale, SettingKey, SettingValue, Settings, ThemeMode } from './settings'
 import type { TabGroup, TabGroupColor } from './tab-groups'
+import type { PasswordSaveDecision, PasswordSavePrompt } from './password-prompt'
 
 /**
  * 外壳三行 chrome 的固定高度（页面视图的 y 偏移由它们算出来）。
@@ -68,6 +69,11 @@ export type BrowserCommand =
    * （命令通道，测试/脚本用），两者最终走同一对函数。
    */
   | { type: 'restore-session' | 'dismiss-session' }
+  /**
+   * 保存密码提示的回答。`id` 是投影里的提示 id——主进程据此丢弃**迟到回答**
+   * （提示已换成下一次登录时，旧的「保存」不该把新凭据存进去）。
+   */
+  | { type: 'answer-password'; id: string; decision: PasswordSaveDecision }
   | { type: 'select' | 'close'; id: number }
   /** 标签操作（架构 §3）：复制、固定/取消固定、静音/取消静音，以及右键菜单。 */
   | { type: 'duplicate' | 'pin' | 'mute' | 'tab-menu'; id: number }
@@ -198,6 +204,14 @@ export type BrowserFailureCode =
   | 'bookmark-url-kind'
   | 'storage-unavailable'
   | 'no-session'
+  /** 保存密码提示不存在（已被回答或导航清掉）。 */
+  | 'no-prompt'
+  /**
+   * 迟到回答：提示已被新候选替换。
+   *
+   * 必须**拒绝**而不是将就——若照做，会把「用户以为在保存 A」变成「实际保存了 B」。
+   */
+  | 'stale-prompt'
   /** 统一能力层拒绝（A1-c）：详情看调用记录里的稳定码，界面只显示一句通用文案。 */
   | 'capability-denied'
 
@@ -226,6 +240,8 @@ export const browserFailureText: Record<BrowserFailureCode, string> = {
   'bookmark-url-kind': '文件夹没有网址，网址只能加在收藏上',
   'storage-unavailable': '设置存储不可用，本次无法保存',
   'no-session': '没有可恢复的上次会话',
+  'no-prompt': '这条保存提示已经消失了',
+  'stale-prompt': '提示已更新，请重新确认',
   'capability-denied': '该操作被浏览器能力层拒绝'
 }
 
@@ -316,6 +332,14 @@ export interface BrowserState {
   flashHint?: string
   /** 崩溃恢复提示；用户回答（恢复/忽略）后消失。 */
   sessionPrompt?: BrowserSessionPrompt
+  /**
+   * 保存密码提示（P2-UI Phase B）；用户回答后消失。
+   *
+   * **不含明文**：投影只有 host / 账号 / 标题，明文留在主进程
+   * （见 `main/password-save-prompt.ts`）。`BrowserState` 每次广播都会
+   * 序列化发给外壳，明文进来就等于把密码复制到另一个进程。
+   */
+  passwordPrompt?: PasswordSavePrompt
   /**
    * 收藏夹全量投影（两个永久根 + 全部节点，顺序由 `position` 决定）。
    *

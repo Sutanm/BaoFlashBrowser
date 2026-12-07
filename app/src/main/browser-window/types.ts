@@ -11,6 +11,7 @@ import type { SessionSnapshot } from '../../shared/session'
 import type { TabGroup } from '../../shared/tab-groups'
 import type { createShellOverlays } from '../shell-overlays'
 import type { PasswordCaptureService } from '../password-capture'
+import type { PasswordSavePromptService } from '../password-save-prompt'
 
 /**
  * 一次两阶段引擎切换的候选状态。
@@ -281,4 +282,11 @@ export interface BrowserWindowOptions {
    * 不传就完全不接线——这让既有 smoke 用例与工具栏/设置页等场景不受影响。
    */
   passwordCapture?: PasswordCaptureService
+  /**
+   * 保存密码提示（P2-UI Phase B）。
+   *
+   * 不传就完全不接线：状态投影里没有 `passwordPrompt`，命令也返回 `no-prompt`。
+   * 与 `passwordCapture` 同一套"可选接线"约定，既有 smoke 用例不受影响。
+   */
+  passwordSavePrompt?: PasswordSavePromptService
 }

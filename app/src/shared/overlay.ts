@@ -16,6 +16,31 @@ export const OVERLAY_QUERY = 'baoOverlay'
  */
 export type OverlayKind = 'panel' | 'toast' | 'quick' | 'bubble'
 
+/** 气泡有哪几种。共用同一个叠加层视图，靠它区分内容与语义。 */
+export type BubbleKind = 'session' | 'password'
+
+/**
+ * 气泡打开时要带给叠加层的载荷。
+ *
+ * 判别联合：`session` 带标签数，`password` 带站点/账号/动作。
+ * 用联合而不是"全字段可选"，是为了让叠加层**必须**处理每种气泡——
+ * 加一种新气泡时编译器会逼着补分支，不会静默渲染成空白。
+ */
+/** 气泡收起事件（带 id 时表示这是哪一条密码提示）。 */
+export type BubbleClosedEvent =
+  | { type: 'bubble-closed'; kind: 'session' }
+  | { type: 'bubble-closed'; kind: 'password'; id: string }
+
+export type BubblePayload =
+  | { kind: 'session'; tabs: number }
+  | {
+      kind: 'password'
+      id: string
+      host: string
+      username: string
+      action: 'save' | 'update'
+    }
+
 /**
  * 飞窗（`quick`）里的内容页。
  *
@@ -90,10 +115,15 @@ export type OverlayEvent =
    * `target` 是这一页要画**哪一个**（目前只有 `bookmark-folder` 用：横条上被点开的文件夹 id）。
    */
   | { type: 'quick-opened'; theme: 'light' | 'dark'; view: QuickView; target?: string }
-  /** 崩溃恢复气泡：`tabs` 是可恢复的标签数（跨上次所有窗口）。 */
-  | { type: 'bubble-opened'; theme: 'light' | 'dark'; tabs: number }
+  /**
+   * 气泡打开。
+   *
+   * 两种气泡共用同一个叠加层视图，靠 `kind` 区分——**必须有这个判别字段**：
+   * 叠加层是独立文档，它没有 `BrowserState`，不知道主进程此刻在想什么。
+   */
+  | ({ type: 'bubble-opened'; theme: 'light' | 'dark' } & BubblePayload)
   /** 气泡已收起（不论是用户回答、被别的浮层顶掉，还是提示被清除）。 */
-  | { type: 'bubble-closed' }
+  | { type: 'bubble-closed'; kind: BubbleKind; id?: string }
   // 飞窗里的「收藏夹」入口：外壳负责算锚点、开飞窗（它才知道星标按钮在哪）。
   | { type: 'bookmarks-requested' }
   // 快捷设置里的「历史记录」入口：外壳先显示临时工具栏按钮，再把飞窗锚到它下面。
@@ -175,7 +205,7 @@ export type OverlayCommand =
    *
    * 由外壳下发而不是主进程自己算：锚点是工具栏最右那颗按钮，只有外壳知道它的实际矩形。
    */
-  | { type: 'set-bubble'; bounds: OverlayBounds | null; tabs: number }
+  | ({ type: 'set-bubble'; bounds: OverlayBounds | null } & BubblePayload)
   /** Bubble only. 气泡自己量出内容高度后上报（与 panel/quick 同一套「卡片高度」约定）。 */
   | { type: 'resize-bubble'; height: number }
   /**
@@ -184,7 +214,14 @@ export type OverlayCommand =
    * 回答只走这一条命令（Esc 与右上角 ×、主按钮都归到它）：气泡自己不知道会话在不在内存里，
    * 「建标签 / 清挂起」是主进程的事。
    */
-  | { type: 'close-bubble'; restore: boolean }
+  | { type: 'close-bubble'; kind: 'session'; restore: boolean }
+  /**
+   * 密码气泡的回答。
+   *
+   * 带上 `id`：主进程据此判定"迟到回答"（提示已被新候选替换）。
+   * 不带 id 就等于让叠加层替主进程猜是哪一条——那正是会存错凭据的做法。
+   */
+  | { type: 'close-bubble'; kind: 'password'; id: string; save: boolean }
   /** Quick only. 飞窗里的「收藏夹」入口：转给外壳，由它算星标锚点后重新打开。 */
   | { type: 'open-bookmarks' }
   /** Quick only. 请求外壳打开历史记录飞窗。 */
@@ -250,11 +287,18 @@ export interface OverlayBridge {
   /** Quick only. 关闭并把焦点还给齿轮。 */
   closeQuick(restoreFocus?: boolean): Promise<boolean>
   /** Shell only. 显示/更新崩溃恢复气泡；null 收起（用户还没回答时不代表回答）。 */
-  setBubble(bounds: OverlayBounds | null, tabs: number): Promise<boolean>
+  setBubble(bounds: OverlayBounds | null, payload: BubblePayload): Promise<boolean>
   /** Bubble only. 上报卡片高度（主进程加投影边距后设视图高度）。 */
   resizeBubble(height: number): Promise<boolean>
   /** Bubble only. 用户回答：`restore=true` 恢复标签，`false` 丢弃会话。 */
   closeBubble(restore: boolean): Promise<boolean>
+  /**
+   * 密码气泡的回答。
+   *
+   * **必须带 `id`**：主进程据此判定迟到回答（提示已被新候选替换）。
+   * 不带 id 就等于让叠加层替主进程猜是哪一条——那正是会存错凭据的做法。
+   */
+  closePasswordBubble(id: string, save: boolean): Promise<boolean>
   /** Toast only. Native notifies shell to clear its message. */
   dismissToast(): Promise<boolean>
   /** Panel only. Relay a command failure to the shell, which owns toast text. */

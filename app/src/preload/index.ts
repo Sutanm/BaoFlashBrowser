@@ -122,9 +122,18 @@ const overlay: OverlayBridge = {
   openDownloads: () => runOverlay({ type: 'open-downloads' }),
   openBookmarkEditor: () => runOverlay({ type: 'open-bookmark-editor' }),
   closeQuick: (restoreFocus = true) => runOverlay({ type: 'close-quick', restoreFocus }),
-  setBubble: (bounds, tabs) => runOverlay({ type: 'set-bubble', bounds, tabs }),
+  /**
+   * `payload` 承载气泡内容：`{ kind: 'session', tabs }` 或
+   * `{ kind: 'password', id, host, username, action }`。
+   *
+   * 用载荷而不是散参数：两种气泡共用同一个叠加层视图，散参数会让
+   * "这个字段对这种气泡有没有意义"变得不可检查。
+   */
+  setBubble: (bounds, payload) => runOverlay({ type: 'set-bubble', bounds, ...payload }),
   resizeBubble: (height) => runOverlay({ type: 'resize-bubble', height }),
-  closeBubble: (restore) => runOverlay({ type: 'close-bubble', restore }),
+  closeBubble: (restore) => runOverlay({ type: 'close-bubble', kind: 'session', restore }),
+  /** 密码气泡的回答（带 id：主进程据此判迟到回答）。 */
+  closePasswordBubble: (id, save) => runOverlay({ type: 'close-bubble', kind: 'password', id, save }),
   dismissToast: () => runOverlay({ type: 'dismiss-toast' }),
   reportFailure: (text) => runOverlay({ type: 'report-failure', text }),
   reportReady: () => runOverlay({ type: 'report-ready' }),
