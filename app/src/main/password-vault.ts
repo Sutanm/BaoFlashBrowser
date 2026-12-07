@@ -167,7 +167,14 @@ function readBackend(safeStorage: SafeStorageLike): string | undefined {
 }
 
 export function createPasswordVault(options: PasswordVaultOptions) {
-  const log = options.log ?? ((message: string, error?: unknown) => console.warn(message, error))
+  const log =
+    options.log ??
+    ((message: string, error?: unknown) => {
+      // **只在真有 error 时传第二个参数**：否则 `console.warn(msg, undefined)`
+      // 会在每行日志尾部多打一个 `undefined`（2026-12-07 用户报的）。
+      if (error === undefined) console.warn(message)
+      else console.warn(message, error)
+    })
   const now = options.now ?? (() => Date.now())
   const keyFile = join(options.userDataDirectory, VAULT_KEY_FILE)
 

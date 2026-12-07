@@ -1,4 +1,5 @@
 import { installJsonpCapture } from './page-capture'
+import { installSubmitObserver } from './page-submit'
 import { installChipsCookieShim } from './chips-cookie'
 
 /**
@@ -32,3 +33,14 @@ installJsonpCapture('full')
  * 首次写入时才走新逻辑。
  */
 installChipsCookieShim()
+
+/**
+ * 表单提交观察（缺陷修复 2026-12-07）。
+ *
+ * 用户实测「正常登录没有保存提示」的根因：真实点击登录按钮时内核**不发提交信号**
+ * （我们当时把提交定义成了"密码框被清空"，而真实登录通常不清空）。
+ *
+ * 本观察器只上报"提交发生了"这个事实，**不带任何值**；
+ * 明文仍由主进程自己取（快照 / DOM 回读）。详见 `page-submit.ts` 文件头。
+ */
+installSubmitObserver()

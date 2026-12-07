@@ -32,6 +32,17 @@ import {
  */
 
 /** 一次"等待用户决定"的候选捕获。 */
+/** 页面侧提交观察的通道名（与 `preload/page-submit.ts` 逐字一致）。 */
+const SUBMIT_CHANNEL = 'password:submit-observed'
+
+/**
+ * 同一次提交的多个信号合并窗口（毫秒）。
+ *
+ * 取 1 秒：真实用户不会在 1 秒内登录两次，而同一份提交的
+ * `login-click` / `form-submit` / 内核信号都在几十毫秒内到达。
+ */
+const CANDIDATE_MERGE_MS = 1_000
+
 export interface CaptureCandidate {
   /** 站点 host（已归一化）。 */
   readonly host: string
@@ -63,6 +74,14 @@ interface State {
   documentId: number
   url: string
   title: string
+  /**
+   * 上一次已上报候选的时刻（用于合并"同一次提交的多个信号"）。
+   *
+   * 为什么会重复：真实点击「登录」时，页面侧可能同时发 `login-click` 与
+   * `form-submit`，内核也可能再补一个信号。它们描述的是**同一次提交**，
+   * 用户不该看到提示闪两下（第二次会换新 id，把用户的第一次点击作废）。
+   */
+  lastEmitAt?: number
   /**
    * 最近一次"用户编辑密码框"的快照。
    *
@@ -155,6 +174,68 @@ async function captureSnapshot(contents: WebContents, state: State): Promise<voi
 }
 
 export function createPasswordCaptureService(options: CaptureServiceOptions) {
+  /**
+   * 攒够了就交给上层。**两处调用**：内核提交信号、页面侧提交观察。
+   *
+   * 抽出来是为了让两条入口共用同一套判定（会话可捕获 → host 有效 → 取明文），
+   * 不写两份——两份迟早会分叉。
+   *
+   * 明文取值顺序：**快照优先**（提交时 DOM 常已清空）→ 回退读 DOM。
+   * 这正是老项目 `_rawPass` 存在的理由。
+   */
+  function emitCandidate(contents: WebContents, state: State): void {
+    if (contents.isDestroyed()) return
+    if (!sessionIsCapturable(state.session)) return
+
+    const host = hostOf(state.url)
+    if (!host) return
+
+    /*
+     * **合并同一次提交的多个信号**。
+     *
+     * 真实点击「登录」会同时产生 `login-click` + `form-submit`（外加内核可能补的
+     * 信号），它们说的是同一件事。不去重的话：
+     * - 上层会收到两条候选（日志里看得到两次）；
+     * - 保存提示会被第二次替换、换新 id，用户的第一次点击就作废了。
+     *
+     * 窗口取 1 秒：真实用户不会在 1 秒内登录两次，而同一份提交的信号都在几十毫秒内。
+     */
+    const now = Date.now()
+    if (state.lastEmitAt !== undefined && now - state.lastEmitAt < CANDIDATE_MERGE_MS) return
+    state.lastEmitAt = now
+
+    const candidate: CaptureCandidate = {
+      host,
+      url: state.url,
+      title: state.title,
+      passwordFieldIds: state.session.passwordFields,
+      usernameFieldIds: state.session.usernameFields
+    }
+
+    const fromSnapshot = state.snapshot
+    if (fromSnapshot && fromSnapshot.password) {
+      options.onCandidate(contents, candidate, {
+        username: fromSnapshot.username,
+        password: fromSnapshot.password
+      })
+      state.snapshot = undefined
+      return
+    }
+
+    // 脚本直接提交（DOM 还没清空）会走到这里。
+    // 取不到就当没发生（保守），绝不让一次读失败影响页面。
+    void options
+      .readCredentials(contents, candidate)
+      .then((credentials) => {
+        if (!credentials) return
+        if (contents.isDestroyed()) return
+        options.onCandidate(contents, candidate, credentials)
+      })
+      .catch((error: unknown) => {
+        console.warn('[password] 读取凭据失败，放弃本次捕获。', error)
+      })
+  }
+
   /** 把一个 webContents 纳入捕获范围（页面视图创建时调用）。 */
   function attach(contents: WebContents): void {
     if (!contents || contents.isDestroyed()) return
@@ -194,6 +275,10 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
         void captureSnapshot(contents, state)
       }
 
+      if (process.env.BAO_AUTOFILL_TRACE === '1') {
+        console.info(`[autofill-trace] kind=${event.kind} field=${event.fieldKind} id=${event.fieldId}`)
+      }
+
       const submitted = handleEvent(contents, state, event)
 
       // 文档变了（preload 拿不到导航事件，这里用 URL 变化做兜底）：
@@ -207,49 +292,28 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
       }
 
       if (!submitted) return
-      if (!sessionIsCapturable(state.session)) return
+      emitCandidate(contents, state)
+    })
 
-      const host = hostOf(state.url)
-      if (!host) return
-
-      const candidate: CaptureCandidate = {
-        host,
-        url: state.url,
-        title: state.title,
-        passwordFieldIds: state.session.passwordFields,
-        usernameFieldIds: state.session.usernameFields
+    /**
+     * 页面侧的提交观察（缺陷修复 2026-12-07）。
+     *
+     * 为什么需要它：真实点击「登录」时，内核只发 `user-gesture-observed` 与
+     * `text-field-value-changed`，**没有提交信号**——我们把"提交"定义成了
+     * `password-field-reset`（密码框被清空），而真实登录通常不清空。
+     *
+     * 页面侧只告诉我们"提交发生了"（**不带任何值**），明文仍由这里自己取。
+     * 详见 `preload/page-submit.ts` 的文件头。
+     */
+    contents.on('ipc-message', (_event, channel, ...args) => {
+      if (channel !== SUBMIT_CHANNEL) return
+      if (contents.isDestroyed()) return
+      const payload = args[0] as { kind?: unknown } | undefined
+      if (!payload || typeof payload.kind !== 'string') return
+      if (process.env.BAO_AUTOFILL_TRACE === '1') {
+        console.info(`[autofill-trace] page-submit kind=${payload.kind}`)
       }
-
-      // ⚠️ 提交信号（尤其 password-field-reset）的定义就是"密码框**已经被清空**"，
-      // 此刻再读 DOM 只能读到空串。所以明文必须在**值变化时**就快照——这正是老项目
-      // `_rawPass` 存在的理由。
-      //
-      // P1-b 的取舍：快照放在**主进程内存**里、随会话清空，不进磁盘；且只在
-      // "可捕获会话"里保留最近一次值。P2 有了保险库之后，这里会改成
-      // "渲染侧单次上行"，那时才需要考虑跨进程的最小暴露面。
-      // 优先用快照（提交时 DOM 通常已空）；没有快照才回 DOM 读一次。
-      const fromSnapshot = state.snapshot
-      if (fromSnapshot && fromSnapshot.password) {
-        options.onCandidate(contents, candidate, {
-          username: fromSnapshot.username,
-          password: fromSnapshot.password
-        })
-        state.snapshot = undefined
-        return
-      }
-
-      // 走回调回读（XHR 提交等 DOM 还没清空的形态会走到这里）。
-      // 取不到就当没发生（保守），绝不让一次读失败影响页面。
-      void options
-        .readCredentials(contents, candidate)
-        .then((credentials) => {
-          if (!credentials) return
-          if (contents.isDestroyed()) return
-          options.onCandidate(contents, candidate, credentials)
-        })
-        .catch((error: unknown) => {
-          console.warn('[password] 读取凭据失败，放弃本次捕获。', error)
-        })
+      emitCandidate(contents, ensure())
     })
 
     /**
