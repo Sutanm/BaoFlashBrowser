@@ -197,6 +197,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | 密码（P1-c） | [密码填充](reports/2026-12-06-p1c-password-fill.md)（**已交付**：33 单测 + 填充验收 **11/11**；暂不接应用运行——当前无凭据来源，接线在 P2） |
 | 密码（P1-c 补漏） | [iframe 与 Shadow DOM 覆盖](reports/2026-12-06-p1c-iframe-shadow.md)（**已交付**：跨源 iframe 靠 `WebFrameMain` 逐帧执行 + Shadow DOM 深度穿透，**8/8**；主框架回归 11/11） |
 | 密码（P1-d） | [JSONP / URL 形态捕获](reports/2026-12-06-p1d-password-jsonp.md)（**已交付**：老站点唯一通道，**5/5**；主通道用 `PerformanceObserver` 只读旁路，不劫持 `window.fetch`） |
+| 密码（P2） | [密码保险库](reports/2026-12-07-p2-password-vault.md)（**已交付**：safeStorage + AES-GCM，schema v13；单测 58 + 真 safeStorage 探针 **14/14**；保存 UI 未做） |
 | 其他 | [新标签页对齐](reports/2026-11-24-newtab-alignment.md) · [新窗口形态](reports/2026-11-24-popup-vs-newtab.md) · [聚焦环调研](reports/2026-11-24-focus-ring-research.md) |
 
 ### 7.6 上游原文与工具

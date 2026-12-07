@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, protocol } from 'electron'
+import { app, BrowserWindow, Menu, protocol, safeStorage } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createBrowserWindow, flushSession, holdSession, registerBrowserIpc, sessionRestorePending } from './browser-window'
@@ -9,11 +9,12 @@ import { registerPopupChromeIpc } from './popup-chrome'
 import { registerWindowControlIpc } from './window-control'
 import { registerNetBroker } from './net-broker'
 import { internalSchemePrivileges } from './internal-pages'
-import { closeStorage, initStorage, markSessionExit, session as storedSession, sessionExit, settings } from './storage'
+import { closeStorage, initStorage, markSessionExit, session as storedSession, sessionExit, settings, vaultDatabase } from './storage'
 import { sessionTabCount } from '../shared/session'
 import type { SessionSnapshot } from '../shared/session'
 import { backgroundSmoke, hiddenSmoke } from './automation'
 import { createPasswordCaptureService } from './password-capture'
+import { createPasswordVault } from './password-vault'
 
 app.setName('BaoFlashBrowser Next')
 
@@ -110,6 +111,27 @@ function startupAddress(): string | undefined {
  * 保存目标，取到值也只用于判断去重。`onCandidate` 同样只记日志，
  * UI 与去重提示在 P1-c/P2 接。
  */
+/**
+ * 密码保险库（P 系列 P2）。
+ *
+ * **进程级单例**，与捕获服务同构。密钥在 `userData/password-key.json`
+ * （独立于 `db/`），密文条目在业务库的 `password_entries` 表。
+ *
+ * 启动时**只加载密钥、不建库**：首次启用必须由用户显式触发
+ * （`initVault()`），因为建库会写密钥文件——启动期的隐式写入会让
+ * "用户从没同意存密码"变成既成事实。
+ *
+ * 加载失败不影响浏览：状态是 `retrying` / `blocked` / `unavailable`，
+ * 三者都只影响密码功能，不动任何数据。
+ */
+const passwordVault = createPasswordVault({
+  userDataDirectory: app.getPath('userData'),
+  // 直接传 Electron 的 safeStorage：它的异步 API 已在 P2 前置实测可用。
+  // 不做自研 keyring——老项目那个 PowerShell 子进程正是 09-20 事故的超时来源。
+  safeStorage,
+  db: () => vaultDatabase()
+})
+
 const passwordCapture = createPasswordCaptureService({
   async readCredentials(contents, candidate) {
     // 回读明文：**必须逐字段、按 DOM node id 取**，不能用选择器（站点会改写）。
@@ -193,6 +215,20 @@ const started = app.whenReady()
     if (!primaryInstance) return
     await initStorage()
     await initDownloads()
+    /**
+     * 加载密码保险库密钥。
+     *
+     * **只加载、不建库**（建库要用户显式启用）。失败不阻断启动：
+     * 捕获与填充会在状态非 `ok` 时自行放弃，页面浏览完全不受影响。
+     * 这里不 await 失败——`loadKey()` 自己吞掉分类，只返回快照。
+     */
+    const vaultSnapshot = await passwordVault.loadKey()
+    if (vaultSnapshot.status !== 'ok') {
+      console.info(
+        `[vault] 密码保险库未就绪：status=${vaultSnapshot.status}` +
+          (vaultSnapshot.issue ? ` issue=${vaultSnapshot.issue}` : '')
+      )
+    }
     const saved = startupAddress() ? undefined : storedSession()
     /**
      * `'pending'` = 上次的恢复提示**没人回答**（用户直接退出或关掉了提示窗口）。

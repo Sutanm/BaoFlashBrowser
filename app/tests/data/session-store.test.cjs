@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { once } = require('node:events')
 const { createServer } = require('node:http')
-const { existsSync, readdirSync } = require('node:fs')
+const { existsSync, readFileSync, readdirSync } = require('node:fs')
 const { mkdtemp, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
@@ -22,6 +22,20 @@ function executablePath() {
   const path = process.env.ELECTRON_EXEC_PATH
   assert.ok(path && require('node:path').isAbsolute(path), '请设置 ELECTRON_EXEC_PATH 为自编译 Electron 的绝对路径。')
   return path
+}
+
+/**
+ * 当前 schema 版本**从源码读**，不硬编码。
+ *
+ * 教训（2026-12-07）：这里原来写死 `12`，P2 把 SCHEMA_VERSION 提到 13 之后
+ * 测试立刻变红——而它报的是"库版本应升到当前 schema"，看起来像迁移坏了。
+ * 硬编码的期望值会让每次升 schema 都产生一次误报。
+ */
+function currentSchemaVersion() {
+  const source = readFileSync(resolve(__dirname, '../../src/main/db/store.ts'), 'utf8')
+  const match = source.match(/export const SCHEMA_VERSION = (\d+)/)
+  assert.ok(match, '源码里找不到 SCHEMA_VERSION')
+  return Number(match[1])
 }
 
 const isShellPage = (page) => page.url().endsWith('/out/renderer/index.html')
@@ -147,13 +161,15 @@ test('v1 库升级到当前 schema：建立 session/收藏夹/历史表、保留
       await app.close()
     }
 
-    assert.equal(inspect(profilePath, 'PRAGMA user_version')[0].user_version, 12, '库版本应升到当前 schema')
+    assert.equal(inspect(profilePath, 'PRAGMA user_version')[0].user_version, currentSchemaVersion(), '库版本应升到当前 schema')
     assert.deepEqual(inspect(profilePath, 'SELECT id, saved_path, source_url, failure, started_at, direct_url FROM downloads'), [],
       '迁移后的下载表应包含管理页所需字段')
     assert.deepEqual(inspect(profilePath, 'SELECT id FROM download_resume'), [], '旧库迁移后应包含空续传表')
     const tables = inspect(profilePath, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .map((row) => row.name)
     assert.ok(tables.includes('session'), '升级后必须有 session 表')
+    // v13（P2 密码保险库）：旧库升级后要有条目表
+    assert.ok(tables.includes('password_entries'), '升级后必须有 password_entries 表')
     assert.ok(tables.includes('settings') && tables.includes('engine_rules'), '旧表不能被重建掉')
 
     assert.deepEqual(

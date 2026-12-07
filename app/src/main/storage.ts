@@ -59,6 +59,21 @@ export function storageStatus(): 'ready' | 'unavailable' {
   return store ? 'ready' : 'unavailable'
 }
 
+/**
+ * 把业务库交给**密码保险库**（P 系列 P2）。
+ *
+ * 为什么要这个口子而不是再加十几个 `xxxPasswordData()` 包装：
+ * 保险库自己是一个完整模块（密钥状态机、加解密、失败二分），
+ * 它需要的是"一个能读写的库"，不是"一堆被拆散的单条操作"。
+ * 而 `store` 的所有权必须留在本模块——所以只暴露**只读的访问器**，
+ * 不暴露 setter，也不让保险库自己开关库。
+ *
+ * 库打不开时返回 `undefined`：保险库据此报 `no-store`，不写任何东西。
+ */
+export function vaultDatabase(): OpenedStore['db'] | undefined {
+  return store?.db
+}
+
 /** 失败原因用稳定代码暴露给外壳（不把 SQLite 路径/errstr 漏给 UI）。 */
 export function storageErrorCode(): string | undefined {
   return failure

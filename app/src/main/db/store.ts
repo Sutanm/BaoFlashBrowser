@@ -16,6 +16,7 @@ import {
   addDownloadFailure, addDownloadFileState, addDownloadManagementFields, addDownloadSavedPath, addDownloadSourceUrl,
   createDownloadResumeTable, createDownloadsTable
 } from './downloads'
+import { createPasswordEntriesTable } from './passwords'
 import { Database, DatabaseError, toDatabaseError } from './sqlite'
 import type { Row } from './sqlite'
 
@@ -34,7 +35,7 @@ import type { Row } from './sqlite'
  * ```
  */
 
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 /** 一次性导入的幂等锚点：以库里的标记为准，而不是 JSON 文件是否还在。 */
 const IMPORT_MARKER = 'migration.engine-rules@1'
 /**
@@ -246,7 +247,8 @@ const MIGRATIONS: ReadonlyArray<{ version: number; apply: (db: Database) => void
   { version: 9, apply: addDownloadSourceUrl },
   { version: 10, apply: addDownloadFailure },
   { version: 11, apply: addDownloadManagementFields },
-  { version: 12, apply: addDownloadFileState }
+  { version: 12, apply: addDownloadFileState },
+  { version: 13, apply: createPasswordEntriesTable }
 ]
 
 /**

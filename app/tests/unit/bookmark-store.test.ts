@@ -59,7 +59,13 @@ function otherIds(store: OpenedStore): string[] {
 describe('新库播种与版本', () => {
   it('使用当前 schema，并种下两个永久根', async () => {
     const store = await openTemp()
-    expect(SCHEMA_VERSION).toBe(12)
+    // **不要把这个值写死**：每次升 schema 都会误报（2026-12-07 P2 把 12→13 时踩过）。
+    // 真正要钉的是两条不变量：
+    //   1. schema 只增不减（降到 12 以下说明有人回退了迁移）；
+    //   2. 新库必须被标成**当前**版本。
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(12)
+    const version = store.db.pragma<{ user_version: number }>('PRAGMA user_version')
+    expect(Number(version?.user_version)).toBe(SCHEMA_VERSION)
     const roots = readBookmarks(store.db).filter((node) => node.parentId === null)
     expect(roots.map((node) => node.id)).toEqual([BOOKMARK_BAR_ROOT, BOOKMARK_OTHER_ROOT])
     expect(roots.map((node) => node.title)).toEqual(['收藏夹栏', '其他收藏夹'])
