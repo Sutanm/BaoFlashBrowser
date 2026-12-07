@@ -5,6 +5,8 @@ import { getInternalSession } from './sessions'
 import { toPasswordStatusView, passwordChannels, sortPasswordEntries } from '../shared/password-ui'
 import type { PasswordEntryView, PasswordOpCode, PasswordOpResult, PasswordStatusView } from '../shared/password-ui'
 import type { PasswordVault } from './password-vault'
+import type { ViewGateService } from './view-gate'
+import type { GateStatusView, RevealOutcome } from '../shared/password-ui'
 
 /**
  * 密码管理的 IPC（P 系列 P2-UI）。
@@ -61,7 +63,7 @@ function codeForReason(reason: string | undefined): PasswordOpCode {
   }
 }
 
-export function registerPasswordIpc(vault: PasswordVault): void {
+export function registerPasswordIpc(vault: PasswordVault, gate: ViewGateService): void {
   ipcMain.handle(passwordChannels.status, (event): PasswordStatusView | null => {
     if (!isSettingsSender(event)) return null
     const snapshot = vault.snapshot()
@@ -115,6 +117,70 @@ export function registerPasswordIpc(vault: PasswordVault): void {
     // 界面上的"清空全部密码"就是这个语义：保险库仍然可用，只是没有条目了。
     const removed = vault.clearEntries()
     return removed >= 0 ? OK : fail('save-failed')
+  })
+
+  /* ---------------------------------------------------------------- *
+   * 查看门禁（P3）
+   * ---------------------------------------------------------------- */
+
+  ipcMain.handle(passwordChannels.gateStage, (event, id: unknown): GateStatusView | null => {
+    if (!isSettingsSender(event)) return null
+    if (typeof id !== 'string' || !id) return null
+    return {
+      stage: gate.stageFor(id),
+      lockedForMs: gate.lockedForMs(),
+      remainingAttempts: gate.remainingAttempts(),
+      configured: gate.isConfigured()
+    }
+  })
+
+  ipcMain.handle(passwordChannels.gateConfigured, (event): boolean => {
+    if (!isSettingsSender(event)) return false
+    return gate.isConfigured()
+  })
+
+  ipcMain.handle(passwordChannels.gateSetPassword, (event, password: unknown): { ok: boolean; code: string } => {
+    if (!isSettingsSender(event)) return { ok: false, code: 'forbidden-sender' }
+    if (typeof password !== 'string') return { ok: false, code: 'invalid' }
+    const outcome = gate.setPassword(password)
+    return outcome === 'ok' ? { ok: true, code: 'ok' } : { ok: false, code: outcome }
+  })
+
+  /**
+   * **看明文的唯一入口**。
+   *
+   * 顺序不可变（`shared/view-gate.ts` 的 `viewGateStage`）：
+   * 库可解密 → 条目存在 → 是否锁定 → 验证密码 → 才解密。
+   *
+   * 注意"验证"在"解密"**之前**：先拿到明文再验证，等于把明文短暂地
+   * 交给了未通过验证的调用方——哪怕只有几微秒，那也是一次泄露窗口。
+   */
+  ipcMain.handle(passwordChannels.reveal, async (event, payload: unknown): Promise<RevealOutcome> => {
+    if (!isSettingsSender(event)) return { ok: false, code: 'forbidden-sender' }
+    const record = (payload ?? {}) as { id?: unknown; password?: unknown }
+    if (typeof record.id !== 'string' || !record.id) return { ok: false, code: 'no-entry' }
+    if (typeof record.password !== 'string') return { ok: false, code: 'denied' }
+
+    const auth = await gate.verify(record.id, record.password)
+    if (!auth.ok) {
+      // 门禁的码直接透出（`denied` / `locked` / `not-configured` …），
+      // 界面按码取文案；`remainingAttempts` / `lockedForMs` 一并给。
+      return {
+        ok: false,
+        code: auth.code === 'cancelled' || auth.code === 'account-locked' || auth.code === 'backend-unavailable'
+          ? 'vault-unavailable'
+          : auth.code,
+        remainingAttempts: auth.remainingAttempts,
+        lockedForMs: auth.lockedForMs
+      }
+    }
+
+    const revealed = vault.reveal(record.id)
+    if (!revealed.ok || revealed.password === undefined) {
+      return { ok: false, code: revealed.reason === 'missing' ? 'no-entry' : 'decrypt-failed' }
+    }
+    const entry = vault.list().find((item) => item.id === record.id)
+    return { ok: true, password: revealed.password, username: entry?.username ?? '' }
   })
 }
 

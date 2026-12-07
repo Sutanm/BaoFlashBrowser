@@ -16,6 +16,7 @@ import { backgroundSmoke, hiddenSmoke } from './automation'
 import { createPasswordCaptureService } from './password-capture'
 import { createPasswordVault } from './password-vault'
 import { registerPasswordIpc } from './password-ipc'
+import { createViewGate } from './view-gate'
 import { createPasswordSavePrompt } from './password-save-prompt'
 import { createFillScheduler } from './password-fill'
 import { canAutofillOnUrl, isFillable, pickCredentialFor } from '../shared/password-credential'
@@ -215,6 +216,20 @@ function originOf(url: string): string {
   }
 }
 
+/**
+ * 查看门禁（P3）。
+ *
+ * C 档（自定义查看密码 + PBKDF2）是默认通道，跨平台可用。
+ * A 档（Windows 系统凭据对话框）本轮不做——见 `docs/reports/2026-12-07-p3-view-gate.md`。
+ *
+ * 失败计数与凭据都放在 `userData` 根下（**不进业务库**）：
+ * 清浏览数据 / `resetAll` 不该顺带解锁。
+ */
+const viewGate = createViewGate({
+  userDataDirectory: app.getPath('userData'),
+  vault: passwordVault
+})
+
 const passwordCapture = createPasswordCaptureService({
   async readCredentials(contents, candidate) {
     // 回读明文：**必须逐字段、按 DOM node id 取**，不能用选择器（站点会改写）。
@@ -321,7 +336,7 @@ const started = app.whenReady()
      * 这里不 await 失败——`loadKey()` 自己吞掉分类，只返回快照。
      */
     // 密码管理 IPC：独立注册，不依赖任何窗口（保险库是进程级单例）。
-    registerPasswordIpc(passwordVault)
+    registerPasswordIpc(passwordVault, viewGate)
     const vaultSnapshot = await passwordVault.loadKey()
     if (vaultSnapshot.status !== 'ok') {
       console.info(

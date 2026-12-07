@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import { passwordChannels } from '../shared/password-ui'
-import type { PasswordBridge } from '../shared/password-ui'
+import type { GateBridge, PasswordBridge } from '../shared/password-ui'
 import { settingsChannels } from '../shared/settings'
 import type { Locale, SettingsBridge, SettingsSnapshot, SettingsWriteResult } from '../shared/settings'
 import { ntpChannels } from '../shared/ntp'
@@ -37,6 +37,19 @@ const historyChannels = {
  * 主进程侧按**三条件**校验发送者（内部会话 + 主帧 + `bao://settings`），
  * 见 `main/password-ipc.ts`。
  */
+/**
+ * 查看门禁桥（P3）。
+ *
+ * 与 `baoPasswords` 分开：门禁是**另一个安全边界**（它管"能不能看"），
+ * 混进密码桥会让"哪条通道能拿到明文"变得不清晰——而明文的唯一入口
+ * 必须是 `reveal(id, password)`。
+ */
+const passwordsGate: GateBridge = {
+  gateStatus: (id) => ipcRenderer.invoke(passwordChannels.gateStage, id),
+  setViewPassword: (password) => ipcRenderer.invoke(passwordChannels.gateSetPassword, password),
+  reveal: (id, password) => ipcRenderer.invoke(passwordChannels.reveal, { id, password })
+}
+
 const passwords: PasswordBridge = {
   status: () => ipcRenderer.invoke(passwordChannels.status),
   enable: () => ipcRenderer.invoke(passwordChannels.enable),
@@ -99,6 +112,7 @@ const history: HistoryBridge = {
 
 contextBridge.exposeInMainWorld('baoSettings', settings)
 contextBridge.exposeInMainWorld('baoPasswords', passwords)
+contextBridge.exposeInMainWorld('baoPasswordsGate', passwordsGate)
 contextBridge.exposeInMainWorld('baoLocale', {
   subscribe(listener: (locale: Locale) => void): () => void {
     const relay = (_event: IpcRendererEvent, locale: Locale) => listener(locale)

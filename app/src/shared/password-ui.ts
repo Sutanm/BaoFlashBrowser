@@ -18,7 +18,20 @@ export const passwordChannels = {
   enable: 'password:enable',
   list: 'password:list',
   remove: 'password:remove',
-  clear: 'password:clear'
+  clear: 'password:clear',
+  /** 门禁状态（能不能看、锁定多久）。 */
+  gateStage: 'password:gate-stage',
+  /** 是否已设置查看密码。 */
+  gateConfigured: 'password:gate-configured',
+  /** 设置/重设查看密码。 */
+  gateSetPassword: 'password:gate-set-password',
+  /**
+   * 看明文。
+   *
+   * **必须带查看密码**——这条通道是门禁的唯一入口，不存在"绕过门禁的
+   * 明文通道"。Agent 侧也不暴露（`CapabilityAction` 里没有它）。
+   */
+  reveal: 'password:reveal'
 } as const
 
 /** 界面上的一条（**不含明文、不含密文**）。 */
@@ -163,4 +176,48 @@ export interface PasswordBridge {
   list(): Promise<PasswordEntryView[]>
   remove(id: string): Promise<PasswordOpResult>
   clear(): Promise<PasswordOpResult>
+}
+
+/* ------------------------------------------------------------------ *
+ * 查看门禁（P3）
+ * ------------------------------------------------------------------ */
+
+/** 门禁阶段（与 `shared/view-gate.ts` 的 `ViewGateStage` 同构，界面按码取值）。 */
+export type GateStageView = 'vault-unavailable' | 'no-entry' | 'locked' | 'not-configured' | 'verify'
+
+export interface GateStatusView {
+  readonly stage: GateStageView
+  /** 剩余锁定毫秒（0 = 未锁定）。 */
+  readonly lockedForMs: number
+  /** 剩余尝试次数。 */
+  readonly remainingAttempts: number
+  /** 是否已设置查看密码。 */
+  readonly configured: boolean
+}
+
+/**
+ * 看明文的结果。
+ *
+ * **成功才带明文**，其余分支只有稳定码——界面按码取文案，不解析 message。
+ */
+export type RevealOutcome =
+  | { readonly ok: true; readonly password: string; readonly username: string }
+  | {
+      readonly ok: false
+      readonly code:
+        | 'forbidden-sender'
+        | 'vault-unavailable'
+        | 'no-entry'
+        | 'locked'
+        | 'not-configured'
+        | 'denied'
+        | 'decrypt-failed'
+      readonly remainingAttempts?: number
+      readonly lockedForMs?: number
+    }
+
+export interface GateBridge {
+  gateStatus(id: string): Promise<GateStatusView | null>
+  setViewPassword(password: string): Promise<{ ok: boolean; code: string }>
+  reveal(id: string, password: string): Promise<RevealOutcome>
 }

@@ -28,6 +28,18 @@ const notice = ref('')
 const busy = ref(false)
 const pendingDelete = ref<string | undefined>()
 
+/* ---- 查看门禁（P3） ---- */
+/** 正在查看的那一条（非 undefined 时展示验证/明文区域）。 */
+const viewing = ref<string | undefined>()
+/** 用户输入的查看密码。**只在内存里，不落任何地方。** */
+const viewPassword = ref('')
+/** 验证通过后拿到的明文（离开这一条就清掉）。 */
+const revealed = ref<{ id: string; password: string } | undefined>()
+const gateConfigured = ref(true)
+const gateNotice = ref('')
+/** 设置查看密码的输入（首次使用）。 */
+const newViewPassword = ref('')
+
 const ready = computed(() => status.value?.initialized === true)
 
 const dateFormat = computed(
@@ -108,6 +120,117 @@ async function clearAll(): Promise<void> {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * 查看门禁（P3）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 点击「查看」：先问门禁阶段，再决定显示什么。
+ *
+ * **没有会话豁免**：每次查看都要重新验证。所以这里每次都调 `gateStatus`，
+ * 不复用上一次的"已验证"状态——那种状态本身就是漏洞。
+ */
+async function startView(id: string): Promise<void> {
+  const gate = window.baoPasswordsGate
+  if (!gate) return
+  viewing.value = id
+  revealed.value = undefined
+  viewPassword.value = ''
+  gateNotice.value = ''
+  const status = await gate.gateStatus(id)
+  gateConfigured.value = status?.configured ?? true
+  if (status && status.stage !== 'verify') {
+    gateNotice.value = stageText(status.stage)
+  }
+}
+
+function cancelView(): void {
+  viewing.value = undefined
+  viewPassword.value = ''
+  revealed.value = undefined
+  gateNotice.value = ''
+}
+
+/** 提交查看密码。 */
+async function submitView(id: string): Promise<void> {
+  const gate = window.baoPasswordsGate
+  if (!gate || busy.value) return
+  busy.value = true
+  gateNotice.value = ''
+  try {
+    const outcome = await gate.reveal(id, viewPassword.value)
+    if (outcome.ok) {
+      revealed.value = { id, password: outcome.password }
+      viewPassword.value = ''
+    } else {
+      gateNotice.value = revealText(outcome)
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 首次设置查看密码。 */
+async function setViewPassword(): Promise<void> {
+  const gate = window.baoPasswordsGate
+  if (!gate || busy.value) return
+  busy.value = true
+  gateNotice.value = ''
+  try {
+    const result = await gate.setViewPassword(newViewPassword.value)
+    if (result.ok) {
+      newViewPassword.value = ''
+      gateConfigured.value = true
+      gateNotice.value = t('查看密码已设置。')
+    } else {
+      gateNotice.value = setPasswordText(result.code)
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 阶段 → 文案（界面按码取，不解析 message）。 */
+function stageText(stage: string): string {
+  const map: Record<string, string> = {
+    'vault-unavailable': t('密码保险库不可用，暂时无法查看。'),
+    'no-entry': t('这条密码已经不存在了。'),
+    locked: t('连续验证失败次数过多，已暂时锁定。'),
+    'not-configured': t('还没有设置查看密码，请先在下方设置。')
+  }
+  return map[stage] ?? ''
+}
+
+function revealText(outcome: { code: string; remainingAttempts?: number; lockedForMs?: number }): string {
+  if (outcome.code === 'locked') {
+    const minutes = Math.max(1, Math.round((outcome.lockedForMs ?? 0) / 60000))
+    return t('连续失败次数过多，已锁定 {0} 分钟。', String(minutes))
+  }
+  if (outcome.code === 'denied') {
+    const left = outcome.remainingAttempts
+    return left === undefined
+      ? t('验证未通过。')
+      : t('验证未通过，还可以试 {0} 次。', String(left))
+  }
+  const map: Record<string, string> = {
+    'not-configured': t('还没有设置查看密码。'),
+    'vault-unavailable': t('密码保险库不可用，暂时无法查看。'),
+    'no-entry': t('这条密码已经不存在了。'),
+    'decrypt-failed': t('这条密码解不开，数据仍然保留。')
+  }
+  return map[outcome.code] ?? t('操作失败。')
+}
+
+function setPasswordText(code: string): string {
+  const map: Record<string, string> = {
+    'too-short': t('查看密码至少 6 个字符。'),
+    'too-long': t('查看密码最多 128 个字符。'),
+    'whitespace-only': t('查看密码不能只有空格。'),
+    empty: t('请输入查看密码。')
+  }
+  return map[code] ?? t('操作失败。')
+}
+
 onMounted(() => { void refresh() })
 </script>
 
@@ -147,6 +270,12 @@ onMounted(() => { void refresh() })
           <span class="password-user" :title="usernameLabel(entry)">{{ usernameLabel(entry) }}</span>
           <span class="password-date">{{ dateFormat.format(entry.updatedAt) }}</span>
           <button
+            type="button"
+            class="action"
+            :aria-label="t('查看 {0} 的密码', entry.host)"
+            @click="startView(entry.id)"
+          >{{ t('查看') }}</button>
+          <button
             v-if="pendingDelete !== entry.id"
             type="button"
             class="action"
@@ -163,6 +292,64 @@ onMounted(() => { void refresh() })
         </li>
       </ul>
       <p v-else class="lead">{{ t('还没有保存任何密码。') }}</p>
+
+      <!-- 查看门禁（P3）：每次查看都要重新验证，无会话豁免 -->
+      <div v-if="viewing" class="gate-box" role="group" aria-labelledby="gate-title">
+        <h3 id="gate-title">{{ t('查看密码') }}</h3>
+
+        <p v-if="gateNotice" class="gate-notice" role="status">{{ gateNotice }}</p>
+
+        <!-- 已通过验证：显示明文，并提供「隐藏」 -->
+        <template v-if="revealed && revealed.id === viewing">
+          <div class="gate-secret">
+            <code>{{ revealed.password }}</code>
+          </div>
+          <div class="gate-actions">
+            <button type="button" class="action" @click="cancelView">{{ t('隐藏') }}</button>
+          </div>
+        </template>
+
+        <!-- 还没设置查看密码：先设置 -->
+        <template v-else-if="!gateConfigured">
+          <p class="section-caption">
+            {{ t('查看密码用来在你每次查看已保存的密码时确认是你本人。它不会被保存成明文。') }}
+          </p>
+          <input
+            v-model="newViewPassword"
+            type="password"
+            class="gate-input"
+            :placeholder="t('设置查看密码（至少 6 个字符）')"
+            autocomplete="new-password"
+          >
+          <div class="gate-actions">
+            <button type="button" class="action action--primary" :disabled="busy" @click="setViewPassword">
+              {{ t('设置查看密码') }}
+            </button>
+            <button type="button" class="action" @click="cancelView">{{ t('取消') }}</button>
+          </div>
+        </template>
+
+        <!-- 正常路径：输入查看密码 -->
+        <template v-else>
+          <input
+            v-model="viewPassword"
+            type="password"
+            class="gate-input"
+            :placeholder="t('输入查看密码')"
+            autocomplete="current-password"
+            @keydown.enter="submitView(viewing)"
+          >
+          <div class="gate-actions">
+            <button
+              type="button"
+              class="action action--primary"
+              :disabled="busy || !viewPassword"
+              @click="submitView(viewing)"
+            >{{ t('确认查看') }}</button>
+            <button type="button" class="action" @click="cancelView">{{ t('取消') }}</button>
+          </div>
+        </template>
+      </div>
     </template>
   </div>
 </template>
@@ -211,5 +398,44 @@ onMounted(() => { void refresh() })
 .password-date {
   white-space: nowrap;
   opacity: 0.72;
+}
+
+.gate-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--stroke, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+}
+
+.gate-box h3 {
+  margin: 0;
+  font-size: inherit;
+}
+
+.gate-notice {
+  margin: 0;
+}
+
+.gate-secret code {
+  display: block;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.06);
+  /* 等宽字体：密码里 l/1/I 要能分清 */
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  word-break: break-all;
+}
+
+.gate-input {
+  padding: 6px 8px;
+  border: 1px solid var(--stroke, rgba(0, 0, 0, 0.12));
+  border-radius: 6px;
+}
+
+.gate-actions {
+  display: flex;
+  gap: 8px;
 }
 </style>
