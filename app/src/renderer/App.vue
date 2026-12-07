@@ -2238,9 +2238,42 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 /* 关闭按钮常驻：不做 hover/选中才淡入，位置在布局里本来就占着，视觉上不再让位。 */
 .close-tab { width: var(--close-button-size); height: var(--close-button-size); }
 
-/* 固定标签（架构 §3「标签操作」）：只留站点图标，排在最左，没有关闭按钮。 */
-.tab.pinned { flex: 0 0 auto; min-width: 0; width: 44px; }
-.tab.pinned .tab-title { padding: 0; justify-content: center; border-radius: calc(var(--tab-radius) - var(--inset)); }
+/*
+ * 固定标签（架构 §3「标签操作」）：只留站点图标，排在最左，没有关闭按钮。
+ *
+ * 图标要落在**可见主体**的正中，不能落在内容盒里：固定标签盒宽 44，左右内距各 20
+ * （`--tab-inset`，那是给标题和关闭按钮留的，固定标签两者都没有），内容盒只剩 2 宽；
+ * 16 宽的图标槽从内容盒左缘往右溢。2026-12-07 真实应用实测：图标占
+ * 20.67..36.67 —— 中心 28.67 比盒中心 22 偏右 6.67，右缘越过可见主体 4.67
+ * （可见主体 = 盒子两侧各收掉 12 的底脚，12..32，见 `.tab.selected::after` 的 clip-path），
+ * 还压进右邻标签的盒子（压盖 18 → 右邻左缘 26）10.67。用户看到的就是
+ * 「favicon 偏右、跑出了标签页」。
+ *
+ * 所以固定标签把左右内距清零，改由 `justify-content: center` 在盒内居中：图标落在
+ * 14..30，中心 22，两侧各留 2。Chromium 的固定标签同样没有文字内距，图标按
+ * `TabStyle::GetPinnedWidth()` 的窄盒居中。根因与量到的数字见
+ * `docs/reports/2026-12-07-pinned-tab-icon.md`。
+ */
+.tab.pinned {
+  flex: 0 0 auto;
+  min-width: 0;
+  width: 44px;
+  padding-inline: 0;
+  justify-content: center;
+}
+/* 图标槽的「图标 → 标题」8px 在这里没有意义（固定标签没有标题），留着会把居中带偏 4。 */
+.tab.pinned .tab-lead { margin-inline-end: 0; }
+/*
+ * 标题按钮**留在流里**（它是固定标签唯一的键盘焦点目标，不能 `display: none`），
+ * 但宽度归零：`flex: 1` 会吃掉居中剩下的空间，把图标又顶回左边去。
+ */
+.tab.pinned .tab-title {
+  flex: none;
+  width: 0;
+  padding: 0;
+  justify-content: center;
+  border-radius: calc(var(--tab-radius) - var(--inset));
+}
 /*
  * 固定标签只有 44 宽、右侧还要被右邻压掉 18（`--tab-overlap`），
  * 实际可交互宽度只剩 26 —— 塞不下「favicon + 音量」两件 16px 的东西
@@ -2248,15 +2281,20 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
  * 所以这里改成**顶替**：有音频活动时 favicon 让位，同一时刻只画一个图标。
  * 这也是 Chromium 在窄标签上的做法（`TabAlertIndicatorButton` 覆盖图标区域）。
  *
- * 顶替态还要解决对齐（2026-12-06 实测）：固定标签的内距仍是 20/20，内容盒只有 2 宽，
- * favicon 是靠**溢出居中**画出来的（`.tab-title` 撑满内容盒 + `justify-content: center`）。
- * 而音量按钮是 `.tab-title` 的兄弟，默认会被推到 x=20.7 —— 跑到左底脚的空白里去了。
- * 所以顶替时必须让音频按钮接过"溢出居中"这个角色：隐藏空标题、让 `.tab` 自己居中。
+ * 对齐（2026-12-07 复核）：顶替态只剩音量按钮一个在流里的元素，`.tab` 已经
+ * `justify-content: center`，它自然落在 14..30、与图标同位，不需要再单独居中。
  */
 .tab.pinned .tab-audio { margin-inline-end: 0; }
-.tab.pinned:has(.tab-audio) { justify-content: center; }
 .tab.pinned:has(.tab-audio) .tab-lead { display: none; }
 .tab.pinned:has(.tab-audio) .tab-title { display: none; }
+/*
+ * 「保持活跃」小圆点在固定标签上改挂图标右下角：标题已被压成 0 宽，留在流里它会
+ * 画到标题的左缘（30..36），大半个圆点在可见主体（12..32）之外。
+ * 绝对定位相对 `.tab` 解析（`.tab-title` 不是定位祖先），`inset-inline-end: 12px` +
+ * `inset-block-end: 10px` 把它放到可见主体的右下角（实测 25.33..31.33 × 20..26），
+ * 正好压在图标的右下角上，像一枚角标。
+ */
+.tab.pinned .awake-mark { position: absolute; inset-inline-end: 12px; inset-block-end: 10px; }
 
 /* 保持活跃标记：一个小圆点，不抢标题长度。 */
 .awake-mark { width: 6px; height: 6px; border-radius: 50%; background: var(--engine-accent); opacity: .75; flex: none; }

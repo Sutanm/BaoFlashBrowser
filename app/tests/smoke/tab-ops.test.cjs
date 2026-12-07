@@ -66,6 +66,40 @@ test('标签操作：复制、固定排序、静音迁移与拖出判定', { tim
     assert.equal(pinnedUi.closeButtons, 0, '固定标签不应有关闭按钮')
     assert.equal(pinnedUi.labels, 0, '固定标签不应显示标题')
 
+    /*
+     * 图标位置（2026-12-07 用户反馈「固定标签的 favicon 偏移、超出了标签页」）。
+     *
+     * 判据是**几何**的，不是"看起来对不对"：固定标签盒宽 44，可见主体只有中间 20
+     * （两侧各 12 的底脚，见 `.tab.selected::after` 的 clip-path），16 宽的图标槽
+     * 必须居中落在里面。改之前图标占 20.67..36.67 —— 中心偏右 6.67、右缘越过
+     * 可见主体 4.67，还压进右邻标签的盒子（压盖 18 → 右邻左缘 26）10.67。
+     */
+    const pinnedIcon = await shell.evaluate(() => {
+      const tab = document.querySelector('.tab.pinned')
+      const lead = tab?.querySelector('.tab-lead')
+      if (!tab || !lead) return null
+      const foot = Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue('--tab-foot')
+      ) || 12
+      const box = tab.getBoundingClientRect()
+      const icon = lead.getBoundingClientRect()
+      return {
+        center: (icon.left + icon.right) / 2,
+        boxCenter: (box.left + box.right) / 2,
+        left: icon.left,
+        right: icon.right,
+        visibleLeft: box.left + foot,
+        visibleRight: box.right - foot
+      }
+    })
+    assert.ok(pinnedIcon, '固定标签没有图标槽')
+    assert.ok(Math.abs(pinnedIcon.center - pinnedIcon.boxCenter) < 0.5,
+      `固定标签的图标没有居中：图标中心 ${pinnedIcon.center}，盒中心 ${pinnedIcon.boxCenter}`)
+    assert.ok(pinnedIcon.left >= pinnedIcon.visibleLeft - 0.5 &&
+      pinnedIcon.right <= pinnedIcon.visibleRight + 0.5,
+    `固定标签的图标超出了可见主体：图标 ${pinnedIcon.left}..${pinnedIcon.right}，` +
+      `可见主体 ${pinnedIcon.visibleLeft}..${pinnedIcon.visibleRight}`)
+
     // 取消固定：回到未固定组，位置在固定组之后。
     state = await run(shell, { type: 'snapshot' })
     assert.ok(state.tabs.some((tab) => tab.pinned), '固定状态未持久')
