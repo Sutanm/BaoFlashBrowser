@@ -27,6 +27,42 @@ const names = { ppapi: 'Flash', ruffle: 'Ruffle' }
 let detach: (() => void) | undefined
 let observer: ResizeObserver | undefined
 let restoreSelection = false
+/** 上一次上报的高度：用来抑制「测量 ↔ 设 bounds」的自激（与 QuickSettings 同一套做法）。 */
+let lastSentHeight = 0
+
+/**
+ * 把面板的**内容高度**报给主进程。
+ *
+ * 必须用 `scrollHeight`（内容高度）而不是 `getBoundingClientRect().height`：
+ * `.engine-panel` 自身就是 `.overlay-card`，带 `max-height: 100%` + `overflow: auto`，
+ * 所以盒子高度**依赖当前视图高度**。用盒子高度会形成收缩反馈——
+ * 视图矮 → 卡片被压矮 → 上报变小 → 主进程再把视图设矮。
+ *
+ * 2026-12-07 实测（`docs/reports/2026-12-07-smoke-concurrency-flake.md` §4）：
+ * 旧写法每一步只净增 16 px（`next = innerHeight + 16`），从 42 px 爬到内容真正需要的
+ * 201 px 要 **11 步、约 9.4 秒**；隐藏窗口（冒烟默认）里 `ResizeObserver` 投递被节流，
+ * 这 9 秒里「记住当前引擎」在视口外不可命中，点击落到卡片外的投影边距上，
+ * 又被主进程当成"点了外面"把面板收掉——于是等它的用例必然 30 s 超时。
+ *
+ * `scrollHeight` 与视图高度无关：实测卡片被压到 `rect=15.79` 时它仍稳定报 175
+ * （`clientHeight` 只有 16，`scrollHeight 175`），因此一次上报就到位。
+ *
+ * 同一教训在 `QuickSettings.vue:46-52` 已经记录过一次，这里补齐。
+ */
+function measure(): void {
+  const element = panel.value
+  // 隐藏页（v-show）与本面板都没挂载时不要量：`getClientRects()` 为空说明没有布局盒。
+  if (!element || element.getClientRects().length === 0) return
+  const contentHeight = element.scrollHeight
+  if (contentHeight < 40) return
+  // +2：`scrollHeight` 不含边框，留一点余量避免"刚好相等"时冒出滚动条（同 QuickSettings）。
+  const next = contentHeight + OVERLAY_TOP_INSET + OVERLAY_INSET + 2
+  // 高度没变就不上报：ResizeObserver 会在视图 bounds 变化后再次触发，
+  // 每帧都发会变成「测量 ↔ 设 bounds」的正反馈（实测每秒上万次 IPC）。
+  if (Math.abs(next - lastSentHeight) < 1) return
+  lastSentHeight = next
+  void window.baoOverlay.resizePanel(next)
+}
 
 applyShellTheme(initialShellTheme())
 watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme) })
@@ -97,14 +133,22 @@ onMounted(() => {
       applyShellTheme(event.theme)
       restoreSelection = !active.value
       void focusSelected()
+      /**
+       * 每次打开都要**重新量一次**，并把去重基线清掉。
+       *
+       * 外壳每次 `setPanel()` 都会先按自己的初始 bounds 设一次视图高度（可能是估算值）；
+       * 若沿用上一次会话的 `lastSentHeight`，哪怕内容高度没变也会被去重跳过，
+       * 视图就永远停在那个估算值上——正是本文件要修的那类"高度不收敛"。
+       */
+      lastSentHeight = 0
+      void nextTick(() => measure())
     }
   })
   if (props.kind === 'panel' && panel.value) {
-    observer = new ResizeObserver(() => {
-      if (!panel.value) return
-      const height = Math.ceil(panel.value.getBoundingClientRect().height) + OVERLAY_TOP_INSET + OVERLAY_INSET
-      void window.baoOverlay.resizePanel(height)
-    })
+    // 首帧就先量一次：`ResizeObserver` 的首次回调要靠布局变化触发，
+    // 而面板是"一开始就有内容"的常驻文档，等它触发等于白等一个不稳定周期。
+    measure()
+    observer = new ResizeObserver(() => measure())
     observer.observe(panel.value)
   }
   store.connect()

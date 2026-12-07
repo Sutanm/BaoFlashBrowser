@@ -190,7 +190,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | DevTools 交接 | [交接单](reports/2026-11-28-devtools-handoff.md) · [上游 issue 草稿 #56086](reports/electron-issue-dock-scroll/ISSUE-DRAFT.md) |
 | **同行调研（补丁合理性）** | [**裁决：我们是不是"实现方法太笨"**](reports/2026-12-02-peer-survey-verdict.md) · [**问题与解决方案**](reports/2026-12-02-kernel-patch-problems-and-fixes.md) · [**老项目架构对照（补丁的源头）**](reports/2026-12-02-legacy-architecture-comparison.md) · 证据 4 篇见 [`evidence/peer-survey/`](evidence/peer-survey)（[min](evidence/peer-survey/min-browser.md) · [wexond 等 4 个](evidence/peer-survey/wexond-and-others.md) · [WCO 现场](evidence/peer-survey/wco-field-survey.md) · [DevTools 自托管](evidence/peer-survey/devtools-hosting.md)） |
 | Flash 与引擎 | [自动发现](reports/2026-11-24-flash-auto-discovery.md) · [中文文本渲染根因（142）](reports/2026-11-27-flash-font-rendering.md) · [**156 上是否随升级带过来**](reports/port/2026-12-06-156-flash-font-carryover.md) |
-| 观测与测试 | [启动心跳](reports/2026-11-26-startup-heartbeat.md) · [冒烟 flake](reports/2026-11-25-smoke-flake.md) · [前台冒烟](reports/2026-11-25-foreground-smoke.md) · [测试提速](reports/2026-11-24-test-runtime-optimization.md) |
+| 观测与测试 | [启动心跳](reports/2026-11-26-startup-heartbeat.md) · [冒烟 flake（第一轮）](reports/2026-11-25-smoke-flake.md) · [**全量并发抖动：根因与修复**](reports/2026-12-07-smoke-concurrency-flake.md)（**S1 已修复**：叠加层高度慢收敛→点击落空→面板被误关；**残余未治**：启动期抖动） · [前台冒烟](reports/2026-11-25-foreground-smoke.md) · [测试提速](reports/2026-11-24-test-runtime-optimization.md) |
 | 审计 | [审计复核与修复](reports/2026-11-28-audit-verification.md) |
 | 密码（探针） | [内核 autofill 信号探针的实证结果](reports/2026-12-06-autofill-signal-probe.md)（**PROBE ONLY**，六回调 6/6 全部实证；探针已从内核树撤回） |
 | 密码（P1-a） | [内核 autofill 事件上行](reports/2026-12-06-p1a-autofill-uplink.md)（**已交付**：mojom 上行通道 + 通道验收 + datalist 回归；内核补丁 0013 已进交付运行时） |
