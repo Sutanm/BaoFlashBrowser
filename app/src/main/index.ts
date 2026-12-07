@@ -17,6 +17,8 @@ import { createPasswordCaptureService } from './password-capture'
 import { createPasswordVault } from './password-vault'
 import { registerPasswordIpc } from './password-ipc'
 import { createPasswordSavePrompt } from './password-save-prompt'
+import { createFillScheduler } from './password-fill'
+import { canAutofillOnUrl, isFillable, pickCredentialFor } from '../shared/password-credential'
 import { controllers } from './browser-window/controllers'
 
 app.setName('BaoFlashBrowser Next')
@@ -136,6 +138,55 @@ const passwordVault = createPasswordVault({
 })
 
 /**
+ * 自动填充调度器（P 系列 P2-UI 填充接线）。
+ *
+ * `resolveCredential` 是整条链路的**唯一数据源**——它把"这个页面该用哪份凭据"
+ * 交给纯逻辑 `pickCredentialFor()` 判，自己只做"解密"这一件有副作用的事。
+ *
+ * 三道门禁（缺一不填）：
+ *   1. `canAutofillOnUrl()`：只有 https 才填（填充比捕获更保守）；
+ *   2. `pickCredentialFor()`：host 精确匹配，**不折叠子域**；
+ *   3. `isFillable()`：解出来的密码非空。
+ *
+ * 保险库没就绪时直接返回 `undefined`——不填，而不是填个空串进去。
+ */
+const passwordFill = createFillScheduler({
+  resolveCredential(contents) {
+    if (!passwordVault.snapshot().initialized) return undefined
+    let url = ''
+    try {
+      url = contents.getURL()
+    } catch {
+      return undefined
+    }
+    if (!canAutofillOnUrl(url)) return undefined
+
+    const entry = pickCredentialFor(passwordVault.list(), url)
+    if (!entry) return undefined
+
+    // 解密只在这里发生；明文不进任何快照，用完即弃（`FillCredential` 是值拷贝）。
+    const revealed = passwordVault.reveal(entry.id)
+    if (!revealed.ok || revealed.password === undefined) return undefined
+    const credential = { username: entry.username, password: revealed.password }
+    if (!isFillable(entry, credential)) return undefined
+    return credential
+  },
+  onFilled(contents, attempt) {
+    // 诊断行**不含凭据**：只说填了几个字段。
+    console.info(`[password] 已填充 host=${hostOfContents(contents)} fields=${attempt.filledFields}`)
+  }
+})
+
+/** 诊断用的 host（取不到就空串，不抛）。 */
+function hostOfContents(contents: { getURL(): string }): string {
+  try {
+    return new URL(contents.getURL()).hostname
+  } catch {
+    return ''
+  }
+}
+
+/**
  * 保存密码提示（P2-UI Phase B）。
  *
  * 只在**保险库已启用**时才真的弹（见 `password-save-prompt.ts` 的 `offer`）：
@@ -235,6 +286,7 @@ async function openShellWindow(
     initialAddress: address,
     passwordCapture,
     passwordSavePrompt,
+    passwordFill,
     ...session
   })
 }

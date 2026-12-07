@@ -676,6 +676,22 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
      * 天然不会进这条路径——内部页的密码框不该被捕获。
      */
     options.passwordCapture?.attach(view.webContents)
+    /**
+     * 自动填充接线（P 系列 P2-UI 填充接线）。
+     *
+     * 与捕获**同一处**挂：三个页面视图创建点都要接，分散写必然漏一个。
+     *
+     * 填充在每次文档提交后重新排阶梯（`scheduleFill` 内部会取消上一轮）：
+     * 单页应用换路由、iframe 内导航后表单可能才出现。
+     */
+    if (options.passwordFill) {
+      const fill = options.passwordFill
+      view.webContents.on('did-navigate', () => fill.scheduleFill(view.webContents))
+      view.webContents.on('did-frame-navigate', () => fill.scheduleFill(view.webContents))
+      // 内容加载完成后再排一次：`did-navigate` 时 DOM 往往还没就绪
+      view.webContents.on('did-finish-load', () => fill.scheduleFill(view.webContents))
+      view.webContents.on('destroyed', () => fill.cancel(view.webContents))
+    }
     view.webContents.on('context-menu', (_event, params) => {
       if (closing || active?.view !== view || !isWebAddress(params.frameURL || params.pageURL)) return
       const url = publicDownloadUrl(params.linkURL)

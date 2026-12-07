@@ -12,6 +12,7 @@ import type { TabGroup } from '../../shared/tab-groups'
 import type { createShellOverlays } from '../shell-overlays'
 import type { PasswordCaptureService } from '../password-capture'
 import type { PasswordSavePromptService } from '../password-save-prompt'
+import type { FillScheduler } from '../password-fill'
 
 /**
  * 一次两阶段引擎切换的候选状态。
@@ -289,4 +290,12 @@ export interface BrowserWindowOptions {
    * 与 `passwordCapture` 同一套"可选接线"约定，既有 smoke 用例不受影响。
    */
   passwordSavePrompt?: PasswordSavePromptService
+  /**
+   * 自动填充调度器（P 系列 P2-UI 填充接线）。
+   *
+   * 与 `passwordCapture` 同一处挂载：**三个页面视图创建点都要接**
+   * （新建标签、恢复会话、引擎切换），分散写必然漏一个。
+   * 不传就完全不接线。
+   */
+  passwordFill?: FillScheduler
 }
