@@ -1031,6 +1031,97 @@ watch(() => state.value?.sessionPrompt?.tabs, (tabs) => {
   void openSessionBubble()
 }, { immediate: true })
 
+/* ------------------------------------------------------------------ *
+ * 保存密码气泡（P2-UI Phase B）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 与崩溃恢复气泡同一套载体（叠加层气泡），但**内容与回答走不同的命令**：
+ * - 恢复会话：`baoOverlay.closeBubble(restore)`；
+ * - 保存密码：`baoOverlay.closePasswordBubble(id, save)`（带 id 供主进程判迟到回答）。
+ *
+ * ⚠️ **这段接线曾经漏掉过**（2026-12-07 用户实测「7k7k 能看到捕获日志但没有弹窗」）：
+ * 当时 `passwordPrompt` 已经进了 `BrowserState`、命令也通了、单测与探针全绿，
+ * 但**外壳从来没调用过 `setBubble`**，所以气泡永远不会被创建。
+ *
+ * 教训：探针只验了"状态里有投影"和"命令能执行"，**没有验"气泡渲染出来"**。
+ * 现在 `probe-capture-submit-forms` 里加了 DOM 断言（见该文件）。
+ */
+const PASSWORD_BUBBLE_WIDTH = 340
+const PASSWORD_BUBBLE_INITIAL_HEIGHT = 150
+const passwordBubbleOpen = ref(false)
+
+const passwordPrompt = computed(() => state.value?.passwordPrompt)
+
+/** 「保存」还是「更新」：保险库里已有同账号时是后者。 */
+const passwordBubbleAction = computed<'save' | 'update'>(
+  () => (passwordPrompt.value?.action === 'update' ? 'update' : 'save')
+)
+
+function passwordBubbleBounds(): OverlayBounds {
+  const rect = gearRoot.value?.getBoundingClientRect()
+  if (rect) return flyoutBounds(anchorOf(rect), PASSWORD_BUBBLE_WIDTH, PASSWORD_BUBBLE_INITIAL_HEIGHT)
+  return {
+    x: Math.max(0, window.innerWidth - PASSWORD_BUBBLE_WIDTH - OVERLAY_GUTTER_X),
+    y: TAB_BAR_HEIGHT + TOOLBAR_HEIGHT,
+    width: PASSWORD_BUBBLE_WIDTH,
+    height: PASSWORD_BUBBLE_INITIAL_HEIGHT
+  }
+}
+
+async function openPasswordBubble(): Promise<void> {
+  const prompt = passwordPrompt.value
+  if (!prompt) return
+  await ensureSharedOverlay()
+  passwordBubbleOpen.value = true
+  const payload = {
+    kind: 'password' as const,
+    id: prompt.id,
+    host: prompt.host,
+    username: prompt.username,
+    action: passwordBubbleAction.value
+  }
+  if (await window.baoOverlay.setBubble(passwordBubbleBounds(), payload)) return
+  // 与 session 气泡同样的原因：叠加层文档可能刚被 window.open 出来，让一帧再试
+  await new Promise((done) => setTimeout(done, 120))
+  if (!await window.baoOverlay.setBubble(passwordBubbleBounds(), payload)) {
+    passwordBubbleOpen.value = false
+  }
+}
+
+function closePasswordBubble(): void {
+  if (!passwordBubbleOpen.value) return
+  passwordBubbleOpen.value = false
+  void window.baoOverlay.setBubble(null, { kind: 'session', tabs: 0 })
+}
+
+/**
+ * 投影在，气泡就在（外壳重载后也会自己回来）。
+ *
+ * 盯 `id` 而不是整个对象：主进程每次广播都会新建投影对象，
+ * 盯对象会让每次状态变化都重发一遍 `set-bubble`。
+ */
+watch(() => passwordPrompt.value?.id, (id) => {
+  if (id === undefined) {
+    closePasswordBubble()
+    return
+  }
+  if (passwordBubbleOpen.value) {
+    // 已在显示：只刷新内容与锚点（新候选替换旧提示、窗口缩放）
+    const prompt = passwordPrompt.value
+    if (!prompt) return
+    void window.baoOverlay.setBubble(passwordBubbleBounds(), {
+      kind: 'password',
+      id: prompt.id,
+      host: prompt.host,
+      username: prompt.username,
+      action: passwordBubbleAction.value
+    })
+    return
+  }
+  void openPasswordBubble()
+}, { immediate: true })
+
 function panelBounds(): OverlayBounds | null {
   const rect = engineRoot.value?.getBoundingClientRect()
   if (!rect) return null

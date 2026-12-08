@@ -1,4 +1,6 @@
 import type { WebContents } from 'electron'
+import { trace } from './password-trace'
+import { buildReadCredentialScript } from './password-fields-script'
 import { parseCredentialBody, parseCredentialParams } from '../shared/password-jsonp'
 import {
   EMPTY_CAPTURE_SESSION,
@@ -35,6 +37,9 @@ import {
 /** 页面侧提交观察的通道名（与 `preload/page-submit.ts` 逐字一致）。 */
 const SUBMIT_CHANNEL = 'password:submit-observed'
 
+/** 页面侧「发现密码框」的通道（与 `preload/page-submit.ts` 逐字一致）。 */
+const FORM_DETECTED_CHANNEL = 'password:form-detected'
+
 /**
  * 同一次提交的多个信号合并窗口（毫秒）。
  *
@@ -64,6 +69,13 @@ export interface CaptureServiceOptions {
     contents: WebContents,
     candidate: CaptureCandidate
   ): Promise<{ username: string; password: string } | undefined>
+  /**
+   * 页面上出现了密码框（可能还不可见）。
+   *
+   * 调用方据此**立刻补填一次**：登录弹层是点击后才插入的，
+   * 等导航后的时间阶梯根本等不到。
+   */
+  onFormDetected?(contents: WebContents): void
   /** 内核事件攒够了、且确认是一次登录 → 交给调用方去判断去重与提示。 */
   onCandidate(contents: WebContents, candidate: CaptureCandidate, credentials: { username: string; password: string }): void
 }
@@ -135,11 +147,66 @@ function handleEvent(contents: WebContents, state: State, event: AutofillEvent):
 
   // 提交信号：密码框被清空 / 文本框被清空 / XHR 完成。
   // 具体语义与"为什么 javascript-set-value 不算"见 shared/password.ts。
-  return (
-    event.kind === 'password-field-reset' ||
-    event.kind === 'text-field-cleared' ||
-    event.kind === 'ajax-succeeded'
-  )
+  /*
+   * 哪些内核事件算"提交"。
+   *
+   * ⚠️ **`password-field-reset` / `text-field-cleared` 不再单独算提交**
+   * （2026-12-07 用户实测：输入一个字符再退格，就弹"更新密码"）。
+   *
+   * 原因：这两个事件的语义是"字段被清空"，而**清空 ≠ 提交**。
+   * 用户改主意、按退格、站点自己清空——都会产生它。把它们当提交，
+   * 就会在用户还在打字时弹出保存提示。
+   *
+   * 它们仍然有用，但只作为**证据**（进入 `hadUserEdit`），不是触发条件。
+   * 真正的提交信号来自页面侧（`submit` / 登录按钮点击 / `beforeunload`），
+   * 见 `preload/page-submit.ts`；老项目也是这么分工的
+   * （清空只是它 Strategy B 的兜底轮询，主信号是 submit/click）。
+   *
+   * `ajax-succeeded` 保留：XHR 完成确实是登录成功的一个可靠信号
+   * （且它不会因为用户打字而产生）。
+   */
+  return event.kind === 'ajax-succeeded'
+}
+
+/**
+ * 在**任意一个帧**里执行读取脚本，返回第一个有密码值的帧的结果。
+ *
+ * ## 为什么必须逐帧
+ *
+ * 2026-12-07 实测 4399：登录框在**跨站 iframe**（`ptlogin.4399.com`）里，
+ * 主框架 `document.querySelector('input[type=password]')` 返回 `null`。
+ * 而 `contents.executeJavaScript` **只在主框架**执行——所以快照永远读不到值，
+ * 捕获链路在"取明文"这一步就断了（信号、会话都对，唯独读不到密码）。
+ *
+ * 这与 P1-c 填充踩过的是**同一个坑**：那边用 `framesInSubtree` + 逐帧
+ * `executeJavaScript` 解决了，捕获侧当时没跟上。
+ *
+ * `WebFrameMain.executeJavaScript` 在该帧**自己的文档**里执行，
+ * 因此不受同源策略限制——跨源子帧也能读。
+ */
+async function readFromAnyFrame<T>(contents: WebContents, script: string): Promise<T | undefined> {
+  let frames: Electron.WebFrameMain[]
+  try {
+    frames = contents.mainFrame.framesInSubtree
+  } catch {
+    // 极早期或已销毁：退回主框架单次执行
+    try {
+      const single = (await contents.executeJavaScript(script)) as T
+      return single ?? undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  for (const frame of frames) {
+    try {
+      const result = (await frame.executeJavaScript(script)) as T | null
+      if (result) return result
+    } catch {
+      // 该帧还没就绪 / 已移除：跳过，不中断其它帧
+    }
+  }
+  return undefined
 }
 
 /**
@@ -153,16 +220,17 @@ function handleEvent(contents: WebContents, state: State, event: AutofillEvent):
  */
 async function captureSnapshot(contents: WebContents, state: State): Promise<void> {
   try {
-    const value = await contents.executeJavaScript(
-      `(() => {
-        const el = document.querySelector('input[type="password"]')
-        if (!el || el.disabled || el.readOnly) return null
-        const form = el.form || document
-        const user = form.querySelector('input[type="text"], input[type="email"], input[type="tel"]')
-        return { password: String(el.value || ''), username: user ? String(user.value || '') : '' }
-      })()`
-    )
-    if (!value || typeof value.password !== 'string' || !value.password) return
+    const value = await readFromAnyFrame<{ password: string; username: string }>(contents, buildReadCredentialScript())
+    if (!value || typeof value.password !== 'string' || !value.password) {
+      trace('snapshot.empty', { wc: contents.id })
+      return
+    }
+    trace('snapshot.taken', {
+      wc: contents.id,
+      passLen: String(value.password).length,
+      userLen: String(value.username ?? '').length,
+      mutated: false
+    })
     state.snapshot = {
       password: value.password,
       username: typeof value.username === 'string' ? value.username : '',
@@ -185,10 +253,32 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
    */
   function emitCandidate(contents: WebContents, state: State): void {
     if (contents.isDestroyed()) return
-    if (!sessionIsCapturable(state.session)) return
+    const traceConsole = process.env.BAO_AUTOFILL_TRACE === '1'
+    if (!sessionIsCapturable(state.session)) {
+      trace('emit.refused', {
+        reason: 'session-not-capturable',
+        wc: contents.id,
+        pwFields: state.session.passwordFields.length,
+        userFields: state.session.usernameFields.length,
+        hadUserEdit: state.session.hadUserEdit,
+        url: state.url
+      })
+      if (traceConsole) {
+        console.info(
+          `[autofill-trace] emit refused reason=session-not-capturable ` +
+            `pwFields=${state.session.passwordFields.length} hadUserEdit=${state.session.hadUserEdit} ` +
+            `url=${state.url.slice(0, 60)}`
+        )
+      }
+      return
+    }
 
     const host = hostOf(state.url)
-    if (!host) return
+    if (!host) {
+      trace('emit.refused', { reason: 'no-host', wc: contents.id, url: state.url })
+      if (traceConsole) console.info('[autofill-trace] emit refused reason=no-host url=' + state.url.slice(0, 60))
+      return
+    }
 
     /*
      * **合并同一次提交的多个信号**。
@@ -201,7 +291,10 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
      * 窗口取 1 秒：真实用户不会在 1 秒内登录两次，而同一份提交的信号都在几十毫秒内。
      */
     const now = Date.now()
-    if (state.lastEmitAt !== undefined && now - state.lastEmitAt < CANDIDATE_MERGE_MS) return
+    if (state.lastEmitAt !== undefined && now - state.lastEmitAt < CANDIDATE_MERGE_MS) {
+      trace('emit.merged', { wc: contents.id, sinceMs: now - state.lastEmitAt })
+      return
+    }
     state.lastEmitAt = now
 
     const candidate: CaptureCandidate = {
@@ -214,6 +307,10 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
 
     const fromSnapshot = state.snapshot
     if (fromSnapshot && fromSnapshot.password) {
+      trace('emit.candidate', {
+        wc: contents.id, host, from: 'snapshot',
+        passLen: fromSnapshot.password.length, userLen: fromSnapshot.username.length
+      })
       options.onCandidate(contents, candidate, {
         username: fromSnapshot.username,
         password: fromSnapshot.password
@@ -239,6 +336,7 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
   /** 把一个 webContents 纳入捕获范围（页面视图创建时调用）。 */
   function attach(contents: WebContents): void {
     if (!contents || contents.isDestroyed()) return
+    trace('attach', { wc: contents.id })
 
     const ensure = (): State => {
       const existing = states.get(contents.id)
@@ -257,7 +355,13 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
     contents.on('autofill-event', (raw: unknown) => {
       if (contents.isDestroyed()) return
       const event = normalizeAutofillEvent(raw)
-      if (!event) return
+      if (!event) {
+        trace('event.invalid', { wc: contents.id })
+        return
+      }
+      trace('event.kernel', {
+        wc: contents.id, kind: event.kind, fieldKind: event.fieldKind
+      })
 
       const state = ensure()
       const info = documentInfo(contents)
@@ -277,6 +381,20 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
 
       if (process.env.BAO_AUTOFILL_TRACE === '1') {
         console.info(`[autofill-trace] kind=${event.kind} field=${event.fieldKind} id=${event.fieldId}`)
+      }
+
+      /*
+       * 子帧事件参与会话状态（`hadUserEdit` 可能来自 iframe 里的输入），
+       * 但**不单独触发上报**：候选的 host 归属必须以主框架 URL 为准，
+       * 而字段快照只能取到一个帧（`readFromAnyFrame` 取第一个有值的）。
+       *
+       * 2026-12-07 用户实测：「7k7k 内嵌的登录无反应，只有最外层的有反应」。
+       * 老项目在 2026-09-22 诊断里也记过同一现象（登录框在 iframe 里，
+       * 主框架 `querySelector` 查不到）。我们的做法是：提交信号可以来自任意帧，
+       * 但**上报时机**选在下一个主框架信号，或用页面侧提交信号（那个不区分帧）。
+       */
+      if (!event.isMainFrame) {
+        trace('event.subframe', { wc: contents.id, kind: event.kind, fieldKind: event.fieldKind })
       }
 
       const submitted = handleEvent(contents, state, event)
@@ -305,10 +423,41 @@ export function createPasswordCaptureService(options: CaptureServiceOptions) {
      * 页面侧只告诉我们"提交发生了"（**不带任何值**），明文仍由这里自己取。
      * 详见 `preload/page-submit.ts` 的文件头。
      */
+    /**
+     * 「页面上出现密码框」→ 交给调用方去补填（2026-12-08）。
+     *
+     * 为什么挪到这里：原先挂在 `browser-window.ts` 的 `createPageView` 里，
+     * 但那条路径**从未触发过**（`fill.form-signal` 在真实日志里 0 条），
+     * 于是填充只能等导航后的时间阶梯，而登录弹层是之后才打开的。
+     *
+     * 这里与 `autofill-event` 同一个 webContents 监听，路径更短、更容易验证。
+     */
     contents.on('ipc-message', (_event, channel, ...args) => {
+      if (channel === FORM_DETECTED_CHANNEL) {
+        const payload = args[0] as { editing?: unknown; frameUrl?: unknown } | undefined
+        trace('form.detected', {
+          wc: contents.id,
+          editing: payload?.editing === true,
+          frameUrl: typeof payload?.frameUrl === 'string' ? payload.frameUrl : '',
+          failed: typeof (payload as { failed?: unknown })?.failed === 'string'
+            ? (payload as { failed: string }).failed
+            : undefined,
+          probe: typeof (payload as { probe?: unknown })?.probe === 'string'
+            ? (payload as { probe: string }).probe
+            : undefined,
+          hasRoot: (payload as { hasRoot?: unknown })?.hasRoot === true
+        })
+        // 用户正在打字时不填（老项目 2026-11-10 真机的教训）
+        if (payload?.editing !== true) options.onFormDetected?.(contents)
+        return
+      }
       if (channel !== SUBMIT_CHANNEL) return
       if (contents.isDestroyed()) return
       const payload = args[0] as { kind?: unknown } | undefined
+      trace('event.page', {
+        wc: contents.id,
+        kind: typeof payload?.kind === 'string' ? payload.kind : 'invalid'
+      })
       if (!payload || typeof payload.kind !== 'string') return
       if (process.env.BAO_AUTOFILL_TRACE === '1') {
         console.info(`[autofill-trace] page-submit kind=${payload.kind}`)

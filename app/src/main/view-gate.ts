@@ -16,6 +16,7 @@ import {
   type ViewPasswordProblem
 } from '../shared/view-gate'
 import type { PasswordVault } from './password-vault'
+import { trace } from './password-trace'
 
 /**
  * 查看门禁（P 系列 P3）。
@@ -189,6 +190,7 @@ export function createViewGate(options: ViewGateOptions): ViewGateService {
   async function verify(entryId: string, password: string): Promise<ViewAuthResult> {
     // **判定顺序固定**（见 `viewGateStage`）：先看能不能看，再谈验证。
     const stage = stageFor(entryId)
+    trace('gate.verify', { id: entryId, stage })
     if (stage === 'vault-unavailable') return { ok: false, code: 'backend-unavailable' }
     if (stage === 'no-entry') return { ok: false, code: 'denied' }
     if (stage === 'locked') {

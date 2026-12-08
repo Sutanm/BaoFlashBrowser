@@ -127,3 +127,37 @@ describe('isFillable', () => {
     expect(isFillable(entry({ username: '' }), { username: '', password: 'S3cret' })).toBe(true)
   })
 })
+
+describe('同可注册域回退匹配（2026-12-08 实测修复）', () => {
+  const entries = [
+    entry({ id: 'a', host: '4399.com', username: 'alice', updatedAt: 100 }),
+    entry({ id: 'b', host: '7k7k.com', username: 'bob', updatedAt: 100 })
+  ]
+
+  it('**精确匹配优先**（同 host 优先于同域其它子域）', () => {
+    const withBoth = [
+      ...entries,
+      entry({ id: 'c', host: 'ptlogin.4399.com', username: 'carol', updatedAt: 999 })
+    ]
+    expect(pickCredentialFor(withBoth, 'https://ptlogin.4399.com/x')?.id).toBe('c')
+  })
+
+  it('**子域能取到主域的凭据**（4399 的真实形态：www 登录、ptlogin iframe 填充）', () => {
+    expect(pickCredentialFor(entries, 'https://ptlogin.4399.com/ptlogin/login.do')?.id).toBe('a')
+  })
+
+  it('主域能取到子域的凭据', () => {
+    const onlySub = [entry({ id: 's', host: 'ptlogin.4399.com', username: 'x' })]
+    expect(pickCredentialFor(onlySub, 'https://www.4399.com/')?.id).toBe('s')
+  })
+
+  it('**不同可注册域不匹配**（仿冒域名拿不到凭据）', () => {
+    // evil-4399.com 的可注册域是 evil-4399.com，与 4399.com 无关
+    expect(pickCredentialFor(entries, 'https://evil-4399.com/login')).toBeUndefined()
+    expect(pickCredentialFor(entries, 'https://4399.com.evil.net/login')).toBeUndefined()
+  })
+
+  it('完全无关的域仍然不匹配', () => {
+    expect(pickCredentialFor(entries, 'https://example.com/login')).toBeUndefined()
+  })
+})

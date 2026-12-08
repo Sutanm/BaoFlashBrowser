@@ -156,7 +156,25 @@ async function main() {
       typeof outcome?.afterClick === 'string' && outcome.afterClick.includes('submitted'), outcome?.afterClick)
     add('**真实登录能捕获**（点按钮不清空密码框）', captures.length > 0, `候选 ${captures.length} 条`)
     add('**同一次提交不产生重复候选**', captures.length === 1, `候选 ${captures.length} 条（应为 1）`)
-    add('保存提示出现', Boolean(prompt?.host), prompt?.host ?? '（没有）')
+    add('保存提示出现（投影里有 passwordPrompt）', Boolean(prompt?.host), prompt?.host ?? '（没有）')
+
+    /*
+     * **气泡真的渲染出来了吗？**
+     *
+     * 这条断言是补上一次真实漏检的：Phase B 的探针只验了"投影里有 passwordPrompt"
+     * 与"命令能执行"，**没验气泡是否被创建**——而外层从来没调用过 setBubble，
+     * 所以气泡永远不会出现。用户实测「7k7k 有捕获日志但没有弹窗」才暴露出来。
+     *
+     * 叠加层是独立文档（另一个 WebContents），所以要单独找它的窗口。
+     */
+    await sleep(1500)
+    const overlay = app.windows().find((w) => w.url().includes('overlay'))
+    let bubbleText = ''
+    if (overlay) {
+      bubbleText = await overlay.evaluate(() => document.body.innerText || '').catch(() => '')
+    }
+    add('**气泡真的渲染出来了**（叠加层里有保存提示文案）',
+      /保存这个密码|更新这个账号的密码/.test(bubbleText), bubbleText.slice(0, 40) || '（叠加层窗口没找到）')
     add('页面侧确实发了提交信号',
       (kinds['login-click'] ?? 0) + (kinds['form-submit'] ?? 0) > 0,
       JSON.stringify({ 'login-click': kinds['login-click'] ?? 0, 'form-submit': kinds['form-submit'] ?? 0 }))

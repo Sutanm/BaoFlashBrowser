@@ -19,6 +19,7 @@ import { bindRuffleProtocol } from './ruffle'
 import { chooseResumableDownload } from './downloads'
 import { publicDownloadUrl } from './resumable-download'
 import { registerPageView } from './page-views'
+import { trace } from './password-trace'
 import * as engineRules from './engine-rules'
 import { addBookmarkData, bookmarkNodes, clearHistoryData, createBookmarkFolderData, queryHistorySuggestionsData, recordHistoryVisitData, removeBookmarkData, removeHistoryUrlData, setBookmarksExpanded, setSetting, settings as currentSettings, updateBookmarkData, updateHistoryTitleData } from './storage'
 import { BOOKMARK_BAR_MODES, BOOKMARK_BAR_ROOT, isBookmarkableAddress, showsBookmarkBar } from '../shared/bookmarks'
@@ -691,6 +692,32 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       // 内容加载完成后再排一次：`did-navigate` 时 DOM 往往还没就绪
       view.webContents.on('did-finish-load', () => fill.scheduleFill(view.webContents))
       view.webContents.on('destroyed', () => fill.cancel(view.webContents))
+      /*
+       * 「页面上出现密码框」→ 立刻补填。
+       *
+       * **这条是必需的**：登录框常常是点击后才由脚本插入的（4399 / 7k7k），
+       * 而上面三个事件只在**文档导航**时触发。缺了这条，
+       * 「保存了密码但再次点开弹窗不会填」——2026-12-07 用户实测。
+       *
+       * 老项目对应的入口是 `notifyPasswordFormDetected()`（2026-11-10 真机同款问题）。
+       */
+      view.webContents.on('ipc-message', (_event, channel, ...args) => {
+        if (channel !== 'password:form-detected') return
+        /*
+         * 用户**正在打字**时只重新武装捕获，**不填充**。
+         *
+         * 老项目 2026-11-10 真机：自动填充会把用户刚输入/清空的账号密码又写回去，
+         * 让"改登新账号"变成不可能（点一次输入框就被填回旧账号）。
+         */
+        const payload = args[0] as { editing?: unknown; installed?: unknown; frameUrl?: unknown } | undefined
+        trace('fill.form-signal', {
+          installed: payload?.installed === true,
+          editing: payload?.editing === true,
+          frameUrl: typeof payload?.frameUrl === 'string' ? payload.frameUrl : ''
+        })
+        if (payload?.editing === true) return
+        fill.fillOnFormDetected(view.webContents)
+      })
     }
     view.webContents.on('context-menu', (_event, params) => {
       if (closing || active?.view !== view || !isWebAddress(params.frameURL || params.pageURL)) return

@@ -484,5 +484,6 @@
   "确认查看": "Confirm and view",
   "查看": "View",
   "查看 {0} 的密码": "View the password for {0}",
-  "还没有设置查看密码。": "No view password is set yet."
+  "还没有设置查看密码。": "No view password is set yet.",
+  "你在这个网站输入了密码，要保存吗？": "You entered a password on this site. Save it?"
 }

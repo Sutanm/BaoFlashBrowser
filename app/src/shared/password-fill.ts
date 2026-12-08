@@ -158,9 +158,30 @@ export interface FormState {
  * 所以"用户动过手"不是持久状态：只要字段回到空，就重新可以填。
  */
 export function canAutofill(state: FormState): boolean {
-  if (state.passwordValue) return false
-  if (state.usernameValue) return false
-  return true
+  /*
+   * ## 这里按老项目语义重写（2026-12-08）
+   *
+   * 老项目的判据（`password-fill.ts` 的 fill 表达式）：
+   *
+   * ```js
+   * if (currentUsername && currentUsername !== savedUsername) return   // 别的账号 → 跳过
+   * if (usernameInput && !currentUsername && savedUsername) 填账号
+   * setNativeValue(passwordInput, savedPassword)                      // 密码总是填
+   * ```
+   *
+   * 即：**账号框空 → 账号和密码都填；账号框是别的账号 → 跳出这一项，
+   * 但密码框自己的判定是独立的（`if (passwordInput.value) return`）**。
+   *
+   * 我原来的实现是「账号框有值就整体不填」，导致 4399 探针填了账号之后
+   * 连密码都不填（5 次 `user-input-present`）。那不是"尊重用户输入"，
+   * 是**表单没填完就撒手**。
+   *
+   * 现在的分工：
+   * - `passwordValue` 非空 → 密码已有内容，不覆盖（这条保持，防抢输入）；
+   * - `usernameValue` 非空 → 只影响**账号**写不写（由 `decideUsernameFill` 决定），
+   *   不影响密码。
+   */
+  return !state.passwordValue
 }
 
 /**

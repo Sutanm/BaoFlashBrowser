@@ -19,6 +19,9 @@ import { registerPasswordIpc } from './password-ipc'
 import { createViewGate } from './view-gate'
 import { createPasswordSavePrompt } from './password-save-prompt'
 import { createFillScheduler } from './password-fill'
+import { buildReadCredentialScript } from './password-fields-script'
+import { vaultHostOf } from '../shared/password-credential'
+import { trace } from './password-trace'
 import { canAutofillOnUrl, isFillable, pickCredentialFor } from '../shared/password-credential'
 import { controllers } from './browser-window/controllers'
 
@@ -153,27 +156,68 @@ const passwordVault = createPasswordVault({
  */
 const passwordFill = createFillScheduler({
   resolveCredential(contents) {
-    if (!passwordVault.snapshot().initialized) return undefined
+    const snapshot = passwordVault.snapshot()
+    if (!snapshot.initialized) {
+      trace('fill.no-credential', { reason: 'vault-not-ready', status: snapshot.status })
+      return undefined
+    }
     let url = ''
     try {
       url = contents.getURL()
     } catch {
+      trace('fill.no-credential', { reason: 'no-url' })
       return undefined
     }
-    if (!canAutofillOnUrl(url)) return undefined
+    if (!canAutofillOnUrl(url)) {
+      trace('fill.no-credential', { reason: 'url-not-allowed', url })
+      return undefined
+    }
 
-    const entry = pickCredentialFor(passwordVault.list(), url)
-    if (!entry) return undefined
+    const all = passwordVault.list()
+    const entry = pickCredentialFor(all, url)
+    if (!entry) {
+      trace('fill.no-credential', {
+        reason: 'no-matching-host',
+        url,
+        wantedHost: vaultHostOf(url),
+        knownHosts: all.map((item) => item.host).slice(0, 5).join(',')
+      })
+      return undefined
+    }
 
-    // 解密只在这里发生；明文不进任何快照，用完即弃（`FillCredential` 是值拷贝）。
     const revealed = passwordVault.reveal(entry.id)
-    if (!revealed.ok || revealed.password === undefined) return undefined
+    if (!revealed.ok || revealed.password === undefined) {
+      trace('fill.no-credential', { reason: 'reveal-failed', host: entry.host, code: revealed.reason })
+      return undefined
+    }
     const credential = { username: entry.username, password: revealed.password }
-    if (!isFillable(entry, credential)) return undefined
+    if (!isFillable(entry, credential)) {
+      trace('fill.no-credential', { reason: 'not-fillable', host: entry.host })
+      return undefined
+    }
+    trace('fill.credential', {
+      host: entry.host, userLen: entry.username.length, passLen: credential.password.length
+    })
     return credential
   },
+  /**
+   * 按**帧自己的 URL** 取凭据（老项目的做法，2026-12-08 补上）。
+   *
+   * 为什么必须有：4399 的登录框在 `ptlogin.4399.com` 的 iframe 里，
+   * 而主框架是 `www.4399.com`。只用主框架 URL 取凭据时，
+   * 探测到的 iframe 表单匹配不上 → 29 次 `no-form`。
+   */
+  resolveCredentialForFrame(_contents, frameUrl) {
+    if (!passwordVault.snapshot().initialized) return undefined
+    if (!canAutofillOnUrl(frameUrl)) return undefined
+    const entry = pickCredentialFor(passwordVault.list(), frameUrl)
+    if (!entry) return undefined
+    const revealed = passwordVault.reveal(entry.id)
+    if (!revealed.ok || revealed.password === undefined) return undefined
+    return { username: entry.username, password: revealed.password }
+  },
   onFilled(contents, attempt) {
-    // 诊断行**不含凭据**：只说填了几个字段。
+    trace('fill.filled', { host: hostOfContents(contents), fields: attempt.filledFields })
     console.info(`[password] 已填充 host=${hostOfContents(contents)} fields=${attempt.filledFields}`)
   }
 })
@@ -232,37 +276,51 @@ const viewGate = createViewGate({
 
 const passwordCapture = createPasswordCaptureService({
   async readCredentials(contents, candidate) {
-    // 回读明文：**必须逐字段、按 DOM node id 取**，不能用选择器（站点会改写）。
-    // 这里是 P1-b 的最小实现，用 executeJavaScript 走内核已有的执行通道；
-    // P2 会换成"渲染侧单次上行"，避免每次捕获都执行一段脚本。
+    /*
+     * 回读明文：**逐帧**执行，而不是 `contents.executeJavaScript`。
+     *
+     * 2026-12-07 实测 4399：登录框在跨站 iframe（`ptlogin.4399.com`）里，
+     * 主框架查询返回 null。`contents.executeJavaScript` 只在主框架跑，
+     * 所以这条回读路径在 iframe 场景下**永远返回 undefined**。
+     *
+     * `WebFrameMain.executeJavaScript` 在该帧自己的文档里执行，
+     * 不受同源策略限制——跨源子帧也能读。这与 P1-c 填充用的是同一个手段。
+     */
+    if (!candidate.passwordFieldIds[0]) return undefined
+    const script = buildReadCredentialScript()
+
+    let frames: Electron.WebFrameMain[]
     try {
-      const first = candidate.passwordFieldIds[0]
-      const usernameField = candidate.usernameFieldIds[0]
-      if (!first) return undefined
-      // 注：DOM node id → 元素需要内核侧支持（P1-a 的 FromDomNodeId 还没接到 JS 层），
-      // 因此 P1-b 暂用"页面上第一个可见密码框"作为等价取法，并在取值前校验
-      // 它确实是密码框——这不会误取到别的字段。
-      const value = await contents.executeJavaScript(
-        `(() => {
-          const el = document.querySelector('input[type="password"]')
-          return el && !el.disabled && !el.readOnly ? String(el.value || '') : ''
-        })()`
-      )
-      if (!value) return undefined
-      const username = usernameField
-        ? await contents.executeJavaScript(
-            `(() => {
-              const form = document.querySelector('input[type="password"]')?.form
-              const el = (form || document).querySelector('input[type="text"], input[type="email"], input[type="tel"]')
-              return el ? String(el.value || '') : ''
-            })()`
-          )
-        : ''
-      return { username: String(username ?? ''), password: String(value) }
+      frames = contents.mainFrame.framesInSubtree
     } catch {
-      // 取不到就当没发生（老项目口径：保守放弃，不误报）。
       return undefined
     }
+
+    for (const frame of frames) {
+      try {
+        const value = (await frame.executeJavaScript(script)) as
+          | { password?: unknown; username?: unknown }
+          | null
+        if (!value || typeof value.password !== 'string' || !value.password) continue
+        return { username: String(value.username ?? ''), password: String(value.password) }
+      } catch {
+        // 该帧未就绪 / 已移除：跳过
+      }
+    }
+    // 取不到就当没发生（老项目口径：保守放弃，不误报）。
+    return undefined
+  },
+  /**
+   * 页面上出现密码框 → 立刻补填（2026-12-08）。
+   *
+   * 这是「保存了密码但再次点开弹窗不会填」的修复点：
+   * 登录弹层是**点击后才插入**的，导航后的时间阶梯早就跑完了。
+   *
+   * 走 `fillOnFormDetected()`：先立刻试一次，再补 200/600/1200ms 三档
+   * （框刚插入时常常还不可见，早试会 `no-form`）。
+   */
+  onFormDetected(contents) {
+    passwordFill.fillOnFormDetected(contents)
   },
   onCandidate(_contents, candidate, credentials) {
     // 诊断行**不含凭据**：明文长度都不打，只打"有没有"。

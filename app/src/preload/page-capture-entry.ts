@@ -43,4 +43,14 @@ installChipsCookieShim()
  * 本观察器只上报"提交发生了"这个事实，**不带任何值**；
  * 明文仍由主进程自己取（快照 / DOM 回读）。详见 `page-submit.ts` 文件头。
  */
-installSubmitObserver()
+try {
+  installSubmitObserver()
+} catch (error) {
+  // 自证：装失败时留下痕迹（否则表现为"只有 submit 信号、没有 form-detected"）
+  try {
+    require('electron').ipcRenderer.send('password:form-detected', {
+      failed: String(error instanceof Error ? error.message : error).slice(0, 200),
+      frameUrl: String(location.href || '').slice(0, 160)
+    })
+  } catch { /* 静默 */ }
+}

@@ -165,14 +165,14 @@ describe('promptAction（按钮文案）', () => {
   it('保险库里有同 host 同账号 → update', () => {
     const vault = makeVault({ entries: [{ host: 'example.com', username: 'alice' }] })
     expect(promptAction(vault, {
-      id: 'x', host: 'example.com', username: 'alice', origin: '', title: ''
+      id: 'x', host: 'example.com', username: 'alice', origin: '', title: '', action: 'save'
     })).toBe('update')
   })
 
   it('没有 → save', () => {
     const vault = makeVault({ entries: [{ host: 'other.com', username: 'alice' }] })
     expect(promptAction(vault, {
-      id: 'x', host: 'example.com', username: 'alice', origin: '', title: ''
+      id: 'x', host: 'example.com', username: 'alice', origin: '', title: '', action: 'update'
     })).toBe('save')
   })
 })

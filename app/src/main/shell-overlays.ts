@@ -953,8 +953,19 @@ export function createShellOverlays(
         sync('bubble')
         return true
       }
-      case 'close-bubble':
-        return role === 'bubble' && typeof value.restore === 'boolean' && answerBubble(value.restore)
+      case 'close-bubble': {
+        if (role !== 'bubble') return false
+        /*
+         * 两种气泡走两条路（**这里曾经漏了 password 分支**：
+         * `answerPasswordBubble` 定义了却从没被调用，于是点「保存」毫无反应、
+         * 点 × 也关不掉——2026-12-07 用户实测发现）。
+         */
+        if (value.kind === 'password') {
+          if (typeof value.id !== 'string' || typeof value.save !== 'boolean') return false
+          return answerPasswordBubble(value.id, value.save)
+        }
+        return typeof value.restore === 'boolean' && answerBubble(value.restore)
+      }
       case 'close-panel':
         return role === 'panel' && typeof value.restoreFocus === 'boolean' && closePanel(value.restoreFocus)
       case 'close-quick':

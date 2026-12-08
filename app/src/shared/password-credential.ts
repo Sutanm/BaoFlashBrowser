@@ -11,6 +11,7 @@
  */
 
 import { normalizeVaultHost, type VaultEntryMeta } from './password-vault'
+import { registrableDomain } from './site'
 
 /** 挑出来的凭据（**含明文**，只在主进程内存里流转）。 */
 export interface FillableCredential {
@@ -82,7 +83,38 @@ export function pickCredentialFor(
   const host = vaultHostOf(url)
   if (!host) return undefined
 
-  const candidates = entries.filter((entry) => normalizeVaultHost(entry.host) === host)
+  /*
+   * 两级匹配：**先精确，再同可注册域**。
+   *
+   * ## 为什么必须有第二级（2026-12-08 实测）
+   *
+   * 4399 的登录框在 `ptlogin.4399.com` 的 iframe 里，而用户在 `www.4399.com`
+   * 登录、凭据也按 `4399.com` 存。精确匹配当场失效 → 39 次 `no-form`、
+   * 填充一次都没成功。
+   *
+   * 老项目是按帧 URL 独立取凭据的，它的匹配天然容忍这种跨子域。
+   *
+   * ## 安全边界（为什么不是"随便宽松匹配"）
+   *
+   * 只在**同一个可注册域**内回退：`ptlogin.4399.com` 与 `4399.com` 同属 `4399.com`，
+   * 可以互相取；但 `evil-4399.com` 的可注册域是 `evil-4399.com`，匹配不上。
+   * 这挡住了"仿冒域名骗取凭据"的主要风险。
+   *
+   * 仍然**不做全站通配**：`a.example.com` 与 `b.example.com` 属于同一可注册域，
+   * 会互相匹配——这是有意的取舍，同站的子域本来就共享账号体系
+   * （4399 就是 www + ptlogin 两个子域共用一套登录）。
+   */
+  let candidates = entries.filter((entry) => normalizeVaultHost(entry.host) === host)
+  if (candidates.length === 0) {
+    const wanted = registrableDomain(host)
+    if (wanted) {
+      candidates = entries.filter((entry) => {
+        const entryHost = normalizeVaultHost(entry.host)
+        // 精确相等已在上面处理；这里只认"同可注册域"
+        return entryHost !== host && registrableDomain(entryHost) === wanted
+      })
+    }
+  }
   if (candidates.length === 0) return undefined
 
   return candidates.reduce((best, entry) => {

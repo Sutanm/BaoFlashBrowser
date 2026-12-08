@@ -172,12 +172,26 @@ async function main() {
       }
       await new Promise((r) => setTimeout(r, 500))
 
-      // 提交形态：全选 + 删除 → `password-field-reset`
-      wc.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: ['control'] })
-      wc.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: ['control'] })
-      await new Promise((r) => setTimeout(r, 150))
-      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
-      wc.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+      /*
+       * 提交形态：**点「登录」按钮**。
+       *
+       * 曾经这里用「Ctrl+A + Backspace 清空密码框」——那是我当初误以为
+       * `password-field-reset` 就是提交信号。2026-12-07 用户实测推翻了它：
+       * 退格清空会让"输入一个字符再退格"也弹保存提示。
+       *
+       * 现在清空**不再算提交**（见 `password-capture.ts` 的 `handleEvent`），
+       * 所以探针必须走真实提交。
+       */
+      const btn = await wc.executeJavaScript(
+        "(() => { const b = document.querySelector('button[type=submit], input[type=submit], button'); if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.x+r.width/2), Math.round(r.y+r.height/2)] })()"
+      )
+      if (btn) {
+        wc.sendInputEvent({ type: 'mouseDown', x: btn[0], y: btn[1], button: 'left', clickCount: 1 })
+        wc.sendInputEvent({ type: 'mouseUp', x: btn[0], y: btn[1], button: 'left', clickCount: 1 })
+      } else {
+        wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' })
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
+      }
 
       const state = await wc.executeJavaScript(
         "JSON.stringify({ u: document.getElementById('u').value, v: document.getElementById('p').value })"
@@ -186,8 +200,9 @@ async function main() {
     }, pageInfo.id)
     await sleep(3000)
 
-    add('真实手势注入成功（输入进得去、提交后密码框被清空）',
-      typeof typed?.state === 'string' && typed.state.includes('alice') && typed.state.includes('"v":""'),
+    // 点按钮提交**不清空**密码框：断言值还在（这正是真实登录的形态）
+    add('真实手势注入成功（输入进得去）',
+      typeof typed?.state === 'string' && typed.state.includes('alice'),
       typed?.state)
 
     const withPrompt = (await state()).state

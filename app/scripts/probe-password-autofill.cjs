@@ -57,7 +57,8 @@ async function main() {
   const { server, baseUrl } = await startServer()
   const port = new URL(baseUrl).port
   const profile = mkdtempSync(join(tmpdir(), 'bao-autofill-'))
-  const env = { ...process.env }
+  const traceFile = join(APP, '.probe-autofill-trace.log')
+  const env = { ...process.env, BAO_PASSWORD_TRACE: traceFile }
   delete env.ELECTRON_RUN_AS_NODE
 
   const app = await _electron.launch({
@@ -154,12 +155,22 @@ async function main() {
       await new Promise((r) => setTimeout(r, 200))
       for (const ch of 'S3cret!pass') { wc.sendInputEvent({ type: 'char', keyCode: ch }); await new Promise((r) => setTimeout(r, 50)) }
       await new Promise((r) => setTimeout(r, 400))
-      // 提交形态：Ctrl+A + Backspace（password-field-reset）
-      wc.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: ['control'] })
-      wc.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: ['control'] })
-      await new Promise((r) => setTimeout(r, 150))
-      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
-      wc.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+      /*
+       * 提交形态：**点「登录」按钮**（真实提交）。
+       *
+       * 曾经用清空密码框，但 2026-12-07 起清空**不再算提交**
+       * （用户实测：输入一个字符再退格就弹保存提示，那明显是噪音）。
+       */
+      const btn = await wc.executeJavaScript(
+        "(() => { const b = document.querySelector('button[type=submit], input[type=submit], button'); if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.x+r.width/2), Math.round(r.y+r.height/2)] })()"
+      )
+      if (btn) {
+        wc.sendInputEvent({ type: 'mouseDown', x: btn[0], y: btn[1], button: 'left', clickCount: 1 })
+        wc.sendInputEvent({ type: 'mouseUp', x: btn[0], y: btn[1], button: 'left', clickCount: 1 })
+      } else {
+        wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' })
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
+      }
     }, pageInfo.id)
     await sleep(2500)
 
@@ -195,6 +206,18 @@ async function main() {
       try { rmSync(profile, { recursive: true, force: true }); break } catch { await sleep(250) }
     }
   }
+
+  // 埋点摘要
+  try {
+    const traceLines = require('node:fs').readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+    const stages = {}
+    for (const row of traceLines) stages[row.stage] = (stages[row.stage] ?? 0) + 1
+    console.log('\n[probe] 埋点阶段:', JSON.stringify(stages))
+    const outcomes = {}
+    for (const row of traceLines) if (row.stage === 'fill.result') outcomes[row.outcome] = (outcomes[row.outcome] ?? 0) + 1
+    console.log('[probe] 填充结果:', JSON.stringify(outcomes))
+    add('**form.detected 信号到达主进程**', (stages['form.detected'] ?? 0) > 0, String(stages['form.detected'] ?? 0))
+  } catch (e) { console.log('[probe] 无埋点:', e.message) }
 
   console.log('\n============ 自动填充验收 ============')
   for (const c of checks) {

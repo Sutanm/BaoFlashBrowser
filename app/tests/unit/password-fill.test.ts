@@ -162,8 +162,20 @@ describe('canAutofill（反抢用户输入）', () => {
     expect(canAutofill({ passwordValue: 'x', usernameValue: '' })).toBe(false)
   })
 
-  it('账号框有内容 → 不填', () => {
-    expect(canAutofill({ passwordValue: '', usernameValue: 'alice' })).toBe(false)
+  it('**账号框有内容但密码框空 → 仍然填**（老项目语义）', () => {
+    /*
+     * 2026-12-08 按老项目改写。
+     *
+     * 老项目的判据是：账号框有**别的**账号时只跳过账号，密码照样判自己的
+     * `if (passwordInput.value) return`。我原来的"账号框有值就整体不填"
+     * 会让 4399 这种"账号已带出来、密码还空着"的表单填不上密码。
+     */
+    expect(canAutofill({ passwordValue: '', usernameValue: 'alice' })).toBe(true)
+  })
+
+  it('**密码框有内容 → 不填密码**（这条保持，防抢用户输入）', () => {
+    expect(canAutofill({ passwordValue: 'typed', usernameValue: '' })).toBe(false)
+    expect(canAutofill({ passwordValue: 'typed', usernameValue: 'alice' })).toBe(false)
   })
 
   it('**关键**：清空后立刻可以再填（"动过手"不是持久状态）', () => {

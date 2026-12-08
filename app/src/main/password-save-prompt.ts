@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { promptActionFor, shouldPromptSave, type PasswordSaveDecision, type PasswordSavePrompt } from '../shared/password-prompt'
+import { decidePrompt, promptActionFor, shouldPromptSave, type PasswordSaveDecision, type PasswordSavePrompt } from '../shared/password-prompt'
 import type { PasswordVault } from './password-vault'
+import { trace } from './password-trace'
 
 /**
  * 保存密码提示的**主进程侧状态**（P2-UI Phase B）。
@@ -22,7 +23,15 @@ import type { PasswordVault } from './password-vault'
  * 我们**不该**无限期持有。
  */
 
-export interface PendingSave extends PasswordSavePrompt {
+/**
+ * 待确认槽里存的东西。
+ *
+ * **不继承投影类型**：投影里的 `action` 是派生的（按保险库当前内容算），
+ * 存进槽里就等于把一份可能过期的判断固化下来——用户在提示开着的时候
+ * 去设置页删了那条，回来点「更新」就会变成"更新一条不存在的"。
+ * 所以 `action` 每次投影时重算。
+ */
+export interface PendingSave extends Omit<PasswordSavePrompt, 'action'> {
   /** 明文。**绝不进投影、绝不落日志。** */
   readonly password: string
 }
@@ -59,7 +68,8 @@ export function createPasswordSavePrompt(options: PasswordSavePromptOptions): Pa
       host: pending.host,
       username: pending.username,
       origin: pending.origin,
-      title: pending.title
+      title: pending.title,
+      action: promptActionFor(options.vault.list(), { host: pending.host, username: pending.username })
     }
   }
 
@@ -74,10 +84,36 @@ export function createPasswordSavePrompt(options: PasswordSavePromptOptions): Pa
     origin?: string
     title?: string
   }): boolean {
-    if (!shouldPromptSave({ host: input.host, password: input.password })) return false
+    if (!shouldPromptSave({ host: input.host, password: input.password })) {
+      trace('prompt.refused', { reason: 'not-promptable', host: input.host })
+      return false
+    }
     // 保险库没就绪时不提示：用户点了「保存」也存不进去，那是**骗人**。
     // 这里与 `canWriteEntries` 同源判断（vault.save 自己也会再挡一次）。
-    if (!options.vault.snapshot().initialized) return false
+    if (!options.vault.snapshot().initialized) {
+      trace('prompt.refused', { reason: 'vault-not-initialized', host: input.host })
+      return false
+    }
+
+    /*
+     * 「存过且密码相同」→ **不弹**。
+     *
+     * 2026-12-07 用户实测：「相同密码还问是否需要更新密码，没必要吧」。
+     * 每次都问会把"保存密码"变成噪音，久了用户闭眼点掉——那才是安全隐患。
+     */
+    const host = input.host.trim().toLowerCase().replace(/^www\./, '')
+    const existing = options.vault.list()
+    const same = existing.find((entry) => entry.host === host && entry.username === input.username)
+    let existingPassword: string | undefined
+    if (same) {
+      const revealed = options.vault.reveal(same.id)
+      existingPassword = revealed.ok ? revealed.password : undefined
+    }
+    const decision = decidePrompt(existing, { host, username: input.username }, existingPassword, input.password)
+    if (decision === 'none') {
+      trace('prompt.skipped', { reason: 'same-password', host })
+      return false
+    }
 
     pending = {
       id: `pp_${randomUUID()}`,
@@ -87,6 +123,9 @@ export function createPasswordSavePrompt(options: PasswordSavePromptOptions): Pa
       title: (input.title ?? '').slice(0, 200),
       password: input.password
     }
+    trace('prompt.offered', {
+      id: pending.id, host: pending.host, userLen: pending.username.length, passLen: input.password.length
+    })
     publish()
     return true
   }
@@ -99,10 +138,14 @@ export function createPasswordSavePrompt(options: PasswordSavePromptOptions): Pa
     if (!pending) return false
     // **迟到回答**：提示已经被新候选替换，此时用户点的是上一条的按钮。
     // 若照做，会把"用户以为在保存 A"变成"实际保存了 B"。
-    if (pending.id !== id) return false
+    if (pending.id !== id) {
+      trace('prompt.stale', { asked: id, current: pending.id, decision })
+      return false
+    }
 
     const entry = pending
     pending = undefined
+    trace('prompt.answered', { id, decision, host: entry.host })
     if (decision === 'save') {
       options.vault.save({
         host: entry.host,

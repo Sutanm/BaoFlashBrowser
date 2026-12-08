@@ -33,30 +33,70 @@ export interface PasswordSavePrompt {
   readonly origin: string
   /** 页面标题，仅用于提示文案。 */
   readonly title: string
+  /**
+   * 按钮语义：保险库里已有同 host 同账号时是 `update`，否则 `save`。
+   *
+   * **由主进程算好放进投影**，不让外壳自己判：外壳没有保险库数据，
+   * 自己判就必须再开一条「查一下有没有这条」的通道，那是多余的一次往返。
+   */
+  readonly action: 'save' | 'update'
 }
 
 /** 保存提示的两种回答。 */
 export type PasswordSaveDecision = 'save' | 'dismiss'
 
 /**
- * 这个 host 已经在保险库里存过同账号了吗？
+ * 这次登录该不该弹提示、弹的话按钮叫什么。
  *
- * 提示文案与按钮要因此不同：
- * - 没存过 →「保存」；
- * - 存过 →「更新」（覆盖同名账号的密码）。
+ * ## 三种结局
  *
- * Chromium 也是这么分的（`SavePasswordPrompt` 与 `UpdatePasswordPrompt`）。
+ * | 结局 | 条件 | 为什么要这样 |
+ * | --- | --- | --- |
+ * | `save` | 没存过这个 host+账号 | 首次保存 |
+ * | `update` | 存过，但**密码不同** | 用户确实改过密码，需要确认 |
+ * | `none` | 存过，且**密码完全相同** | **没什么可问的** |
+ *
+ * ## `none` 这一条是补的（2026-12-07 用户实测）
+ *
+ * 「相同密码还问是否需要更新密码，没必要吧」——用户说得对。
+ *
+ * 第一版只看"存过没有"，于是同一个站点反复登录会反复问"要不要更新"，
+ * 而用户什么也没改。那是纯噪音，而且会让"保存密码"这种本该罕见的提示
+ * 变成每次登录都出现，久了用户就闭眼点掉——**那才是真正的安全隐患**。
+ *
+ * Chrome 也是这么分的：密码没变时不弹提示。
+ *
+ * ## 为什么比的是明文
+ *
+ * 传入的 `existingPassword` 是主进程解密后的值。这里不拿密文比——
+ * `deterministicCipher = false`，同一明文两次加密的密文不同，密文比不了。
  */
-export function promptActionFor(
+export type PromptDecision = 'save' | 'update' | 'none'
+
+export function decidePrompt(
   existing: readonly { host: string; username: string }[],
-  prompt: { host: string; username: string }
-): 'save' | 'update' {
-  const host = prompt.host.trim().toLowerCase().replace(/^www\./, '')
+  prompt: { host: string; username: string },
+  /**
+   * 保险库里同条目的当前密码。
+   *
+   * `undefined` 表示"没有这条"或"解不开"——两种情况都按"需要提示"处理：
+   * 解不开时不能因为读不到就不问（那会让用户永远存不上新密码）。
+   */
+  existingPassword: string | undefined,
+  newPassword: string
+): PromptDecision {
+  const host = normalizeHost(prompt.host)
   const hit = existing.some(
-    (entry) =>
-      entry.host.trim().toLowerCase().replace(/^www\./, '') === host && entry.username === prompt.username
+    (entry) => normalizeHost(entry.host) === host && entry.username === prompt.username
   )
-  return hit ? 'update' : 'save'
+  if (!hit) return 'save'
+  if (existingPassword === undefined) return 'update'
+  // 完全相同 → 没什么可问的
+  return existingPassword === newPassword ? 'none' : 'update'
+}
+
+function normalizeHost(host: string): string {
+  return host.trim().toLowerCase().replace(/^www\./, '')
 }
 
 /**
@@ -64,6 +104,23 @@ export function promptActionFor(
  *
  * 空账号不能留白——用户会以为是界面出错，而不是"这个站点没有账号框"。
  */
+/**
+ * 按钮文案：`save` = 首次保存，`update` = 覆盖已有账号。
+ *
+ * 只看"存过没有"。**要不要弹**由 `decidePrompt()` 决定（它多了"密码相同就不问"）。
+ * 分开是因为投影里的 `action` 只有两个值，而决定有三个结局（`none` = 不弹）。
+ */
+export function promptActionFor(
+  existing: readonly { host: string; username: string }[],
+  prompt: { host: string; username: string }
+): 'save' | 'update' {
+  const host = prompt.host.trim().toLowerCase().replace(/^www\./, '')
+  const hit = existing.some(
+    (entry) => entry.host.trim().toLowerCase().replace(/^www\./, '') === host && entry.username === prompt.username
+  )
+  return hit ? 'update' : 'save'
+}
+
 export function promptAccountLabel(username: string): string {
   return username || '（无账号名）'
 }

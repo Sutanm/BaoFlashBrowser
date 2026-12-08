@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron'
+import { trace } from './password-trace'
 import {
   shouldProbeFrame,
   chooseFillTarget,
@@ -239,6 +240,12 @@ async function probeFrames(contents: WebContents): Promise<FrameHit[]> {
       // 该 frame 执行失败（跨进程帧还没就绪 / 已移除）：跳过，不中断其它 frame
     }
   }
+  trace('fill.probe', {
+    wc: contents.id,
+    total: frames.length,
+    hits: hits.length,
+    urls: hits.map((hit) => `${hit.isMainFrame ? 'M' : 'S'}:${(hit.url || '').slice(-24)}:${hit.probe.passwords.length}`).join('|')
+  })
   return hits
 }
 
@@ -250,38 +257,63 @@ async function probeFrames(contents: WebContents): Promise<FrameHit[]> {
  */
 export async function attemptFill(
   contents: WebContents,
-  credential: FillCredential
+  primaryCredential: FillCredential,
+  /**
+   * 按**帧自己的 URL** 解析凭据（老项目的做法）。
+   *
+   * 不传时退化成"所有帧都用 `credential`"——给单帧场景与测试用。
+   */
+  resolveForFrame?: (frameUrl: string) => FillCredential | undefined
 ): Promise<FillAttempt> {
   if (!contents || contents.isDestroyed()) return { outcome: 'stale', filledFields: 0 }
 
   const hits = await probeFrames(contents)
   if (hits.length === 0) return { outcome: 'no-form', filledFields: 0 }
 
-  // 跨帧歧义：多个 frame 都有密码框 → 不自动填。
-  // 多半是"主框架有登录框 + 嵌入了第三方登录组件"，用本站凭据填第三方组件
-  // 既填不对、也把账号归属关系泄露出去了。交给用户手动选择（P2 的 UI）。
-  // ⚠️ 这里用 `passwords.length`（**存在**密码框），不是"可用密码框数"。
-  //
-  // 踩过的坑（2026-12-06）：注册表单两个密码框都是 `autocomplete=new-password`，
-  // 按可用性过滤后计数为 0，`chooseFillTarget` 就返回 undefined → 落到 `no-form`。
-  // 而 `no-form` 是**可重试**的，上层会为一个明确的注册表单白等 30 秒。
-  // 表单"该不该填"必须由后面的注册/多框判定回答，不能提前被计数吞掉。
-  const frameProbes: FrameProbe[] = hits.map((hit) => ({
-    url: hit.url,
-    isMainFrame: hit.isMainFrame,
-    usablePasswordCount: hit.probe.passwords.filter((f) => isUsableField(f)).length
-  }))
-  if (hasAmbiguousFormAcrossFrames(frameProbes.filter((f) => f.usablePasswordCount > 0))) {
-    // 只排除"某帧一个可用框都没有"的情况；真正多帧有框才算歧义。
-    // 注意：主框架一个 + 子帧一个 也属于歧义，按定义处理。
-    const withForm = frameProbes.filter((f) => f.usablePasswordCount > 0)
-    if (withForm.length > 1) return { outcome: 'unsupported-form', filledFields: 0 }
-  }
+  /*
+   * 按**每个帧自己的 URL** 挑目标，而不是"主框架一个凭据套所有帧"。
+   *
+   * ## 这里推翻了我自己 2026-12-06 的设计
+   *
+   * 原来的做法是：主框架 URL 取一份凭据 → 探测所有帧 → 找"唯一有框的帧" → 填。
+   * 一旦多个帧都有框，就判 `unsupported-form` 不填（我当时担心"用本站凭据
+   * 填第三方登录组件会泄露账号归属"）。
+   *
+   * 2026-12-08 真实日志推翻了它：4399 是「主框架埋了一个隐藏登录框 +
+   * `ptlogin.4399.com` iframe 里是**同一个站的**真登录框」。我的歧义判定
+   * 直接把这种最常见的形态判成"不填"，29 次 `no-form` 全是它。
+   *
+   * 老项目的做法更简单也更对：**每个 frame 用自己的 `location.href` 去取凭据**，
+   * 取到就填、取不到就跳过（`fillPasswordsInWebContents` 里的
+   * `resolveCredential(frameUrl)`）。这样：
+   * - 第三方登录组件（`accounts.google.com` 之类）自然取不到本站凭据 → 不填；
+   * - 同一站点的多个 frame 各自取到同一份凭据 → 填哪个都对。
+   *
+   * 归属安全由 `pickCredentialFor()` 的 host 精确匹配保证，不需要"歧义即不填"。
+   */
+  const candidates = hits
+    .map((frameHit) => {
+      const credential = resolveForFrame ? resolveForFrame(frameHit.url) : primaryCredential
+      trace('fill.candidate-frame', {
+        wc: contents.id,
+        isMain: frameHit.isMainFrame,
+        url: frameHit.url,
+        hasCredential: Boolean(credential),
+        passwords: frameHit.probe.passwords.length
+      })
+      if (!credential) return undefined
+      const usable = frameHit.probe.passwords.filter((field) => isUsableField(field)).length
+      if (usable === 0) return undefined
+      return { frameHit, credential, usable }
+    })
+    .filter((item): item is { frameHit: (typeof hits)[number]; credential: FillCredential; usable: number } => Boolean(item))
 
-  const targetFrame = chooseFillTarget(frameProbes)
-  if (!targetFrame) return { outcome: 'no-form', filledFields: 0 }
-  const hit =
-    hits.find((h) => h.isMainFrame === targetFrame.isMainFrame && h.url === targetFrame.url) ?? hits[0]
+  if (candidates.length === 0) return { outcome: 'no-form', filledFields: 0 }
+
+  // 多个帧都取到了凭据：优先主框架（那是用户眼前的页面），否则取第一个
+  const chosen = candidates.find((item) => item.frameHit.isMainFrame) ?? candidates[0]
+  const hit = chosen.frameHit
+  const frameCredential = chosen.credential
   const probe = hit.probe
   if (!probe || !Array.isArray(probe.passwords)) return { outcome: 'stale', filledFields: 0 }
 
@@ -318,16 +350,16 @@ export async function attemptFill(
 
   // 4) 账号框是别的账号时不覆盖（`skip-other` 时连密码也不填——
   //    给 A 的密码配 B 的账号会直接登录失败，比不填更糟）
-  let usernameToWrite: string | null = credential.username
+  let usernameToWrite: string | null = frameCredential.username
   if (usernameField) {
-    const decision = decideUsernameFill(currentUsername, credential.username)
+    const decision = decideUsernameFill(currentUsername, frameCredential.username)
     if (decision === 'skip-other') return { outcome: 'user-input-present', filledFields: 0 }
     if (decision === 'skip-same') usernameToWrite = null
   }
 
   try {
     const result = (await hit.frame.executeJavaScript(
-      buildApplyScript(usernameToWrite, credential.password)
+      buildApplyScript(usernameToWrite, frameCredential.password)
     )) as { filled?: number; reason?: string } | undefined
     const filledFields = Number(result?.filled) || 0
     if (filledFields === 0) return { outcome: 'no-form', filledFields: 0 }
@@ -338,8 +370,15 @@ export async function attemptFill(
 }
 
 export interface FillSchedulerOptions {
-  /** 读当前站点该用哪份凭据；返回 undefined 表示没有。 */
+  /** 读当前页面该用哪份凭据（主框架 URL）；返回 undefined 表示没有。 */
   resolveCredential(contents: WebContents): FillCredential | undefined
+  /**
+   * 按**某个帧自己的 URL** 取凭据（可选）。
+   *
+   * 不提供时退化为 `resolveCredential(contents)`——那样 4399 这类
+   * 「主框架 + ptlogin iframe」的形态会取不到（host 不匹配）。
+   */
+  resolveCredentialForFrame?(contents: WebContents, frameUrl: string): FillCredential | undefined
   /** 填成功时的通知（UI 用）。 */
   onFilled?(contents: WebContents, attempt: FillAttempt): void
 }
@@ -352,6 +391,24 @@ export interface FillSchedulerOptions {
  */
 export function createFillScheduler(options: FillSchedulerOptions) {
   const timers = new Map<number, Set<ReturnType<typeof setTimeout>>>()
+
+  /**
+   * 填成功后的**抑制窗口**（每个 webContents 一个到期时刻）。
+   *
+   * 为什么需要：我们自己的填充会改 DOM，而页面侧的 MutationObserver 会因此
+   * 再发一次 `form-detected`，于是 `fillOnFormDetected()` 又排一轮阶梯 →
+   * 第二次探测看到"密码框已有值" → `user-input-present`/`no-form`，
+   * 并且可能把刚填好的值当成"用户输入"而放弃，表现为"填了一下又没了"。
+   *
+   * 2026-12-08 实测 4399：`fill.filled fields=1` 之后紧跟一次 `no-form`。
+   *
+   * 老项目靠"填成功就清掉所有定时器"达到同样效果；我们的信号是外部推来的，
+   * 光清定时器不够——得让**后续信号**也安静一段时间。
+   */
+  const filledUntil = new Map<number, number>()
+
+  /** 填成功后的静默期：这段时间内忽略"表单出现"信号。 */
+  const FILLED_QUIET_MS = 3_000
 
   function clearTimers(contents: WebContents): void {
     const set = timers.get(contents.id)
@@ -380,10 +437,17 @@ export function createFillScheduler(options: FillSchedulerOptions) {
     if (contents.isDestroyed()) return
     const credential = options.resolveCredential(contents)
     if (!credential) return
+    trace('fill.attempt', { wc: contents.id })
 
-    const attempt = await attemptFill(contents, credential)
+    const attempt = await attemptFill(contents, credential, (frameUrl) =>
+      options.resolveCredentialForFrame
+        ? options.resolveCredentialForFrame(contents, frameUrl)
+        : credential)
+    trace('fill.result', { wc: contents.id, outcome: attempt.outcome, fields: attempt.filledFields })
     if (attempt.outcome === 'filled') {
       clearTimers(contents)
+      // 抑制后续信号（我们自己的填充会触发 MutationObserver）
+      filledUntil.set(contents.id, Date.now() + FILLED_QUIET_MS)
       options.onFilled?.(contents, attempt)
       return
     }
@@ -401,10 +465,46 @@ export function createFillScheduler(options: FillSchedulerOptions) {
   /** 页面就绪后安排阶梯。重复调用会取消上一轮（同一页面只留一套阶梯）。 */
   function scheduleFill(contents: WebContents): void {
     if (!contents || contents.isDestroyed()) return
+    trace('fill.schedule', { wc: contents.id, ladder: FILL_LADDER_MS.length })
+    // 导航是"新的一页"：解除抑制，否则新页面填不上
+    filledUntil.delete(contents.id)
     clearTimers(contents)
-    for (const delay of FILL_LADDER_MS) {
-      addTimer(contents, () => void tryFill(contents), delay)
+    for (const delay of FILL_LADDER_MS) addTimer(contents, () => void tryFill(contents), delay)
+  }
+
+  /**
+   * 页面上**出现了密码框**：立刻试一次，并重新武装一轮阶梯。
+   *
+   * ## 为什么需要它（2026-12-07 用户实测）
+   *
+   * 「保存密码后，再次点开弹窗，自动填充无效」。
+   *
+   * 根因：`scheduleFill()` 只在**文档导航**后调用，而 4399 / 7k7k 的登录框是
+   * 点击后才由脚本插入的——那时阶梯早跑完了（最长 30 秒），之后再无机会。
+   *
+   * 老项目 2026-11-10 真机也踩过同一件事（"清空表单后要等 3 秒才填"），
+   * 解法就是 `notifyPasswordFormDetected()`：页面发现密码框 → 通知主进程重新武装。
+   *
+   * 这里**立刻**试一次（用户刚点开弹层，越早填越好），再排一轮阶梯兜底
+   * （框刚插入时常常还不可见，早试会 `no-form`）。
+   */
+  function fillOnFormDetected(contents: WebContents): void {
+    trace('fill.on-form-detected-enter', { wc: contents?.id ?? -1 })
+    if (!contents || contents.isDestroyed()) return
+    // 刚填过：这段时间的信号大概率是我们自己改 DOM 引起的，忽略
+    const quiet = filledUntil.get(contents.id)
+    if (quiet !== undefined && quiet > Date.now()) {
+      trace('fill.skip-quiet', { wc: contents.id, remainMs: quiet - Date.now() })
+      return
     }
+    filledUntil.delete(contents.id)
+    trace('fill.on-form-detected', { wc: contents.id })
+    void tryFill(contents)
+    // 只补一小段阶梯：完整 30 秒那套是给整页导航用的，这里只需要覆盖
+    // "插入 → 可见"的几百毫秒。
+    clearTimers(contents)
+    for (const delay of FILL_FOLLOW_UP_MS) addTimer(contents, () => void tryFill(contents), delay)
+    addTimer(contents, () => void tryFill(contents), 1_200)
   }
 
   function cancel(contents: WebContents | undefined): void {
@@ -417,7 +517,7 @@ export function createFillScheduler(options: FillSchedulerOptions) {
     timers.clear()
   }
 
-  return { scheduleFill, tryFill, cancel, clear }
+  return { scheduleFill, fillOnFormDetected, tryFill, cancel, clear }
 }
 
 export type FillScheduler = ReturnType<typeof createFillScheduler>

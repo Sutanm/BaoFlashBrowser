@@ -40,6 +40,7 @@
 | 标签搜索的入口 | [标签搜索入口报告](reports/2026-12-07-tab-search-entry.md) | **已交付（2026-12-07）** | 标签栏右端那颗常驻按钮已移除（标签栏是唯一"每开一个标签就变挤"的一行）；入口改为 `Ctrl+Shift+A`，飞窗锚在 `+` 槽下方，鼠标路径走地址栏下拉的「标签页」筛选 |
 | 内部页下拉框的箭头内距 | [下拉框箭头报告](reports/2026-12-07-select-arrow-inset.md) | **已修复（2026-12-07）** | 原生 `<select>` 的箭头由内核画在离右边框 **4 CSS px** 处，`padding-right` 推不动（实测 8/16/24/32 四档恒为 4.0，被推远的只有文字）；下载筛选与设置页语言改为 `appearance: none` + `ShellIcon` chevron（右内距 10、图标 12），墨迹 4.0 → 12.7 px。判据必须用**像素列扫描**，`getComputedStyle` 只能证明 CSS 写对了 |
 | 固定标签的站点图标位置 | [固定标签 favicon 报告](reports/2026-12-07-pinned-tab-icon.md) | **已修复（2026-12-07）** | 不是图标画大了，是**它被摆在内容盒里**：固定标签盒宽 44、左右内距各 20（为标题/关闭按钮留的），内容盒只剩 2，16 宽的图标槽从 20.67 溢到 36.67 —— 中心比盒中心偏右 6.67、右缘越过可见主体（12..32）4.67。修法：固定标签 `padding-inline: 0` + `justify-content: center`，图标落 14..30；标题按钮压成 0 宽但**留在流里**（固定标签唯一的键盘焦点目标）；保持活跃圆点改挂图标右下角。判据是 `getBoundingClientRect` 的几何，冒烟 `tab-ops` 里也钉了一条 |
+| 标签页 favicon 在刷新/站内换页后丢失（7k7k） | [7k7k 标签图标报告](reports/2026-12-07-7k7k-tab-favicon-lost.md) | **已修复（2026-12-07）** | 不是"多轮改动改坏了"：外壳在 `did-navigate` 清空图标以免"上一页图标跟着跑"，而内核把 `page-favicon-updated` 按 WebContents 上的 `last_favicon_urls_` **去重且不随文档重置**——同一标签里图标 URL 没变（刷新/同站点换页/前进后退）就再也不发，清掉永久补不回。7k7k 全站无 `<link rel=icon>`、只靠默认 `/favicon.ico`，因此必中。修法：清空处补一次 `<origin>/favicon.ico` 兜底（独立表 `originFallbacks`，不读站点级缓存）；反向验证过——摘掉接线后新用例必红 |
 | 内核演进策略 | [ADR-0006](adr/0006-kernel-baseline-e45-156.md) · [移植系列](reports/port/README.md) | **现行** | PPAPI Flash 已抽为独立抽象层，跟进新版时按需适配 API 与行为差异。138 → 150 的[早期可行性评估](specs/2026-11-15-forward-version-feasibility.md)留作历史 |
 | Electron 45.5 → 45.6 | [运行时与升级状态](kernel/README.md#0-当前运行时唯一权威数值) | **已切换** | 自编译运行时和应用的 npm Electron 依赖均已切换到 45.6.1 |
 | 上游 API 原文 | [`api/web-contents.md`](api/README.md) | 参考 | Electron `webContents` 原文快照；判断「这个 API 在哪一版有、签名是什么」先查这里，再回代码核对 |
@@ -204,6 +205,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | 密码（P2-UI 填充） | [自动填充接线](reports/2026-12-07-p2ui-autofill-wiring.md)（**已交付**：保存后重新打开站点自动填入，单测 18 + 探针 **5/5**；绝不自动提交、不跨 host） |
 | 密码（P3） | [查看门禁](reports/2026-12-07-p3-view-gate.md)（**已交付 C 档**：PBKDF2 250k + 5 次锁 30 分 + 无会话豁免，单测 48 + 探针 **13/13**；A 档未做，理由见报告 §6） |
 | 密码（缺陷修复） | [真实登录捕获不到](reports/2026-12-07-fix-capture-submit-signal.md)（**已修复**：真实点击登录不产生内核提交信号，补页面侧三路观察，回归 **5/5**） |
+| 密码（4399 填充） | [4399 自动填充不生效](reports/2026-12-08-fix-4399-autofill.md)（**已修复**：跨子域取凭据 + 账号框有值不再整体放弃；用户实测填充生效） |
 | 其他 | [新标签页对齐](reports/2026-11-24-newtab-alignment.md) · [新窗口形态](reports/2026-11-24-popup-vs-newtab.md) · [聚焦环调研](reports/2026-11-24-focus-ring-research.md) |
 
 ### 7.6 上游原文与工具
