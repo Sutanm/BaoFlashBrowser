@@ -17,6 +17,7 @@ import { createPasswordCaptureService } from './password-capture'
 import { createPasswordVault } from './password-vault'
 import { registerPasswordIpc } from './password-ipc'
 import { createViewGate } from './view-gate'
+import { helloAvailability } from './native-view-gate'
 import { createPasswordSavePrompt } from './password-save-prompt'
 import { createFillScheduler } from './password-fill'
 import { buildReadCredentialScript } from './password-fields-script'
@@ -409,6 +410,26 @@ const started = app.whenReady()
      */
     // 密码管理 IPC：独立注册，不依赖任何窗口（保险库是进程级单例）。
     registerPasswordIpc(passwordVault, viewGate)
+    /*
+     * A 档可行性探针：开机查一次 Windows Hello 可用性并记录。
+     *
+     * **只记日志，不改行为**——A 档接线是下一步的事。这条日志的价值是：
+     * 打包后如果 Hello 不可用，原因（插件没进包 / ABI 不匹配 / 系统不支持）
+     * 在日志里一眼能看出来，不用再猜。
+     */
+    void helloAvailability().then((availability) => {
+      console.info(
+        `[view-gate] Windows Hello 可用性：${availability ?? '不可用（或原生插件缺失，走 C 档）'}`
+      )
+      /*
+       * 同时写文件埋点。
+       *
+       * 打包后的 GUI 应用**不写 stdout**（没有控制台），`console.info`
+       * 在产物里看不到——2026-12-08 验打包时就卡在这：日志一行都读不到。
+       * 文件通道与 stdout 无关，两种形态都能验。
+       */
+      trace('view-gate.hello', { availability: availability ?? 'unavailable' })
+    })
     const vaultSnapshot = await passwordVault.loadKey()
     if (vaultSnapshot.status !== 'ok') {
       console.info(

@@ -16,7 +16,19 @@ module.exports = {
   electronVersion: kernel.versions.electron,
   // `vendor/` 里是版本固定的 Ruffle 运行时（见 vendor/ruffle/PROVENANCE.md），
   // 主进程按 app.getAppPath() 读取，必须打进 asar。
-  files: ['out/**/*', 'vendor/**/*'],
+  // 原生插件（Windows Hello 门禁 A 档）只收 .node。
+  //
+  // `native/view-gate/build/` 下还有 obj/pdb/lib/vcxproj 这些中间产物，
+  // 收进去只会让包变大。
+  //
+  // 插件用静态 CRT（/MT）编译，dumpbin /DEPENDENTS 确认只依赖系统 DLL，
+  // 所以不需要额外带 vcruntime140.dll。
+  //
+  // 注意：原生模块**不能从 asar 里加载**（process.dlopen 要真实路径），
+  // 所以下面必须配 asarUnpack；解包后落在 resources/app.asar.unpacked/ 下，
+  // 主进程的加载器会显式兜底（见 src/main/native-view-gate.ts）。
+  files: ['out/**/*', 'vendor/**/*', 'native/**/*.node'],
+  asarUnpack: ['native/**/*.node'],
   extraResources: [{ from: 'assets/next-icon.ico', to: 'assets/next-icon.ico' }],
   // PPAPI 插件随**内核 dist 目录**进入 `win-unpacked/`（与 `BaoFlashBrowser Next.exe` 同目录），
   // `plugins.ts` 的候选路径里有 `dirname(process.execPath)`，因此不需要再复制一份到

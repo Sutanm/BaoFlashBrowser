@@ -8,6 +8,28 @@ const { compareWithManifest } = require('./runtime-versions.cjs')
 
 build()
 
+// Windows Hello 原生插件（查看门禁 A 档）必须先编译。
+//
+// 为什么在这里拦：它是 gitignored 的构建产物（native/<name>/build/ 整个被忽略），
+// 新克隆的仓库里没有。electron-builder 配置的 files 里写了 native 下的 .node，
+// 但文件不存在时 electron-builder **不会报错**，只会静默打出一个没有 A 档的包
+// —— 那种"看起来成功、功能少一块"的产物最难查。
+//
+// 所以在这里显式失败。
+function assertNativeAddon() {
+  const addon = join(root, 'native', 'view-gate', 'build', 'Release', 'view_gate_win.node')
+  if (existsSync(addon)) {
+    const bytes = statSync(addon).size
+    console.log(`[pack] Windows Hello 原生插件：${(bytes / 1024).toFixed(0)} KB`)
+    return
+  }
+  console.error('[pack] 缺少 Windows Hello 原生插件：')
+  console.error(`       ${addon}`)
+  console.error('       先执行 `npm run native:build`（需要 VS 2022 生成工具 + Windows SDK）。')
+  console.error('       缺了它，产物里的查看门禁会静默降级为 C 档（自定义查看密码）。')
+  process.exit(1)
+}
+
 const root = resolve(__dirname, '..')
 const PROFILE = process.argv.includes('--public') || process.env.BAO_PACK_PROFILE === 'public'
   ? 'public'
@@ -211,6 +233,8 @@ if (dropped.length > 0) {
   // 真要它失败请跑 `npm run runtime:check`。
   console.warn(`[pack] 来源目录里 ${dropped.length} 个文件不在白名单，已被排除（不会进产物）：${dropped.slice(0, 5).join(', ')}${dropped.length > 5 ? ' …' : ''}`)
 }
+
+assertNativeAddon()
 
 const result = spawnSync(process.execPath, [
   require.resolve('electron-builder/cli.js'),
