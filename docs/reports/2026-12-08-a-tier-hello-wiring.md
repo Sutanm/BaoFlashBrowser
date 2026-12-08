@@ -147,15 +147,46 @@ const hwnd = window.getNativeWindowHandle()
 第一版直接跑 Hello 验证，会**卡在等人的指纹**上（探针里写了 4 秒窗口看着像超时）。
 改成 `PROBE_HELLO=1` 才跑，默认跳过并打印一行说明。
 
-## 8. 仍未做
+## 8. 决定：**不做**二级降级（CredUI）
 
-1. **二级降级** `CredUIPromptForWindowsCredentials`：Win10 且 Hello 不可用时，
-   现在只能退回 C 档（自定义查看密码），没有"用 Windows 账户密码验证"这条路；
-2. **公开包签名是否覆盖 `.node`**：`signExecutable` 目前只作用于主 exe；
-3. **`setPassword` 在 Hello 可用时的意义**：现在仍可在设置页设查看密码，
-   但验证时会被 Hello 优先——界面上应该说明这一点，或者干脆在 Hello 可用时隐藏。
+Chromium 的第二级是 `CredUIPromptForWindowsCredentials`（弹凭据框要 Windows 账户密码）。
+我们**不实现**，理由：
 
-## 9. 复核
+1. **C 档已经堵住漏洞**：没 Hello 的用户能设查看密码，功能不会 brick。
+   CredUI 只是让这类用户少记一个口令——**体验优化，不是功能缺口**。
+2. **成本远超收益**：要走通需要 `CredUIPromptForWindowsCredentials` +
+   `CredPackAuthenticationBuffer` + `LsaLogonUser` + SID 比对，还要处理空密码、
+   域账户、智能卡。Chromium 那份 `password_manager_util_win.cc` 有 391 行，大半是这些边角；
+   他们有全平台测试矩阵，我们没有。
+3. **面对的群体比想象的窄**：CredUI 要的是**账户密码**。没设 Hello 的人里，
+   相当一部分是 Microsoft 账户只记得 PIN、早忘了账户密码——这条对他们无用。
+4. **少一步校验就是漏洞**：Chromium 在 `password_manager_util_win.cc:365-372`
+   专门写明那个对话框**允许切换成别的账户**，所以必须校验凭据属于当前登录用户。
+   省掉这步等于让人拿别人的账户密码通过门禁。
+
+### 8.1 替代做法（更便宜）
+
+在"两种验证方式都没有"时，界面多一行提示，引导用户去系统设置里开 Hello：
+
+> 也可以在 Windows 设置 → 账户 → 登录选项 里开启 Hello（PIN、指纹或人脸），
+> 之后查看密码就不用再记这个口令。
+
+用户原本的抱怨就是"为什么还要再设一个密码"。告诉他系统里点一下就能免掉，
+比我们自己再写一条 300 行的原生验证路径划算；而且 Hello 的体验本来就比凭据框好。
+
+### 8.2 什么情况下会改主意
+
+如果实际用户里 `not-configured`（既没 Hello 也没设口令）占比高到有人在抱怨，
+那时再上 CredUI 也不迟。**现在没有这个证据。**
+
+## 9. 仍未做
+
+1. **公开包签名是否覆盖 `.node`**：`signExecutable` 目前只作用于主 exe；
+2. **`setPassword` 在 Hello 可用时的可达性**：已核实——`gateMethod === 'hello'`
+   分支排在 `!gateConfigured` 之前，Hello 可用时用户**看不到**设置查看密码那一屏。
+   所以不存在"我设了密码为什么不用"的困惑。
+
+## 10. 复核
 
 ```powershell
 cd app

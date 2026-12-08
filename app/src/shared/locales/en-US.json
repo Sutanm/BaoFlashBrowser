@@ -490,5 +490,6 @@
   "Windows Hello 在这台机器上不可用，请改用查看密码。": "Windows Hello is not available on this device. Use the view password instead.",
   "用 Windows 验证你的身份（PIN、指纹或人脸）。密码不会离开系统。": "Verify your identity with Windows (PIN, fingerprint, or face). Your password never leaves the system.",
   "用 Windows Hello 验证": "Verify with Windows Hello",
-  "这台机器没有可用的 Windows Hello，也还没有设置查看密码。": "Windows Hello is not available on this device, and no view password has been set."
+  "这台机器没有可用的 Windows Hello，也还没有设置查看密码。": "Windows Hello is not available on this device, and no view password has been set.",
+  "也可以在 Windows 设置 → 账户 → 登录选项 里开启 Hello（PIN、指纹或人脸），之后查看密码就不用再记这个口令。": "You can also turn on Windows Hello (PIN, fingerprint, or face) in Windows Settings → Accounts → Sign-in options; then you will not need this passphrase to view passwords."
 }

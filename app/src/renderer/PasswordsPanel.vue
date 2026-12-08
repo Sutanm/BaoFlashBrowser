@@ -362,6 +362,14 @@ onMounted(() => { void refresh() })
           <p class="section-caption">
             {{ t('查看密码用来在你每次查看已保存的密码时确认是你本人。它不会被保存成明文。') }}
           </p>
+          <!--
+            提示可以改用 Windows Hello。
+            这个分支只在 Hello **不可用**时才到达（`gateMethod === 'hello'` 分支在前面），
+            所以这行不会出现在已经能用 Hello 的机器上。
+          -->
+          <p class="section-caption">
+            {{ t('也可以在 Windows 设置 → 账户 → 登录选项 里开启 Hello（PIN、指纹或人脸），之后查看密码就不用再记这个口令。') }}
+          </p>
           <input
             v-model="newViewPassword"
             type="password"
