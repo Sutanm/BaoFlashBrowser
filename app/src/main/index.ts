@@ -152,7 +152,7 @@ const passwordVault = createPasswordVault({
  * 三道门禁（缺一不填）：
  *   1. `canAutofillOnUrl()`：只有 http(s) 才填（`file:` / 自定义协议没有站点归属）；
  *   2. `pickCredentialFor()`：**完整来源**（scheme + host + 端口）精确匹配；
- *      跨主机只认显式登记的可信来源（4399 的 www/ptlogin），不折叠子域；
+ *      同一站点的父/子域可互相取（通用规则，不逐站登记），兄弟子域不互通；
  *   3. `isFillable()`：解出来的密码非空。
  *
  * 保险库没就绪时直接返回 `undefined`——不填，而不是填个空串进去。

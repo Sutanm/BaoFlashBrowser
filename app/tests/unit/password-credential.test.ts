@@ -183,13 +183,13 @@ describe('完整来源匹配（2026-12-08 审计 P1）', () => {
   })
 })
 
-describe('显式可信来源回退（2026-12-08 实测：4399 的 www + ptlogin）', () => {
+describe('通用父/子域回退（所有站点，不做逐站登记）', () => {
   const entries = [
     entry({ id: 'a', host: '4399.com', username: 'alice', updatedAt: 100 }),
     entry({ id: 'b', host: '7k7k.com', username: 'bob', updatedAt: 100 })
   ]
 
-  it('**精确来源优先**（同 host 优先于同组其它主机）', () => {
+  it('**精确来源优先**（同 host 优先于同站其它主机）', () => {
     const withBoth = [
       ...entries,
       entry({ id: 'c', host: 'ptlogin.4399.com', username: 'carol', updatedAt: 999 })
@@ -206,21 +206,38 @@ describe('显式可信来源回退（2026-12-08 实测：4399 的 www + ptlogin�
     expect(pickCredentialFor(onlySub, 'https://www.4399.com/')?.id).toBe('s')
   })
 
-  it('**组内仍要求协议一致**（https 条目不会回退到 http 页面）', () => {
-    expect(pickCredentialFor(entries, 'http://ptlogin.4399.com/x')).toBeUndefined()
-  })
-
-  it('**未登记的跨子域不互相取**（不再依赖公共后缀表）', () => {
-    // example.com 与 a.example.com 同可注册域，但没登记进可信来源组。
-    const sub = [entry({ id: 'sub', host: 'a.example.com', origin: 'https://a.example.com' })]
-    expect(pickCredentialFor(sub, 'https://example.com/login')).toBeUndefined()
+  it('**规则对所有站点通用**（示例站不需要任何登记）', () => {
     const root = [entry({ id: 'root', host: 'example.com', origin: 'https://example.com' })]
-    expect(pickCredentialFor(root, 'https://a.example.com/login')).toBeUndefined()
+    expect(pickCredentialFor(root, 'https://login.example.com/signin')?.id).toBe('root')
+    // 反向：子域保存的凭据，父域页面也能取（同一站点）。
+    const sub = [entry({ id: 'sub', host: 'login.example.com', origin: 'https://login.example.com' })]
+    expect(pickCredentialFor(sub, 'https://www.example.com/')?.id).toBe('sub')
   })
 
-  it('**仿冒域名拿不到凭据**', () => {
+  it('**兄弟子域不互通**（共享托管上的不同租户）', () => {
+    const alice = [entry({ id: 'alice', host: 'alice.github.io', origin: 'https://alice.github.io' })]
+    expect(pickCredentialFor(alice, 'https://bob.github.io/login')).toBeUndefined()
+    const a = [entry({ id: 'a', host: 'a.example.com', origin: 'https://a.example.com' })]
+    expect(pickCredentialFor(a, 'https://b.example.com/login')).toBeUndefined()
+  })
+
+  it('**父/子域仍要求协议与端口一致**（https 条目不会回退到 http 页面）', () => {
+    expect(pickCredentialFor(entries, 'http://ptlogin.4399.com/x')).toBeUndefined()
+    const root = [entry({ id: 'root', host: 'example.com', origin: 'https://example.com' })]
+    expect(pickCredentialFor(root, 'https://login.example.com:8443/x')).toBeUndefined()
+  })
+
+  it('**仿冒域名拿不到凭据**（后缀必须是点号边界）', () => {
     expect(pickCredentialFor(entries, 'https://evil-4399.com/login')).toBeUndefined()
     expect(pickCredentialFor(entries, 'https://4399.com.evil.net/login')).toBeUndefined()
+    const root = [entry({ id: 'root', host: 'example.com', origin: 'https://example.com' })]
+    expect(pickCredentialFor(root, 'https://notexample.com/login')).toBeUndefined()
+  })
+
+  it('**IP 字面量不做后缀匹配**', () => {
+    const ip = [entry({ id: 'ip', host: '127.0.0.1', origin: 'http://127.0.0.1' })]
+    expect(pickCredentialFor(ip, 'http://0.0.1/login')).toBeUndefined()
+    expect(pickCredentialFor(ip, 'http://127.0.0.1/login')?.id).toBe('ip')
   })
 
   it('完全无关的域仍然不匹配', () => {

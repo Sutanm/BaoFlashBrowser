@@ -377,8 +377,8 @@ export async function attemptFill(
    * - 第三方登录组件（`accounts.google.com` 之类）自然取不到本站凭据 → 不填；
    * - 同一站点的多个 frame 各自取到同一份凭据 → 填哪个都对。
    *
-   * 归属安全由 `pickCredentialFor()` 的**完整来源**匹配保证（scheme + host + 端口，
-   * 跨主机只认显式可信来源），不需要"歧义即不填"。
+   * 归属安全由 `pickCredentialFor()` 的**完整来源**匹配保证（scheme + host + 端口；
+   * 同一站点的父/子域可互相取，兄弟子域不互通），不需要"歧义即不填"。
    *
    * 写入前还会用 `hit.document` 复核目标文档身份：探测到写入之间若发生导航，
    * 令牌随文档消失 → 本次填充放弃（2026-12-08 审计 P1）。

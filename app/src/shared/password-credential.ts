@@ -40,8 +40,9 @@ export interface FillableCredential {
  * Chromium / Edge 也是这么做的（http 上照填）。真要提示风险，
  * 正确的位置是**界面提示**，而不是"悄悄不填"——后者会让用户以为功能坏了。
  *
- * 保险库里存了完整 `origin`（scheme + host + 端口），`pickCredentialFor()` 按它做
- * **精确来源匹配**——http 页面只会拿到 http 条目，端口也必须一致（2026-12-08 审计 P1）。
+ * 保险库里存了完整 `origin`（scheme + host + 端口），`pickCredentialFor()` 先按它做
+ * **精确来源匹配**——http 页面只会拿到 http 条目，端口也必须一致（2026-12-08 审计 P1）；
+ * 精确来源没有条目时，才按“同一站点的父/子域”做通用回退。
  */
 export function canAutofillOnUrl(url: string): boolean {
   let parsed: URL
@@ -64,23 +65,36 @@ export function vaultHostOf(url: string): string {
 }
 
 /**
- * 明确批准的可信登录来源组（跨主机取凭据的**唯一**例外）。
- *
- * ## 为什么是显式清单
+ * 跨主机取凭据的通用规则（**不按站点登记**）。
  *
  * 2026-12-08 实测：4399 的登录框在 `ptlogin.4399.com` 的 iframe 里，而用户在
- * `www.4399.com` 登录、凭据也按 `4399.com` 存——这种跨主机取凭据必须支持。
+ * `www.4399.com` 登录、凭据按 `4399.com` 存。这类“主站登录、登录框在子域”的形态
+ * 任何站点都可能出现，所以规则必须是通用的，而不是给 4399 开一条专用例外：
  *
- * 但**不能**拿 `shared/site.ts` 的公共后缀表当判据：那是精简表，未收录的共享托管
- * 后缀会把不同租户算成同站，等于把 A 租户的密码填进 B 租户的登录框。所以回退只认
- * 这里逐组登记的站点；新增站点必须成组登记（组内双向）并补测试。
+ *   **父域与子域视为同一站点**（`4399.com` ↔ `ptlogin.4399.com`、
+ *   `example.com` ↔ `login.example.com`），且 **scheme + 端口必须一致**。
  *
- * 组内仍要求 **scheme 与端口完全一致**：HTTPS 的凭据绝不回退到 HTTP。
+ * ## 为什么不是“同可注册域里任意两台主机”
+ *
+ * 兄弟子域（`a.example.com` ↔ `b.example.com`）在共享托管上可能属于不同租户；
+ * 要正确区分必须依赖**完整**公共后缀表。`shared/site.ts` 是精简表，未收录的后缀
+ * 会把不同租户算成同站（2026-12-08 审计 P1），所以这里不再使用它。
+ *
+ * 父/子域只依赖点号边界，不需要公共后缀：`alice.github.io` 与 `bob.github.io`
+ * 是兄弟，天然互不匹配；而 `alice.github.io` ↔ `www.alice.github.io` 是同一租户，
+ * 会被正确识别。
  */
-const TRUSTED_LOGIN_HOSTS: readonly (readonly string[])[] = [
-  // 4399：www 登录、ptlogin 提交（同一账号体系）
-  ['4399.com', 'www.4399.com', 'ptlogin.4399.com']
-]
+function sameSiteHost(a: string, b: string): boolean {
+  if (!a || !b || a === b) return false
+  // IP 字面量不做后缀匹配：`127.0.0.1` 与 `0.0.1` 不是同一站点。
+  if (isIpLiteral(a) || isIpLiteral(b)) return false
+  return a.endsWith(`.${b}`) || b.endsWith(`.${a}`)
+}
+
+function isIpLiteral(host: string): boolean {
+  // IPv6 带冒号；IPv4 是纯数字点分（含 `0.0.1` 这种不完整写法，避免被当成域名后缀）。
+  return host.includes(':') || /^\d+(\.\d+){1,3}$/.test(host)
+}
 
 /** 归一化后的来源三元组（`scheme` + `host` + `port`，默认端口已被 URL 折掉）。 */
 interface VaultOrigin {
@@ -120,13 +134,10 @@ function sameVaultOrigin(a: VaultOrigin, b: VaultOrigin): boolean {
   return a.protocol === b.protocol && a.host === b.host && a.port === b.port
 }
 
-/** 两个来源是否属于同一组**显式批准**的可信登录站点（且 scheme/端口一致）。 */
-function trustedLoginHosts(a: VaultOrigin, b: VaultOrigin): boolean {
-  // 跨主机回退的前提：协议与端口完全一致（HTTPS 凭据绝不流向 HTTP）。
-  if (a.protocol !== b.protocol || a.port !== b.port) return false
-  // host 相同就不是"回退"了——上面已经按完整来源精确比过。
-  if (a.host === b.host) return false
-  return TRUSTED_LOGIN_HOSTS.some((group) => group.includes(a.host) && group.includes(b.host))
+/** 跨主机回退：同一站点的父/子域，且 scheme 与端口完全一致（HTTPS 凭据绝不流向 HTTP）。 */
+function crossHostLoginAllowed(page: VaultOrigin, entry: VaultOrigin): boolean {
+  if (page.protocol !== entry.protocol || page.port !== entry.port) return false
+  return sameSiteHost(page.host, entry.host)
 }
 
 /**
@@ -137,8 +148,9 @@ function trustedLoginHosts(a: VaultOrigin, b: VaultOrigin): boolean {
  *
  * 1. **完整来源必须一致**（scheme + 归一化 host + 端口）——只看 host 会把
  *    `https://example.com` 的凭据填进 `http://example.com` 或 `https://example.com:8443`；
- * 2. 精确来源没有条目时，才回退到 `TRUSTED_LOGIN_HOSTS` 里显式登记的跨主机登录
- *    （4399 的 `www` + `ptlogin`）。回退**不看公共后缀表**，也不做全站通配；
+ * 2. 精确来源没有条目时，才按**通用父/子域规则**回退（`example.com` ↔
+ *    `login.example.com`、`4399.com` ↔ `ptlogin.4399.com`）。回退不需要逐站登记，
+ *    也不看公共后缀表；兄弟子域（`a.example.com` ↔ `b.example.com`）不互通；
  * 3. 同来源多条时取 `updatedAt` 最大的；
  * 4. 账号为空的那条**优先级最低**：有明确账号的通常才是用户想登录的那个；
  * 5. `origin` 为空或非 http(s) 的条目（旧数据/异常数据）**不参与**匹配——
@@ -161,7 +173,7 @@ export function pickCredentialFor(
     ? exact
     : entries.filter((entry) => {
         const entryOrigin = parseVaultOrigin(entry.origin)
-        return entryOrigin !== undefined && trustedLoginHosts(pageOrigin, entryOrigin)
+        return entryOrigin !== undefined && crossHostLoginAllowed(pageOrigin, entryOrigin)
       })
   if (candidates.length === 0) return undefined
 

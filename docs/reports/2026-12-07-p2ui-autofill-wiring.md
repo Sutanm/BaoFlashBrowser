@@ -20,7 +20,7 @@
 | 门禁 | 函数 | 作用 |
 | --- | --- | --- |
 | 协议 | `canAutofillOnUrl()` | 只允许 http(s)；`file:`/`about:blank`/自定义协议不填 |
-| 归属 | `pickCredentialFor()` | **完整来源**（scheme + host + 端口）精确匹配；跨主机只认显式登记的可信来源（2026-12-08 审计 P1 修正，见下） |
+| 归属 | `pickCredentialFor()` | **完整来源**（scheme + host + 端口）精确匹配；同一站点的父/子域可互相取（通用规则，不逐站登记），兄弟子域不互通（2026-12-08 审计 P1 修正，见下） |
 | 可用性 | `isFillable()` | 解出来的密码非空 |
 
 保险库没就绪时直接返回 `undefined`——不填，而不是填个空串进去。
@@ -28,9 +28,11 @@
 > **2026-12-08 审计更正**：上面「归属」一行原先写的是「host 精确匹配」。
 > host 相等但 scheme/端口不同（`https://example.com` → `http://example.com`、
 > `https://example.com:8443`）也会命中，而"同可注册域"回退依赖精简公共后缀表，
-> 共享托管后缀可能把不同租户算成同站。现在改为按保存时的**完整 origin**匹配，
-> 跨主机回退只认 `TRUSTED_LOGIN_HOSTS`（4399 的 www/ptlogin）里显式登记的来源，
-> 并仍要求 scheme + 端口一致。明细见
+> 共享托管后缀可能把不同租户算成同站。现在按保存时的**完整 origin** 精确匹配；
+> 精确来源没有条目时，按**通用的父/子域规则**回退（`example.com` ↔
+> `login.example.com`、`4399.com` ↔ `ptlogin.4399.com`），**不需要逐站登记**，
+> 也不看公共后缀表；兄弟子域（`a.example.com` ↔ `b.example.com`）与
+> scheme/端口不同的来源不匹配。明细见
 > [4399 自动填充修复报告](2026-12-08-fix-4399-autofill.md#8-2026-12-08-审计更正按完整来源匹配)。
 
 ## 2. 我改过主意的一处：http 允许填
@@ -52,7 +54,7 @@ Chromium / Edge 也是这么做的（http 上照填）。真要提示风险，�
 | 位置 | 内容 |
 | --- | --- |
 | `app/src/shared/password-credential.ts` | `canAutofillOnUrl` / `vaultHostOf` / `vaultOriginOf` / `pickCredentialFor` / `isFillable` |
-| `app/tests/unit/password-credential.test.ts` | **33 条**（2026-12-08 审计补协议/端口/可信来源/缺失 origin 等边界） |
+| `app/tests/unit/password-credential.test.ts` | **35 条**（2026-12-08 审计补协议/端口/父域与子域通用回退/兄弟子域隔离/缺失 origin 等边界） |
 | `app/src/main/index.ts` | `createFillScheduler` + `resolveCredential` 接保险库 |
 | `app/src/main/browser-window.ts` | 填充调度挂在**页面视图创建处**（与捕获同一处） |
 | `app/src/main/browser-window/types.ts` | `passwordFill` 选项 |
