@@ -206,6 +206,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | 密码（P3） | [查看门禁](reports/2026-12-07-p3-view-gate.md)（**已交付 C 档**：PBKDF2 250k + 5 次锁 30 分 + 无会话豁免，单测 48 + 探针 **13/13**；A 档未做，理由见报告 §6） |
 | 密码（缺陷修复） | [真实登录捕获不到](reports/2026-12-07-fix-capture-submit-signal.md)（**已修复**：真实点击登录不产生内核提交信号，补页面侧三路观察，回归 **5/5**） |
 | 密码（4399 填充） | [4399 自动填充不生效](reports/2026-12-08-fix-4399-autofill.md)（**已修复**：跨子域取凭据 + 账号框有值不再整体放弃；用户实测填充生效） |
+| 密码（A 档验证） | [Windows Hello 原生插件可行性](reports/2026-12-08-native-view-gate-feasibility.md)（**已验可行**：Node-API 在自编译内核里可用，`checkAvailability` 返回 Available，**6/6**；接线与打包未做） |
 | 其他 | [新标签页对齐](reports/2026-11-24-newtab-alignment.md) · [新窗口形态](reports/2026-11-24-popup-vs-newtab.md) · [聚焦环调研](reports/2026-11-24-focus-ring-research.md) |
 
 ### 7.6 上游原文与工具

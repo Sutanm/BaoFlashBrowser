@@ -4,3 +4,7 @@ dist/
 .runtime/
 # 测试构建指纹与用例耗时缓存（脚本自动读写）
 .cache/
+
+# 原生插件的构建产物（node-gyp 生成，按平台/架构变化，不入库）
+# 源码与 binding.gyp 入库；构建用 `npm run native:build`。
+native/*/build/

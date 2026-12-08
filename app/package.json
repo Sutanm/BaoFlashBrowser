@@ -13,6 +13,7 @@
     "typecheck": "vue-tsc --noEmit",
     "build": "node scripts/build.cjs",
     "kernel:check": "node scripts/kernel-manifest-check.cjs",
+    "native:build": "node-gyp rebuild --arch=x64 --directory=native/view-gate",
     "runtime:layout:sync": "node scripts/runtime-layout.cjs --sync .runtime/win-x64",
     "smoke": "node scripts/test.cjs smoke",
     "smoke:bg": "node scripts/test.cjs smoke",
