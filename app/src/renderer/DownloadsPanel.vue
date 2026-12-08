@@ -451,24 +451,24 @@ onBeforeUnmount(() => {
       </template>
     </div>
     <template v-if="isPage">
-      <dialog ref="addDialog" class="downloads-dialog overlay-card" aria-labelledby="add-download-title" @cancel.prevent="!adding && addDialog?.close()">
+      <dialog ref="addDialog" class="downloads-dialog overlay-card overlay-dialog" aria-labelledby="add-download-title" @cancel.prevent="!adding && addDialog?.close()">
         <form @submit.prevent="addDownload">
           <h2 id="add-download-title">{{ t('添加直链') }}</h2>
           <label for="download-address">{{ t('公开下载地址') }}</label>
           <input id="download-address" v-model.trim="address" type="url" autocomplete="off" required autofocus placeholder="https://…">
           <p v-if="dialogError" class="overlay-error" role="status">{{ dialogError }}</p>
-          <div class="downloads-dialog-actions">
+          <div class="overlay-dialog-actions">
             <button type="button" class="overlay-button" :disabled="adding" @click="addDialog?.close()">{{ t('取消') }}</button>
-            <button type="submit" class="overlay-button" :disabled="adding">{{ t('下载') }}</button>
+            <button type="submit" class="overlay-button primary" :disabled="adding">{{ t('下载') }}</button>
           </div>
         </form>
       </dialog>
-      <dialog ref="clearDialog" class="downloads-dialog overlay-card" role="alertdialog" aria-labelledby="clear-download-title"
+      <dialog ref="clearDialog" class="downloads-dialog overlay-card overlay-dialog" role="alertdialog" aria-labelledby="clear-download-title"
         aria-describedby="clear-download-description" @cancel.prevent="!clearing && clearDialog?.close()">
         <h2 id="clear-download-title">{{ t('清除已结束的下载记录？') }}</h2>
         <p id="clear-download-description">{{ t('此操作仅清除记录。已保存的文件和仍可管理的临时任务将保留。') }}</p>
         <p v-if="dialogError" class="overlay-error" role="status">{{ dialogError }}</p>
-        <div class="downloads-dialog-actions">
+        <div class="overlay-dialog-actions">
           <button type="button" class="overlay-button" autofocus :disabled="clearing" @click="clearDialog?.close()">{{ t('取消') }}</button>
           <button type="button" class="overlay-button danger" :disabled="clearing" @click="clearRecords">{{ t('清除') }}</button>
         </div>
@@ -510,7 +510,7 @@ progress { display: block; width: 100%; height: 6px; margin-top: 8px; accent-col
 }
 .download-menu button { display: block; width: 100%; min-height: 30px; border-radius: var(--radius-control); padding: 4px 9px; text-align: start; }
 .download-menu button:hover, .download-menu button:focus-visible { background: var(--surface-hover); }
-.downloads-header-actions, .downloads-dialog-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.downloads-header-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .downloads-page {
   box-sizing: border-box;
   min-height: 100vh;
@@ -520,22 +520,16 @@ progress { display: block; width: 100%; height: 6px; margin-top: 8px; accent-col
   font: var(--size-body, 14px)/1.5 var(--shell-font);
 }
 .downloads-page-content { width: min(860px, 100%); margin: 0 auto; }
-:where(.downloads-page .overlay-button) {
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  cursor: pointer;
-}
-:where(.downloads-page) button:disabled { cursor: default; opacity: .55; }
 .downloads-page-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 18px; flex-wrap: wrap; }
 .downloads-page-head h1 { margin: 0; font-size: 28px; font-weight: 650; }
 .downloads-filters { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
 .downloads-search, .downloads-filters select, .downloads-dialog input {
   box-sizing: border-box; min-height: 36px; border: 1px solid var(--stroke-control);
-  border-radius: var(--radius-control); background: var(--surface-input); color: inherit; font: inherit;
+  border-radius: var(--radius-control); background: var(--surface-toolbar); color: inherit; font: inherit;
 }
 .downloads-search { flex: 1 1 220px; display: flex; align-items: center; gap: 8px; padding: 0 10px; }
 .downloads-search input { flex: 1; min-width: 0; background: transparent; color: inherit; font: inherit; border: 0; outline: 0; }
+.downloads-filters select:focus-visible, .downloads-dialog input:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: 1px; }
 .downloads-search:focus-within { box-shadow: inset 0 0 0 1px var(--accent); border-color: var(--accent); }
 /*
  * 状态筛选用自己的箭头，不画内核那支。
@@ -565,11 +559,7 @@ progress { display: block; width: 100%; height: 6px; margin-top: 8px; accent-col
 }
 .downloads-page .download-row { padding: 12px 18px; border-radius: 0; }
 .download-detail time { flex: none; }
-.downloads-dialog { width: min(420px, calc(100vw - 32px)); box-sizing: border-box; padding: 20px; color: inherit; }
-.downloads-dialog::backdrop { background: rgb(0 0 0 / 25%); }
-.downloads-dialog h2 { font-size: 18px; margin: 0 0 12px; }
 .downloads-dialog input { width: 100%; padding: 0 10px; margin-top: 4px; }
-.downloads-dialog-actions { justify-content: flex-end; margin-top: 16px; }
 </style>
 
 <style>

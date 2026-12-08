@@ -274,14 +274,14 @@ onMounted(() => { void refresh() })
         <button
           v-if="status?.canEnable"
           type="button"
-          class="action action--primary"
+          class="action overlay-button primary"
           :disabled="busy"
           @click="enable"
         >{{ t('启用密码保险库') }}</button>
         <button
           v-if="ready && entries.length"
           type="button"
-          class="action"
+          class="action overlay-button"
           :disabled="busy"
           @click="clearAll"
         >{{ t('清空全部密码') }}</button>
@@ -297,26 +297,28 @@ onMounted(() => { void refresh() })
           <span class="password-host" :title="entry.host">{{ entry.host }}</span>
           <span class="password-user" :title="usernameLabel(entry)">{{ usernameLabel(entry) }}</span>
           <span class="password-date">{{ dateFormat.format(entry.updatedAt) }}</span>
-          <button
-            type="button"
-            class="action"
-            :aria-label="t('查看 {0} 的密码', entry.host)"
-            @click="startView(entry.id)"
-          >{{ t('查看') }}</button>
-          <button
-            v-if="pendingDelete !== entry.id"
-            type="button"
-            class="action"
-            :aria-label="t('删除 {0} 的密码', entry.host)"
-            :disabled="busy"
-            @click="pendingDelete = entry.id"
-          >{{ t('删除') }}</button>
-          <template v-else>
-            <button type="button" class="action action--danger" :disabled="busy" @click="remove(entry.id)">
-              {{ t('确认删除') }}
-            </button>
-            <button type="button" class="action" @click="pendingDelete = undefined">{{ t('取消') }}</button>
-          </template>
+          <div class="password-actions">
+            <button
+              type="button"
+              class="action overlay-button"
+              :aria-label="t('查看 {0} 的密码', entry.host)"
+              @click="startView(entry.id)"
+            >{{ t('查看') }}</button>
+            <button
+              v-if="pendingDelete !== entry.id"
+              type="button"
+              class="action overlay-button"
+              :aria-label="t('删除 {0} 的密码', entry.host)"
+              :disabled="busy"
+              @click="pendingDelete = entry.id"
+            >{{ t('删除') }}</button>
+            <template v-else>
+              <button type="button" class="action overlay-button danger" :disabled="busy" @click="remove(entry.id)">
+                {{ t('确认删除') }}
+              </button>
+              <button type="button" class="action overlay-button" @click="pendingDelete = undefined">{{ t('取消') }}</button>
+            </template>
+          </div>
         </li>
       </ul>
       <p v-else class="lead">{{ t('还没有保存任何密码。') }}</p>
@@ -333,7 +335,7 @@ onMounted(() => { void refresh() })
             <code>{{ revealed.password }}</code>
           </div>
           <div class="gate-actions">
-            <button type="button" class="action" @click="cancelView">{{ t('隐藏') }}</button>
+            <button type="button" class="action overlay-button" @click="cancelView">{{ t('隐藏') }}</button>
           </div>
         </template>
 
@@ -349,11 +351,11 @@ onMounted(() => { void refresh() })
           <div class="gate-actions">
             <button
               type="button"
-              class="action action--primary"
+              class="action overlay-button primary"
               :disabled="busy"
               @click="submitHello(viewing)"
             >{{ t('用 Windows Hello 验证') }}</button>
-            <button type="button" class="action" @click="cancelView">{{ t('取消') }}</button>
+            <button type="button" class="action overlay-button" @click="cancelView">{{ t('取消') }}</button>
           </div>
         </template>
 
@@ -373,15 +375,15 @@ onMounted(() => { void refresh() })
           <input
             v-model="newViewPassword"
             type="password"
-            class="gate-input"
+            class="overlay-input"
             :placeholder="t('设置查看密码（至少 6 个字符）')"
             autocomplete="new-password"
           >
           <div class="gate-actions">
-            <button type="button" class="action action--primary" :disabled="busy" @click="setViewPassword">
+            <button type="button" class="action overlay-button primary" :disabled="busy" @click="setViewPassword">
               {{ t('设置查看密码') }}
             </button>
-            <button type="button" class="action" @click="cancelView">{{ t('取消') }}</button>
+            <button type="button" class="action overlay-button" @click="cancelView">{{ t('取消') }}</button>
           </div>
         </template>
 
@@ -390,7 +392,7 @@ onMounted(() => { void refresh() })
           <input
             v-model="viewPassword"
             type="password"
-            class="gate-input"
+            class="overlay-input"
             :placeholder="t('输入查看密码')"
             autocomplete="current-password"
             @keydown.enter="submitView(viewing)"
@@ -398,11 +400,11 @@ onMounted(() => { void refresh() })
           <div class="gate-actions">
             <button
               type="button"
-              class="action action--primary"
+              class="action overlay-button primary"
               :disabled="busy || !viewPassword"
               @click="submitView(viewing)"
             >{{ t('确认查看') }}</button>
-            <button type="button" class="action" @click="cancelView">{{ t('取消') }}</button>
+            <button type="button" class="action overlay-button" @click="cancelView">{{ t('取消') }}</button>
           </div>
         </template>
       </div>
@@ -423,8 +425,10 @@ onMounted(() => { void refresh() })
   gap: 6px;
 }
 
-.password-actions {
+.password-actions,
+.gate-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -453,7 +457,7 @@ onMounted(() => { void refresh() })
 
 .password-date {
   white-space: nowrap;
-  opacity: 0.72;
+  color: var(--text-secondary);
 }
 
 .gate-box {
@@ -461,8 +465,8 @@ onMounted(() => { void refresh() })
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid var(--stroke, rgba(0, 0, 0, 0.12));
-  border-radius: 8px;
+  border: 1px solid var(--stroke-divider);
+  border-radius: var(--radius-control);
 }
 
 .gate-box h3 {
@@ -477,21 +481,10 @@ onMounted(() => { void refresh() })
 .gate-secret code {
   display: block;
   padding: 8px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.06);
+  border-radius: var(--radius-control);
+  background: var(--surface-page);
   /* 等宽字体：密码里 l/1/I 要能分清 */
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   word-break: break-all;
-}
-
-.gate-input {
-  padding: 6px 8px;
-  border: 1px solid var(--stroke, rgba(0, 0, 0, 0.12));
-  border-radius: 6px;
-}
-
-.gate-actions {
-  display: flex;
-  gap: 8px;
 }
 </style>

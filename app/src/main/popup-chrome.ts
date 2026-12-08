@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, nativeTheme, WebContentsView } from 'electron'
 import { join } from 'node:path'
-import { shellThemes, windowPalette, type ShellTheme } from '../shared/shell-theme'
+import type { ShellTheme } from '../shared/shell-theme'
+import { shellCssText } from '../shared/shell-tokens'
 
 /**
  * 弹窗窗口的自绘 chrome（架构 A5「界面归一化」：用户可见的界面只有一种视觉语言）。
@@ -18,39 +19,22 @@ function popupTheme(): ShellTheme {
   return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
 }
 
-function themeCss(theme: ShellTheme): string {
-  const tokens = shellThemes[theme]
-  const palette = windowPalette[theme]
-  return `
-  :root[data-theme="${theme}"] {
-    color-scheme: ${theme};
-    --surface: ${palette.color};
-    --foreground: ${palette.symbolColor};
-    --secondary: ${tokens.colorNeutralForeground3};
-    --border: ${tokens.colorNeutralStroke1};
-    --divider: ${tokens.colorNeutralStroke2};
-    --hover: ${tokens.colorNeutralBackground1Hover};
-    --pressed: ${tokens.colorNeutralBackground1Pressed};
-    --focus: ${tokens.colorStrokeFocus2};
-  }`
-}
-
 function chromeHtml(): string {
   return `<!doctype html><html lang="zh-CN" data-theme="${popupTheme()}"><head><meta charset="utf-8">
 <title>弹窗控制</title>
 <style>
-  ${themeCss('light')}
-  ${themeCss('dark')}
+  ${shellCssText('light', ':root[data-theme="light"]')}
+  ${shellCssText('dark', ':root[data-theme="dark"]')}
   html { height: 100%; background: transparent; }
   body {
     box-sizing: border-box; height: 100%; margin: 0;
     display: grid; grid-template-columns: 24px repeat(2, minmax(0, 1fr));
-    overflow: hidden; border: 1px solid var(--border); border-radius: 8px;
-    background: var(--surface); color: var(--foreground);
+    overflow: hidden; border: 1px solid var(--stroke-control); border-radius: var(--radius-surface);
+    background: var(--surface-window); color: var(--text-primary);
   }
   .grip {
     display: grid; place-items: center;
-    border-inline-end: 1px solid var(--divider); color: var(--secondary);
+    border-inline-end: 1px solid var(--stroke-divider); color: var(--text-secondary);
     -webkit-app-region: drag;
   }
   button {
@@ -58,9 +42,9 @@ function chromeHtml(): string {
     background: transparent; color: inherit; cursor: pointer;
     -webkit-app-region: no-drag;
   }
-  button:hover { background: var(--hover); }
-  button:active { background: var(--pressed); }
-  button:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
+  button:hover { background: var(--surface-tab-strip-hover); }
+  button:active { background: var(--surface-pressed); }
+  button:focus-visible { outline: 2px solid var(--stroke-focus-outer); outline-offset: -3px; }
   #close:hover { background: #c42b1c; color: #fff; }
   #close:active { background: #a4261a; color: #fff; }
   svg { width: 14px; height: 14px; pointer-events: none; }

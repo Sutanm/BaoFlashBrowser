@@ -18,6 +18,7 @@ export function shellCssVariables(mode: ShellTheme): Record<string, string> {
     '--surface-window': windowPalette[mode].color,
     '--surface-toolbar': theme.colorNeutralBackground1,
     '--surface-page': theme.colorNeutralBackground2,
+    '--surface-page-hover': theme.colorNeutralBackground2Hover,
     /*
      * 标签栏底色单独给一档，**不跟着窗口底色走**。
      *
@@ -63,6 +64,8 @@ export function shellCssVariables(mode: ShellTheme): Record<string, string> {
     '--text-secondary': theme.colorNeutralForeground3,
     '--text-disabled': theme.colorNeutralForegroundDisabled,
     '--text-error': theme.colorPaletteRedForeground1,
+    '--surface-success-solid': theme.colorPaletteGreenBackground3,
+    '--text-on-success-solid': theme.colorNeutralForegroundOnBrand,
     '--stroke-divider': theme.colorNeutralStroke2,
     '--stroke-control': theme.colorNeutralStroke1,
     '--stroke-focus-inner': theme.colorStrokeFocus1,
@@ -79,9 +82,9 @@ export function shellCssVariables(mode: ShellTheme): Record<string, string> {
 }
 
 /** 把映射摊成可内联的 CSS 文本（`--x:y;` 一行一个）。 */
-export function shellCssText(mode: ShellTheme): string {
+export function shellCssText(mode: ShellTheme, selector = ':root'): string {
   const declarations = Object.entries(shellCssVariables(mode))
     .map(([name, value]) => `  ${name}: ${value};`)
     .join('\n')
-  return `:root {\n  color-scheme: ${mode};\n${declarations}\n}`
+  return `${selector} {\n  color-scheme: ${mode};\n${declarations}\n}`
 }

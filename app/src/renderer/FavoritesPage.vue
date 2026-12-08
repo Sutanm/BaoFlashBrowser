@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import './overlay-panel.css'
 import { t } from './locale'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
@@ -670,8 +671,8 @@ watch(nodes, syncSelection)
       <span class="fav-confirm-text">
         {{ t('删除「{0}」及其中 {1} 项？此操作无法撤销。', pendingRemove.title, descendantIds(nodes, pendingRemove.id).length) }}
       </span>
-      <button type="button" class="fav-confirm-yes" @click="confirmRemove">{{ t('删除') }}</button>
-      <button type="button" class="fav-confirm-no" @click="pendingRemove = undefined">{{ t('取消') }}</button>
+      <button type="button" class="fav-confirm-yes overlay-button danger" @click="confirmRemove">{{ t('删除') }}</button>
+      <button type="button" class="fav-confirm-no overlay-button" @click="pendingRemove = undefined">{{ t('取消') }}</button>
     </div>
 
     <div class="fav-body">
@@ -866,19 +867,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
   border-bottom: var(--shell-stroke) solid var(--stroke-divider);
 }
 .fav-confirm-text { flex: 1; min-width: 0; font-size: var(--size-caption, 12px); }
-.fav-confirm button {
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.fav-confirm-yes { background: var(--accent); color: #fff; }
-.fav-confirm-yes:hover { background: var(--accent-strong); }
-.fav-confirm-no:hover { background: var(--surface-hover); }
 
 .fav-body { display: flex; flex: 1; min-height: 0; }
 
@@ -903,7 +891,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
   cursor: default;
   user-select: none;
 }
-.tree-row:hover { background: var(--surface-hover); }
+.tree-row:hover:not(.selected) { background: var(--surface-page-hover); }
 .tree-row.selected { background: var(--surface-selected); }
 .tree-row.root .tree-label { font-weight: 600; }
 .tree-chevron, .tree-chevron-spacer { width: 16px; height: 16px; }

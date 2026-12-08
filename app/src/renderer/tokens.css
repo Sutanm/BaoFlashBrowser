@@ -2,6 +2,8 @@
   color-scheme: light;
   --shell-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   --shell-stroke: 1px;
+  --radius-flyout: 12px;
+  --shadow-flyout: 0 1px 2px rgb(0 0 0 / 16%), 0 2px 6px rgb(0 0 0 / 10%);
   --motion-fast: 120ms;
   --motion-normal: 180ms;
   /*

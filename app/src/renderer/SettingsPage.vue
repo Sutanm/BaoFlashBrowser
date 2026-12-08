@@ -728,7 +728,7 @@ function goFlashSection(): void {
             <span>{{ t('整理收藏') }}</span>
             <button
               type="button"
-              class="action"
+              class="action overlay-button"
               :aria-label="t('管理收藏夹')"
               :disabled="favoritesOpening"
               @click="openFavorites"
@@ -765,7 +765,7 @@ function goFlashSection(): void {
             <span>{{ t('所有站点') }}</span>
             <button
               type="button"
-              class="action"
+              class="action overlay-button"
               :aria-label="t('恢复所有站点缩放')"
               :disabled="zoomClearing"
               @click="clearAllZoom"
@@ -886,8 +886,8 @@ function goFlashSection(): void {
           <div class="select-row flash-row">
             <span class="flash-state" :class="{ ready: flash?.ready }">{{ flashStatusText }}</span>
             <span class="flash-path" :title="flash?.path">{{ flash?.path }}</span>
-            <button type="button" class="action" :disabled="!flash?.found" @click="revealFlash">{{ t('打开所在文件夹') }}</button>
-            <button type="button" class="action" :disabled="flashBusy" @click="importFlash">{{ t('导入') }}</button>
+            <button type="button" class="action overlay-button" :disabled="!flash?.found" @click="revealFlash">{{ t('打开所在文件夹') }}</button>
+            <button type="button" class="action overlay-button" :disabled="flashBusy" @click="importFlash">{{ t('导入') }}</button>
           </div>
           <p v-if="flashMissing" class="lead">
             {{ t('已自动查找系统安装的 Flash、Chrome/Chromium 的 PepperFlash、常见双核浏览器与下载目录。 需要指定版本时用「导入」，导入的插件优先于自动发现。') }}
@@ -906,7 +906,7 @@ function goFlashSection(): void {
         <div class="setting-card">
           <div class="select-row">
             <span>{{ t('已记住 {0} 个站点', engineRules.length) }}</span>
-            <button type="button" class="action" :aria-label="t('清除站点引擎规则')" :disabled="rulesClearing || engineRules.length === 0" @click="clearEngineRules">{{ t('全部清除') }}</button>
+            <button type="button" class="action overlay-button" :aria-label="t('清除站点引擎规则')" :disabled="rulesClearing || engineRules.length === 0" @click="clearEngineRules">{{ t('全部清除') }}</button>
           </div>
           <p v-if="engineRules.length === 0" class="lead">{{ t('还没有记住的站点。') }}</p>
           <template v-else>
@@ -927,7 +927,7 @@ function goFlashSection(): void {
                 <span class="rule-engine">{{ t(engineLabels[rule.engine]) }}</span>
                 <button
                   type="button"
-                  class="action"
+                  class="action overlay-button"
                   :aria-label="t('忘记 {0} 的引擎规则', rule.host)"
                   :disabled="forgetting.has(rule.host)"
                   @click="forgetRule(rule.host)"
@@ -1010,8 +1010,8 @@ function goFlashSection(): void {
               <p>{{ snapshot?.downloadDirectory || t('系统下载文件夹') }}</p>
             </div>
             <div class="download-setting-actions">
-              <button type="button" class="action" :disabled="busy || directoryPicking" @click="chooseDownloadDirectory">{{ t('更改目录') }}</button>
-              <button v-if="current?.downloadDirectory" type="button" class="action" :disabled="busy || directoryPicking"
+              <button type="button" class="action overlay-button" :disabled="busy || directoryPicking" @click="chooseDownloadDirectory">{{ t('更改目录') }}</button>
+              <button v-if="current?.downloadDirectory" type="button" class="action overlay-button" :disabled="busy || directoryPicking"
                 @click="write({ key: 'download.directory', value: '' })">{{ t('恢复默认') }}</button>
             </div>
           </div>
@@ -1040,7 +1040,7 @@ function goFlashSection(): void {
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="toggle-row">
             <div class="preference-copy"><h3>{{ t('下载记录') }}</h3></div>
-            <button type="button" class="action" @click="openDownloads">{{ t('打开下载管理页') }}</button>
+            <button type="button" class="action overlay-button" @click="openDownloads">{{ t('打开下载管理页') }}</button>
           </div>
         </div>
       </section>
@@ -1072,34 +1072,34 @@ function goFlashSection(): void {
         <div class="setting-card">
           <div class="select-row">
             <span>{{ t('已保存的会话') }}</span>
-            <button type="button" class="action" :aria-label="t('清除已保存的会话')" :disabled="sessionClearing" @click="clearSession">{{ t('清除') }}</button>
+            <button type="button" class="action overlay-button" :aria-label="t('清除已保存的会话')" :disabled="sessionClearing" @click="clearSession">{{ t('清除') }}</button>
           </div>
           <p class="lead">{{ t('删除上次退出时保存的标签记录与崩溃恢复提示。清除后本次运行不再记录会话，下次启动恢复记录。') }}</p>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
             <span>{{ t('历史记录') }}</span>
             <span class="row-actions">
-              <button type="button" class="action" :aria-label="t('管理历史记录')" :disabled="historyOpening" @click="openHistory">{{ t('管理历史记录') }}</button>
-              <button type="button" class="action" :aria-label="t('清除全部历史记录')" :disabled="historyClearing" @click="clearHistory">{{ t('清除') }}</button>
+              <button type="button" class="action overlay-button" :aria-label="t('管理历史记录')" :disabled="historyOpening" @click="openHistory">{{ t('管理历史记录') }}</button>
+              <button type="button" class="action overlay-button" :aria-label="t('清除全部历史记录')" :disabled="historyClearing" @click="clearHistory">{{ t('清除') }}</button>
             </span>
           </div>
           <p class="lead">{{ t('删除本机保存的网页访问记录；不会删除收藏夹或已打开的标签。') }}</p>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
             <span>{{ t('收藏夹') }}</span>
-            <button type="button" class="action" :aria-label="t('清除全部收藏')" :disabled="bookmarksClearing" @click="clearBookmarks">{{ t('清除') }}</button>
+            <button type="button" class="action overlay-button" :aria-label="t('清除全部收藏')" :disabled="bookmarksClearing" @click="clearBookmarks">{{ t('清除') }}</button>
           </div>
           <p class="lead">{{ t('删除收藏夹里的全部网址与文件夹。「收藏夹栏」与「其他收藏夹」两个根保留，删掉的收藏无法恢复。') }}</p>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
             <span>{{ t('网页缓存') }}</span>
-            <button type="button" class="action" :aria-label="t('清除缓存')" :disabled="cacheClearing" @click="clearCache">{{ t('清除缓存') }}</button>
+            <button type="button" class="action overlay-button" :aria-label="t('清除缓存')" :disabled="cacheClearing" @click="clearCache">{{ t('清除缓存') }}</button>
           </div>
           <p class="lead">{{ t('清除缓存在本机的网页资源与生成的代码，保留网站登录状态。') }}</p>
           <div class="preference-divider" aria-hidden="true"></div>
           <div class="select-row">
             <span>{{ t('浏览器设置') }}</span>
-            <button type="button" class="action" :aria-label="t('恢复默认设置')" :disabled="busy || resetting || !snapshot || snapshot.storage !== 'ready'"
+            <button type="button" class="action overlay-button" :aria-label="t('恢复默认设置')" :disabled="busy || resetting || !snapshot || snapshot.storage !== 'ready'"
               @click="dataNotice = ''; resetFailed = false; resetDialog?.showModal()">{{ t('恢复默认设置') }}</button>
           </div>
           <p class="lead">{{ t('将主题、语言、下载偏好等恢复为默认值，保留书签、历史记录、下载记录和站点引擎规则。') }}</p>
@@ -1107,13 +1107,13 @@ function goFlashSection(): void {
         </div>
       </section>
 
-      <dialog ref="resetDialog" class="overlay-card settings-reset-dialog" role="alertdialog"
+      <dialog ref="resetDialog" class="overlay-card overlay-dialog settings-reset-dialog" role="alertdialog"
         aria-labelledby="reset-settings-title" aria-describedby="reset-settings-desc"
         @cancel.prevent="!resetting && resetDialog?.close()">
         <h2 id="reset-settings-title">{{ t('恢复默认设置？') }}</h2>
         <p id="reset-settings-desc">{{ t('浏览器偏好将恢复默认值。已打开的标签页和浏览数据会保留。') }}</p>
         <p v-if="resetFailed" class="overlay-error" role="status">{{ t('恢复默认设置失败，已保留原设置。') }}</p>
-        <div class="settings-reset-actions">
+        <div class="overlay-dialog-actions">
           <button type="button" class="overlay-button" autofocus :disabled="resetting" @click="resetDialog?.close()">{{ t('取消') }}</button>
           <button type="button" class="overlay-button danger" :disabled="resetting" @click="resetPreferences">{{ t('恢复默认设置') }}</button>
         </div>
@@ -1147,7 +1147,7 @@ function goFlashSection(): void {
             </div>
             <!-- 关于里只放状态摘要：导入/定位这些动作都在「引擎 → Flash 插件」那张卡里，
                  两处各放一套按钮会让人以为功能分叉了（2026-11-26 反馈）。 -->
-            <button type="button" class="action" :aria-label="t('去 Flash 插件设置')" @click="goFlashSection">{{ t('Flash 插件设置') }}</button>
+            <button type="button" class="action overlay-button" :aria-label="t('去 Flash 插件设置')" @click="goFlashSection">{{ t('Flash 插件设置') }}</button>
           </div>
         </div>
       </section>
@@ -1201,8 +1201,8 @@ button:disabled { cursor: default; opacity: 0.6; }
   padding: 6px 9px;
   border-radius: 7px;
   font-size: 12px;
-  color: var(--text-error, #a82929);
-  background: color-mix(in srgb, var(--text-error, #a82929) 10%, transparent);
+  color: var(--text-error);
+  background: color-mix(in srgb, var(--text-error) 10%, transparent);
 }
 
 .settings-body {
@@ -1246,7 +1246,7 @@ button:disabled { cursor: default; opacity: 0.6; }
   transition: background var(--motion-fast), color var(--motion-fast);
 }
 .settings-nav button .shell-icon { color: var(--text-secondary); }
-.settings-nav button:hover:not([aria-current='page']) { background: var(--surface-hover); }
+.settings-nav button:hover:not([aria-current='page']) { background: var(--surface-page-hover); }
 /* 选中项照 Edge：中性选中面 + 左侧 3px 竖条（品牌色不再染整颗胶囊） */
 .settings-nav button[aria-current='page'] {
   background: var(--surface-selected);
@@ -1423,7 +1423,7 @@ button:disabled { cursor: default; opacity: 0.6; }
   background: var(--surface-page);
   font-size: 13px;
 }
-.engine-trigger:hover { background: var(--surface-hover); }
+.engine-trigger:hover { background: var(--surface-page-hover); }
 .engine-trigger[aria-expanded='true'] { background: var(--surface-pressed); }
 .engine-trigger:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: 1px; }
 .engine-trigger-label,
@@ -1587,7 +1587,7 @@ button:disabled { cursor: default; opacity: 0.6; }
   padding: 4px 30px 4px 10px;
   border: 1px solid var(--stroke-control);
   border-radius: var(--radius-control);
-  background: var(--surface-input);
+  background: var(--surface-page);
   color: inherit;
   font: inherit;
   appearance: none;
@@ -1604,17 +1604,6 @@ button:disabled { cursor: default; opacity: 0.6; }
 }
 .language-field:has(.language-select:disabled) .language-chevron,
 .zoom-field:has(.zoom-select:disabled) .zoom-chevron { opacity: .6; }
-
-.settings-reset-dialog {
-  box-sizing: border-box;
-  width: min(420px, calc(100vw - 32px));
-  padding: 20px;
-}
-.settings-reset-dialog::backdrop { background: rgb(0 0 0 / 25%); }
-.settings-reset-dialog h2 { margin: 0 0 8px; font-size: 18px; }
-.settings-reset-dialog p { color: var(--text-secondary); }
-.settings-reset-dialog p.overlay-error { color: var(--text-error); margin-inline: 0; }
-.settings-reset-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 
 .select-row {
   display: flex;
@@ -1665,7 +1654,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 }
 .rule-engine { flex: none; font-size: 12px; color: var(--text-secondary); }
 
-.error { margin-top: 14px; font-size: 12px; color: var(--text-error, #a82929); }
+.error { margin-top: 14px; font-size: 12px; color: var(--text-error); }
 
 /* Flash 插件：一行状态 + 路径 + 导入按钮，不写说明文字 */
 .flash-row { gap: 10px; }
@@ -1675,14 +1664,7 @@ button:disabled { cursor: default; opacity: 0.6; }
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 11px; color: var(--text-secondary); direction: rtl; text-align: left;
 }
-.action {
-  flex: none; min-height: 32px; padding: 4px 12px; border: 1px solid var(--stroke-control); border-radius: 9px;
-  background: var(--surface-toolbar); font-size: 12px; cursor: pointer;
-  box-shadow: 0 1px 1px rgb(0 0 0 / 3%);
-  transition: background var(--motion-fast), border-color var(--motion-fast), transform var(--motion-fast);
-}
-.action:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--brand-stroke); transform: translateY(-1px); }
-.action:disabled { opacity: .6; cursor: default; }
+.action.overlay-button { flex: none; min-height: 32px; padding-block: 4px; }
 
 @media (max-width: 1100px) {
   .settings-body { grid-template-columns: 260px minmax(0, 1fr); }

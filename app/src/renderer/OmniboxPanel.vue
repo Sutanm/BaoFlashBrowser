@@ -256,6 +256,6 @@ function lineOf(item: OmniboxViewState['items'][number]): string {
 
 /* 「清除搜索记录」推到右边：它是破坏性动作，不该夹在筛选 chip 里被顺手点到。 */
 .omnibox-clear { margin-inline-start: auto; }
-.omnibox-clear.confirming { color: var(--error, #c42b1c); }
+.omnibox-clear.confirming { color: var(--text-error); }
 .omnibox-cancel { flex: none; }
 </style>

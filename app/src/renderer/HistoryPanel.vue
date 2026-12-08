@@ -266,11 +266,11 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="status" class="history-status" role="status">{{ status }}</p>
   </section>
-  <dialog ref="clearDialog" class="history-confirm overlay-card" role="alertdialog"
+  <dialog ref="clearDialog" class="overlay-card overlay-dialog" role="alertdialog"
     aria-labelledby="history-confirm-title" aria-describedby="history-confirm-detail" @cancel.prevent="cancelClear">
     <h2 id="history-confirm-title">{{ t('清除全部历史记录？') }}</h2>
     <p id="history-confirm-detail">{{ t('将删除本机保存的所有浏览历史，包括当前搜索结果以外的记录。') }}</p>
-    <div class="history-confirm-actions">
+    <div class="history-confirm-actions overlay-dialog-actions">
       <button type="button" class="overlay-button" autofocus :disabled="clearing" @click="cancelClear">{{ t('取消') }}</button>
       <button type="button" class="overlay-button danger" :disabled="clearing" @click="confirmClear">{{ t('清除') }}</button>
     </div>
@@ -320,11 +320,11 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
   background: var(--surface-pressed);
 }
-.history-search { margin: 0 8px 8px; height: 34px; padding: 0 10px; border: 1px solid var(--stroke-control); border-radius: 7px; display: flex; align-items: center; gap: 8px; background: var(--surface-input); }
+.history-search { box-sizing: border-box; margin: 0 8px 8px; height: 34px; padding: 0 10px; border: 1px solid var(--stroke-control); border-radius: var(--radius-control); display: flex; align-items: center; gap: 8px; background: var(--surface-page); }
 .history-search:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .history--page .history-search { width: min(620px, 100%); height: 40px; margin: 0 0 18px; border-radius: var(--radius-pill); background: var(--surface-toolbar); }
 .history-search :deep(.shell-icon) { width: 16px; height: 16px; color: var(--text-secondary); }
-.history-search input { flex: 1; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
+.history-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
 .history-list { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 120px; max-height: 450px; padding: 0 4px 6px; }
 .history--page .history-list { max-height: none; overflow: visible; padding: 8px 12px 18px; border: 1px solid var(--stroke-divider); border-radius: 12px; background: var(--surface-toolbar); box-shadow: 0 1px 2px rgb(0 0 0 / 5%); }
 .history-group h2 { margin: 12px 8px 6px; font-size: 12px; color: var(--text-secondary); font-weight: 600; }
@@ -334,7 +334,7 @@ onBeforeUnmount(() => {
 .history-row:hover { background: var(--surface-hover); }
 .history-open { min-width: 0; flex: 1; border: 0; background: transparent; color: inherit; display: flex; align-items: center; gap: 9px; padding: 5px 4px 5px 8px; cursor: pointer; text-align: left; }
 .site-mark { width: 24px; height: 24px; flex: none; display: grid; place-items: center; }
-.site-mark.fallback { border-radius: 6px; background: var(--surface-muted); color: var(--text-secondary); }
+.site-mark.fallback { border-radius: 6px; background: var(--surface-page); color: var(--text-secondary); }
 .site-mark img, .site-mark :deep(.shell-icon) { width: 16px; height: 16px; object-fit: contain; }
 .history-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .history-copy strong, .history-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -350,16 +350,5 @@ time { color: var(--text-secondary); font-size: 11px; margin-left: 8px; }
 .history-more button:disabled { opacity: .6; cursor: default; }
 .history-empty { margin: 48px 20px; text-align: center; color: var(--text-secondary); }
 .history-status { margin: 0 20px 12px; color: var(--text-error); font-size: 13px; }
-.history-confirm {
-  width: min(380px, calc(100% - 28px));
-  max-height: calc(100% - 20px);
-  margin: auto;
-  padding: 16px;
-}
-.history-confirm::backdrop { background: rgb(0 0 0 / 28%); }
-.history-confirm h2 { margin: 0; font-size: 14px; font-weight: 600; }
-.history-confirm p { margin: 8px 0 16px; color: var(--text-secondary); font-size: 13px; }
-.history-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.history-confirm-actions button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: 2px; }
 @media (max-width: 680px) { .history-page-frame { padding: 20px 16px 48px; } }
 </style>

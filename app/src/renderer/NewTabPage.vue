@@ -342,7 +342,7 @@ input:disabled { opacity: 0.7; }
   font-size: 12px;
   text-align: center;
 }
-.message.visible { color: var(--text-error, #a82929); }
+.message.visible { color: var(--text-error); }
 
 .theme-shortcut {
   display: flex;
@@ -405,8 +405,8 @@ button.utility-card:hover:not(:disabled) { background: var(--surface-hover); }
   height: 40px;
   flex: none;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--text-error, #a82929) 10%, transparent);
-  color: var(--text-error, #a82929);
+  background: color-mix(in srgb, var(--text-error) 10%, transparent);
+  color: var(--text-error);
 }
 .utility-icon.ready {
   background: color-mix(in srgb, var(--engine-accent) 12%, transparent);
@@ -471,8 +471,8 @@ button.utility-card:hover:not(:disabled) { background: var(--surface-hover); }
   margin-top: 12px;
   padding: 7px 11px;
   border-radius: 7px;
-  color: var(--text-error, #a82929);
-  background: color-mix(in srgb, var(--text-error, #a82929) 10%, transparent);
+  color: var(--text-error);
+  background: color-mix(in srgb, var(--text-error) 10%, transparent);
   font-size: 12px;
 }
 

@@ -2741,8 +2741,8 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #167540;
-  color: #fff;
+  background: var(--surface-success-solid);
+  color: var(--text-on-success-solid);
   pointer-events: none;
 }
 .download-complete-badge svg { width: 9px; height: 9px; }
