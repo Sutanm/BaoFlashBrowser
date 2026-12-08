@@ -37,3 +37,18 @@ export const KERNEL_DOCKS_DEVTOOLS_RIGHT = true
  * （`details.userGesture` 是 `undefined`）而进拦截队列。
  */
 export const KERNEL_EXPOSES_WINDOW_OPEN_GESTURE = true
+
+/**
+ * 内核是否暴露 `session.setDefaultZoomLevel(level)`（会话级默认缩放，
+ * `docs/kernel/0016-156-session-default-zoom-level.patch`）。
+ *
+ * 背景：「默认缩放」原先由 `webPreferences.zoomFactor`（Electron 的
+ * `default_zoom_factor_`）实现。默认档 ≠ 100% 时，**每次导航**都会把一个 per-host 档位
+ * 写进分区 Preferences（每访问一个 host 一条）；「恢复所有站点缩放」之后再打开旧站点
+ * 又会缩回旧档，配进 `webPreferences` 的只是"下一次导航用的默认值"。
+ *
+ * **`true`（2026-12-08 起）**：0016 已编进运行时（tag 追加
+ * `+session-default-zoom-level`）。应用侧用会话级默认档更新页面，per-host 表保持干净；
+ * 回退到不带 0016 的运行时必须改回 `false`（代码会退回逐页 `setZoomLevel` 的旧路径）。
+ */
+export const KERNEL_EXPOSES_SESSION_DEFAULT_ZOOM = true

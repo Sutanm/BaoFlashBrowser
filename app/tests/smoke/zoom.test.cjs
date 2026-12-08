@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { launchApp, page, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
+const { launchApp, launchAppAt, page, pressShortcut, startFixtureServer, waitFor } = require('./helpers.cjs')
 const { internalEval, overlayEval } = require('./helpers.cjs')
 
 /**
@@ -129,7 +129,9 @@ test('默认缩放：设置项生效、Ctrl+0 回默认档、弹窗同样可缩�
     '/page': pageWithButton('缩放页', '/popup'),
     '/popup': page('弹窗页')
   })
-  const { app, shell, close } = await launchApp()
+  const launched = await launchApp()
+  const { app, shell, close } = launched
+  let restarted
   try {
     const url = `${server.baseUrl}/page`
     // 设置默认档 125%（只影响没有单独缩放过的站点）。
@@ -177,7 +179,28 @@ test('默认缩放：设置项生效、Ctrl+0 回默认档、弹窗同样可缩�
     assert.equal(cleared, true, '清除站点缩放失败（内核补丁 0015 未生效？）')
     await waitFor(async () => (await pageFactor(app, url)) === 1.25, { message: '清除站点缩放后没有回到默认档 125%' })
     await waitFor(async () => (await popupFactor(app, popupUrl)) === 1.25, { message: '同源弹窗没有跟随清除' })
+
+    // ② 清除后默认档改为 150%：已打开、处于默认档的页面必须立刻跟随
+    //    （2026-12-08 审计 P2-4：设置页写入原先只刷新投影，不更新页面）。
+    const wrote = await internalEval(app, 'bao://settings',
+      `window.baoSettings.write('zoom.default', 1.5)`)
+    assert.equal(wrote?.ok, true, `设置页写入默认缩放失败：${JSON.stringify(wrote)}`)
+    await waitFor(async () => (await pageFactor(app, url)) === 1.5,
+      { message: '设置页改默认档后，已打开的页面没有跟随' })
+
+    // ③ 重启后重访同一站点：应是新默认档 150%，而不是清除时被写回的 125%
+    //    （2026-12-08 审计 P2-3：清除后逐页 setZoomLevel 会把当时的默认档写成站点覆盖）。
+    //    用重启而不是关标签：覆盖落在分区 Preferences 里，关闭标签不会带走它。
+    //    负样本：旧实现在清除时给本 host 写了 125% 覆盖，重启后仍会读到 125%。
+    await app.close()
+    restarted = await launchAppAt(launched.profilePath)
+    const revisitAddress = restarted.shell.getByRole('textbox', { name: '地址栏' })
+    await revisitAddress.fill(url)
+    await revisitAddress.press('Enter')
+    await waitFor(async () => (await pageFactor(restarted.app, url)) === 1.5,
+      { message: '清除后重访旧站点没有使用新默认档 150%（站点被写回了旧默认档）' })
   } finally {
+    await restarted?.close()
     await close()
     await server.close()
   }

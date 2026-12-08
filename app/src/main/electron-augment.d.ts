@@ -61,5 +61,14 @@ declare namespace Electron {
    */
   interface Session {
     clearZoomLevels(): void
+    /**
+     * 内核补丁 0016 新增的 `session.setDefaultZoomLevel(level)`
+     * （见 `docs/kernel/0016-156-session-default-zoom-level.patch`）。
+     *
+     * 会话级默认缩放：对应 Chromium `HostZoomMap::SetDefaultZoomLevel()`。只影响**没有**
+     * per-host 覆盖的页面，并删掉与新默认档相同的 per-host 条目。默认缩放档是应用设置
+     * （`zoom.default`），进程启动与设置变更时由 `main/default-zoom.ts` 下发。
+     */
+    setDefaultZoomLevel(level: number): void
   }
 }

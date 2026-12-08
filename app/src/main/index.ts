@@ -10,6 +10,7 @@ import { registerWindowControlIpc } from './window-control'
 import { registerNetBroker } from './net-broker'
 import { internalSchemePrivileges } from './internal-pages'
 import { closeStorage, initStorage, markSessionExit, session as storedSession, sessionExit, settings, vaultDatabase } from './storage'
+import { applyDefaultZoomSessions } from './default-zoom'
 import { sessionTabCount } from '../shared/session'
 import type { SessionSnapshot } from '../shared/session'
 import { backgroundSmoke, hiddenSmoke } from './automation'
@@ -411,6 +412,11 @@ const started = app.whenReady()
     // 建窗由第一实例在 `second-instance` 里完成。
     if (!primaryInstance) return
     await initStorage()
+    /**
+     * 默认缩放是**会话级**的（内核补丁 0016）：必须在建第一个页面视图之前下发，
+     * 否则首个导航会把默认档写进 per-host 表（默认档 ≠ 100% 时的旧缺陷）。
+     */
+    applyDefaultZoomSessions()
     await initDownloads()
     /**
      * 加载密码保险库密钥。

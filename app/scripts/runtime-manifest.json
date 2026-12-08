@@ -1,7 +1,7 @@
 {
   "说明": "打包门禁：编译/准备阶段产物的期望 SHA-256。pack-win.cjs 在打包前逐项校验，不匹配即失败。更新内核或插件后必须同步更新本文件并在提交信息里写明来源。",
   "kernel": {
-    "tag": "bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels",
+    "tag": "bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels+session-default-zoom-level",
     "commit": "b24d26ab2e72a",
     "versions": {
       "electron": "45.6.1",
@@ -14,10 +14,11 @@
       "docs/kernel/0003-156-shared-image-refcount-on-layer-teardown.patch",
       "docs/kernel/0013-156-autofill-event-uplink.patch",
       "docs/kernel/0014-156-window-open-user-gesture.patch",
-      "docs/kernel/0015-156-session-clear-zoom-levels.patch"
+      "docs/kernel/0015-156-session-clear-zoom-levels.patch",
+      "docs/kernel/0016-156-session-default-zoom-level.patch"
     ],
     "pendingPatches": [],
-    "pendingPatchesNote": "（空）六份补丁均已构建进当前运行时。",
+    "pendingPatchesNote": "（空）七份补丁均已构建进当前运行时。",
     "补记": "0009 是**已经在这个二进制里**的（`cr/src` 的 HEAD 就是 `ab3f164c9d704 fix(ppapi): restore Flash font pipeline`，0010 又是在同一棵树上增量编译的），旧版清单漏记了它——于是「这个二进制由哪些补丁构成」不可复核（2026-11-28 审计 P2）。",
     "unusedPatches": [
       "docs/kernel/0003-51200-hidden-view-drag-regions.patch",
@@ -51,10 +52,10 @@
       "rightDockSwitch": "（156 起不再需要命令行开关：0001 把 WCO 覆写挪进 if (dock_state_.empty())，显式 mode 直接生效）"
     },
     "156 PPAPI": "PPAPI 的三份 142 补丁（0001 插件路径、0002 进程沙箱、0009 字体管线）没有以 .patch 形式记录在 156 上——156 的 PPAPI 是**重新移植**（约 60 个文件，见 docs/reports/port/），不属于「补丁」范畴。",
-    "156 构建记录": "2026-12-05 构建。Electron 45.6.1 上游基线 5be310e6f2；本地构建修复 ba7963b4b8；DevTools 0001+0002 diff SHA256 前 16 位 032239355F63A457。Chromium 156.0.8078.129 上的 PPAPI 移植提交为 73eba81ae524c。"
+    "156 构建记录": "2026-12-05 构建。Electron 45.6.1 上游基线 5be310e6f2；本地构建修复 ba7963b4b8；DevTools 0001+0002 diff SHA256 前 16 位 032239355F63A457。Chromium 156.0.8078.129 上的 PPAPI 移植提交为 73eba81ae524c。2026-12-08 在同一棵树上增量编译 0015（session.clearZoomLevels）与 0016（session.setDefaultZoomLevel，22 targets）；当前 electron.exe 279,170,048 B / SHA-256 611C619F24012C6C36E36F82A482593346BEFA136BD3C3A63311F69B43F6C139。"
   },
   "files": {
-    ".runtime/win-x64/electron.exe": "9E554B5D9DA6AD60114841C3B6A2972B0BA4077B42D5589533205ABDD586174D",
+    ".runtime/win-x64/electron.exe": "611C619F24012C6C36E36F82A482593346BEFA136BD3C3A63311F69B43F6C139",
     ".runtime/win-x64/pepflashplayer64.dll": "85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F",
     "vendor/ruffle/ruffle.js": "3ABFDEEE9373E3AD654973D31CBB255D75DFDCBF44124D5D9882F026D99BC8B7",
     "vendor/ruffle/ruffle_web_bg.QDRSAAAZ.wasm": "AB23C8D226603425F4F4B620AA035C64DF46DBA9E8149E7E33EF54E0A25547CB",

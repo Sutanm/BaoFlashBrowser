@@ -1,0 +1,75 @@
+diff --git a/shell/browser/api/electron_api_session.cc b/shell/browser/api/electron_api_session.cc
+index ae27becd04..18292eec91 100644
+--- a/shell/browser/api/electron_api_session.cc
++++ b/shell/browser/api/electron_api_session.cc
+@@ -5,6 +5,7 @@
+ #include "shell/browser/api/electron_api_session.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <memory>
+ #include <set>
+ #include <string>
+@@ -104,6 +105,7 @@
+ #include "shell/common/node_util.h"
+ #include "shell/common/options_switches.h"
+ #include "third_party/abseil-cpp/absl/strings/str_format.h"
++#include "third_party/blink/public/common/page/page_zoom.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -1515,6 +1517,23 @@ void Session::ClearZoomLevels() {
+   zoom_map->ClearZoomLevels(base::Time(), base::Time::Max());
+ }
+ 
++void Session::SetDefaultZoomLevel(double level) {
++  if (!std::isfinite(level))
++    return;
++  // 与 `WebContentsZoomController::SetZoomLevel` 相同的夹取范围（25%–500%）：
++  // 越界档位会让渲染进程显示的缩放与内核记的值漂移。
++  level = std::clamp(
++      level, blink::ZoomFactorToZoomLevel(blink::kMinimumBrowserZoomFactor),
++      blink::ZoomFactorToZoomLevel(blink::kMaximumBrowserZoomFactor));
++  auto* zoom_map = content::HostZoomMap::GetForStoragePartition(
++      browser_context_->GetDefaultStoragePartition());
++  if (!zoom_map)
++    return;
++  // 只改默认档：没有 per-host 覆盖的页面会立刻跟着变，与新默认档相同的
++  // per-host 条目会被 Chromium 顺手删掉（`HostZoomMapImpl::SetDefaultZoomLevel`）。
++  zoom_map->SetDefaultZoomLevel(level);
++}
++
+ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
+   v8::Isolate* const isolate = JavascriptEnvironment::GetIsolate();
+ 
+@@ -1904,6 +1923,7 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
+       .SetMethod("clearCodeCaches", &Session::ClearCodeCaches)
+       .SetMethod("clearData", &Session::ClearData)
+       .SetMethod("clearZoomLevels", &Session::ClearZoomLevels)
++      .SetMethod("setDefaultZoomLevel", &Session::SetDefaultZoomLevel)
+       .SetMethod("_registerLocalAIHandler", &Session::RegisterLocalAIHandler)
+       .SetProperty("cookies", &Session::Cookies)
+       .SetProperty("extensions", &Session::Extensions)
+diff --git a/shell/browser/api/electron_api_session.h b/shell/browser/api/electron_api_session.h
+index faf214cb3f..d9ca2fa4ab 100644
+--- a/shell/browser/api/electron_api_session.h
++++ b/shell/browser/api/electron_api_session.h
+@@ -182,6 +182,18 @@ class Session final : public gin::Wrappable<Session>,
+    * 只清 per-host 档位，不动默认缩放档（那是应用设置，由 `webPreferences.zoomFactor` 提供）。
+    */
+   void ClearZoomLevels();
++  /**
++   * 设置本 session 默认 StoragePartition 的**默认页面缩放档**（会话级）。
++   *
++   * 对应 Chromium 的 `content::HostZoomMap::SetDefaultZoomLevel()`：只影响**没有**
++   * per-host 覆盖的页面，并顺手删掉与新默认档相同的 per-host 条目（Chromium 既有语义）。
++   * 应用侧「默认缩放」原先用 `webPreferences.zoomFactor`（`default_zoom_factor_`）实现，
++   * 它会在**每次导航**把一个 per-host 条目写进分区 Preferences（默认档 ≠ 100% 时），
++   * 于是「恢复所有站点缩放」之后再打开旧站点又会缩回旧档。
++   *
++   * 默认档是应用设置，不落盘到这个 map；进程启动与设置变更时由应用侧重新下发。
++   */
++  void SetDefaultZoomLevel(double level);
+   v8::Local<v8::Value> ClearData(gin::Arguments* args);
+   void RegisterLocalAIHandler(gin_helper::ErrorThrower thrower,
+                               v8::Local<v8::Value> val);

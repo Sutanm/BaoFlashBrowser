@@ -9,10 +9,10 @@
 | 项 | 当前值 |
 | --- | --- |
 | 内核 | **Chromium 156.0.8078.129 / Electron 45.6.1 / Node.js 24.23.0** |
-| 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels` |
-| 大小 / SHA-256 | 279,169,024 B / `9E554B5D9DA6AD60114841C3B6A2972B0BA4077B42D5589533205ABDD586174D` |
-| 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c`；Electron 层补丁 0015 以**未提交的工作树**形式增量编译（`ninja -C out/Rel electron`，22 个 target） |
-| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**、**0013-156**、**0014-156**、**0015-156**（见 §1–§3.2） |
+| 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels+session-default-zoom-level` |
+| 大小 / SHA-256 | 279,170,048 B / `611C619F24012C6C36E36F82A482593346BEFA136BD3C3A63311F69B43F6C139` |
+| 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c`；Electron 层补丁 0015、0016 以**未提交的工作树**形式增量编译（`ninja -C out/Rel electron`，22 个 target） |
+| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**、**0013-156**、**0014-156**、**0015-156**、**0016-156**（见 §1–§3.3） |
 | 未采用 | 142 谱系的 12 份，见 §9 |
 | 插件 | `pepflashplayer64.dll` 29.0.0.171，SHA-256 `85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F`（BYOP，与内核版本无关） |
 
@@ -142,6 +142,45 @@ PPAPI Flash 补丁已抽为独立抽象层。沿该层跟进新版时，主要�
 
 应用侧：设置页「页面缩放 → 恢复所有站点缩放」→ 所有站点回到默认档（默认 100% 时同时清掉
 per-host 条目）；`tests/smoke/zoom.test.cjs` 覆盖「150% → 清除 → 125% 默认档」。
+**2026-12-08 起默认档由 0016 的会话级默认缩放提供**（见 §3.3）：清除后不再逐页
+`setZoomLevel`，per-host 表保持为空。
+
+## 3.3 0016-156 暴露 `session.setDefaultZoomLevel()`（2026-12-08）
+
+| 项 | 值 |
+|---|---|
+| 补丁 | [`0016-156-session-default-zoom-level.patch`](0016-156-session-default-zoom-level.patch) |
+| 目标 | `shell/browser/api/electron_api_session.{h,cc}` |
+| 规模 | 2 文件 / +28 −0 |
+| 内容 | 新增 `session.setDefaultZoomLevel(level)`：把 level 夹到 25%–500% 后，对 session 默认 `StoragePartition` 的 `HostZoomMap` 调 `SetDefaultZoomLevel(level)` |
+
+**为什么必须走内核**：页面缩放按 host 存在 `HostZoomMap`；`webContents.setZoomLevel()` 写的是
+per-host 覆盖，即使写的值等于默认档，也会在分区 Preferences 里留下一条。旧实现因此有两处
+可复现缺陷（2026-12-08 审计 P2）：
+
+1. 「恢复所有站点缩放」清空 per-host 表后又逐页 `setZoomLevel(默认档)`，把默认档写回
+   **当时打开的站点**；之后改默认档，这些站点仍停在旧档；
+2. 默认档 ≠ 100% 时，Electron 的 `SetZoomFactorOnNavigationIfNeeded` 在每次导航给当前
+   host 写一条覆盖。
+
+`HostZoomMap::SetDefaultZoomLevel()` 是 Chromium 自己的会话默认档：只影响没有 per-host
+覆盖的页面，并顺手删掉与新默认档相同的覆盖条目。应用侧 `main/default-zoom.ts` 在启动与
+「设置页写入 / 恢复默认设置 / 外壳 `set-setting`」三条路径统一走这一条更新路径。
+
+**验证**：
+
+```
+[bash] API 探针（app/.runtime/win-x64/electron.exe；注意不能设置 ELECTRON_RUN_AS_NODE）：
+  typeof session.fromPartition('persist:…').setDefaultZoomLevel = function
+  setDefaultZoomLevel(log(1.25)/log(1.2)) ok
+```
+
+应用侧：`tests/smoke/zoom.test.cjs` 覆盖「默认档 125% → 清除 → 改默认档 150% → 已打开页面
+跟随 → 关标签重访仍 150%」（负样本：旧实现会读到清除时写回的 125%）。
+
+**回退**：换回不带 0016 的运行时，把 `app/src/main/kernel-features.ts` 的
+`KERNEL_EXPOSES_SESSION_DEFAULT_ZOOM` 改回 `false`（代码退回逐页更新：功能可用，但
+per-host 覆盖的旧缺陷回来）。
 
 ## 4. 复跑验证
 

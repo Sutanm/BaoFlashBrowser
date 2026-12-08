@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell, webContents } from 'electron'
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { browserChannels } from '../../shared/browser'
 import type { BrowserCommand } from '../../shared/browser'
@@ -13,7 +13,6 @@ import { isPageView } from '../page-views'
 const passwordJsonpChannel = 'password:jsonp-candidate'
 import { translate } from '../../shared/i18n'
 import { settingsChannels } from '../../shared/settings'
-import { zoomLevelOfFactor } from '../../shared/zoom'
 import { ntpChannels } from '../../shared/ntp'
 import type { NtpCommand } from '../../shared/ntp'
 import { favoritesChannels } from '../../shared/favorites'
@@ -33,6 +32,7 @@ import { importFlashPlugin } from '../flash-plugin'
 import { flashLoadedPath, flashStatus } from '../plugins'
 import { overlayChannels } from '../../shared/overlay'
 import { controllers, refreshAllWindows } from './controllers'
+import { applyDefaultZoomSessions, applyDefaultZoomSetting } from '../default-zoom'
 import { fail } from './helpers'
 import { clearStoredSession } from './session'
 import type { WindowController } from './types'
@@ -169,10 +169,13 @@ export function registerBrowserIpc(): void {
     }
     const record = (payload ?? {}) as { key?: unknown; value?: unknown }
     if (record.key === 'download.directory' && record.value !== '') return { ok: false, code: 'invalid-setting' }
+    // 默认缩放改档要先知道旧档，写成功后才更新已打开的页面（写失败不能动页面）。
+    const previousDefaultZoom = settings().defaultZoomFactor
     const outcome = setSetting(record.key, record.value)
     if (outcome === 'invalid') return { ok: false, code: 'invalid-setting' }
     if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
     if (outcome === 'save-failed') return { ok: false, code: 'settings-save-failed' }
+    if (record.key === 'zoom.default') applyDefaultZoomSetting(previousDefaultZoom)
     refreshAllWindows()
     return { ok: true, snapshot: controller.internalSnapshot() }
   })
@@ -214,24 +217,18 @@ export function registerBrowserIpc(): void {
    *
    * 走内核补丁 0015 的 `session.clearZoomLevels()`：它清的是**分区 Preferences 里的 per-host
    * 档位**，逐标签 `setZoomLevel(0)` 做不到——关掉的站点会残留，下次访问又缩回去。
-   * 清完再把停在 100% 的页面挪回设置里的默认档：`ClearZoomLevels` 只管 per-host，
-   * 默认档是应用设置（`webPreferences.zoomFactor`），与一次正常导航的结果保持一致。
+   *
+   * **清完不再逐页 `setZoomLevel`**（2026-12-08 审计 P2）：那会把当时的默认档写回每个
+   * 打开中的站点，清除等于白做。会话默认档由 `applyDefaultZoomSessions()` 保证（内核补丁
+   * 0016），没有 per-host 覆盖的页面会自动落回默认档，站点覆盖表保持为空。
    */
   ipcMain.handle(settingsChannels.zoomClear, (event) => {
     const controller = controllerFor(event)
     if (!controller?.internalSender(event)) return false
     try {
       getPageSession().clearZoomLevels()
-      /**
-       * 清除只把 per-host 档位删掉；页面本身回到 HostZoomMap 的默认档（100%）。
-       * 默认档不是 100% 时，把所有页面视图（**含弹窗**，它们不在任何窗口的标签表里）
-       * 挪回默认档——与一次正常导航的结果保持一致。
-       */
-      const level = zoomLevelOfFactor(settings().defaultZoomFactor)
-      for (const contents of webContents.getAllWebContents()) {
-        if (contents.isDestroyed() || !isPageView(contents.id)) continue
-        contents.setZoomLevel(level)
-      }
+      // 默认档是会话级的：页面落回它即可，不需要（也不能）逐页 setZoomLevel。
+      applyDefaultZoomSessions()
     } catch (error) {
       console.error('[zoom] 清除站点缩放失败。', error)
       return false
@@ -246,9 +243,12 @@ export function registerBrowserIpc(): void {
   ipcMain.handle(settingsChannels.reset, (event) => {
     const controller = controllerFor(event)
     if (!controller?.internalSender(event)) return { ok: false, code: 'forbidden-sender' }
+    // 恢复默认设置也会改默认缩放：与设置页写入、外壳命令走同一条更新路径。
+    const previousDefaultZoom = settings().defaultZoomFactor
     const outcome = resetSettingsData()
     if (outcome === 'unavailable') return { ok: false, code: 'storage-unavailable' }
     if (outcome === 'save-failed') return { ok: false, code: 'settings-save-failed' }
+    applyDefaultZoomSetting(previousDefaultZoom)
     refreshAllWindows()
     return { ok: true, snapshot: controller.internalSnapshot() }
   })

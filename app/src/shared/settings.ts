@@ -101,8 +101,9 @@ export interface Settings {
    *
    * 语义与 Chrome 的「页面缩放」设置一致：只影响**没有单独缩放过**的站点；
    * 用户对某个站点按过 `Ctrl+±` 之后，那个站点按自己的档位走（内核 `HostZoomMap` 按 host 记）。
-   * 实现上交给 Electron 的 `webPreferences.zoomFactor`（`default_zoom_factor_`），
-   * `Ctrl+0` 回的是这一档，而不是硬编码的 100%。
+   * 实现上由 `main/default-zoom.ts` 下发到**会话级默认档**（内核补丁 0016 的
+   * `session.setDefaultZoomLevel()`），不写 per-host 覆盖；`Ctrl+0` 回的是这一档，
+   * 而不是硬编码的 100%。
    */
   defaultZoomFactor: number
   locale: Locale

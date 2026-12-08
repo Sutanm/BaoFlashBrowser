@@ -22,6 +22,7 @@ import { registerPageView } from './page-views'
 import { trace } from './password-trace'
 import * as engineRules from './engine-rules'
 import { addBookmarkData, bookmarkNodes, clearHistoryData, createBookmarkFolderData, queryHistorySuggestionsData, recordHistoryVisitData, removeBookmarkData, removeHistoryUrlData, setBookmarksExpanded, setSetting, settings as currentSettings, updateBookmarkData, updateHistoryTitleData } from './storage'
+import { applyDefaultZoomSetting } from './default-zoom'
 import { BOOKMARK_BAR_MODES, BOOKMARK_BAR_ROOT, isBookmarkableAddress, showsBookmarkBar } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
 import {
@@ -635,11 +636,16 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       webPreferences: {
         session: pageSession,
         /**
-         * 默认缩放（设置页的「页面缩放」）：交给 Electron 的 `default_zoom_factor_`。
+         * 默认缩放（设置页的「页面缩放」）。
+         *
+         * **权威来源是会话级默认档**（`main/default-zoom.ts` → 内核补丁 0016 的
+         * `session.setDefaultZoomLevel()`）；这里同时给 `webPreferences.zoomFactor`
+         * 是为了在旧运行时（无 0016）上仍能按默认档打开页面。两者值相同时，
+         * Electron 的 `SetZoomFactorOnNavigationIfNeeded` 会提前返回，不会写 per-host 覆盖。
          *
          * 语义与 Chrome 的「页面缩放」一致：只在**站点没有单独缩放**时生效
-         * （`SetZoomFactorOnNavigationIfNeeded` 的优先级是 `pref store < kZoomFactor < setZoomLevel`），
-         * 所以用户对某个站点按过 `Ctrl+±` 之后，那个站点按自己的档位走。
+         * （`pref store < kZoomFactor < setZoomLevel`），所以用户对某个站点按过
+         * `Ctrl+±` 之后，那个站点按自己的档位走。
          */
         zoomFactor: currentSettings().defaultZoomFactor,
         /**
@@ -2381,7 +2387,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    * 默认缩放改了：把"停在旧默认档"的页面一起挪到新默认档。
    *
    * 只挪**与旧默认档相同**的标签——单独缩放过的站点保持不动，与 Chrome 的「页面缩放」语义一致。
-   * 由 `set-setting` 对所有窗口各调一次（设置是进程级的，每个窗口都有自己的标签表）。
+   * 由 `applyDefaultZoomSetting()`（设置页写入 / 恢复默认设置 / 外壳命令共用）对每个窗口各调一次。
+   *
+   * 为什么还要这一步：会话默认档（内核补丁 0016）只更新**没有** per-host 覆盖的页面；
+   * 旧实现把默认档写成了覆盖，那些页面看起来"停在旧默认档"。这里 `setZoomLevel(新默认档)`
+   * 的值等于 map 默认档，Chromium 会**删掉**这条覆盖而不是重写，所以不会制造新的站点覆盖。
    */
   function applyDefaultZoom(previous: number): void {
     const next = zoomLevelOfFactor(currentSettings().defaultZoomFactor)
@@ -3421,11 +3431,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         if (outcome === 'invalid') return fail('invalid-setting')
         if (outcome === 'unavailable') return fail('storage-unavailable')
         if (outcome === 'save-failed') return fail('settings-save-failed')
-        if (command.key === 'zoom.default') {
-          for (const other of controllers.values()) {
-            if (other.isAlive()) other.applyDefaultZoom(previousDefaultZoom)
-          }
-        }
+        if (command.key === 'zoom.default') applyDefaultZoomSetting(previousDefaultZoom)
         refreshAllWindows()
         break
       }
