@@ -11,6 +11,7 @@ import type { BookmarkBarMode } from '../shared/bookmarks'
 import type { FlashPluginState } from '../shared/settings'
 import { DEFAULT_SEARCH_ENGINE, SEARCH_ENGINES, searchEngineLabels } from '../shared/search'
 import type { SearchEngine } from '../shared/search'
+import { ZOOM_FACTORS, zoomFactorLabel } from '../shared/zoom'
 import type { BrowserEngine } from '../shared/engine'
 import { engineLabels } from '../shared/engine'
 import ShellIcon from './ShellIcon.vue'
@@ -50,6 +51,9 @@ const prewarm = computed(() => current.value?.overlayPrewarm ?? 'always')
 const tabDiscard = computed(() => current.value?.tabDiscard ?? 'auto')
 const sessionStartup = computed(() => current.value?.sessionStartup ?? 'newtab')
 const bookmarkBar = computed(() => current.value?.bookmarkBar ?? 'ntp')
+/** 页面缩放的默认档（1 = 100%）：只影响没有单独缩放过的站点。 */
+const defaultZoom = computed(() => current.value?.defaultZoomFactor ?? 1)
+const zoomFactors = ZOOM_FACTORS
 const themeModes = THEME_MODES
 const startupModes = SESSION_STARTUP_MODES
 const bookmarkBarModes = BOOKMARK_BAR_MODES
@@ -373,6 +377,33 @@ async function write(patch: SanitizedSetting): Promise<void> {
 function changeLanguage(event: Event): void {
   const locale = (event.target as HTMLSelectElement).value
   if (isLocale(locale)) void write({ key: 'locale', value: locale })
+}
+
+/** 默认缩放：只接受预设档位（写库前由 `sanitizeSetting` 再校验一次）。 */
+function changeDefaultZoom(event: Event): void {
+  const factor = Number((event.target as HTMLSelectElement).value)
+  if (Number.isFinite(factor)) void write({ key: 'zoom.default', value: factor })
+}
+
+/**
+ * 恢复所有站点缩放（内核补丁 0015 的 `session.clearZoomLevels()`）。
+ *
+ * 返回 `false` 说明运行时没有这个 API（旧内核）或调用失败——必须给用户回执，
+ * 否则就是"点了没反应"。
+ */
+const zoomClearing = ref(false)
+async function clearAllZoom(): Promise<void> {
+  if (zoomClearing.value) return
+  zoomClearing.value = true
+  error.value = ''
+  try {
+    const cleared = await window.baoSettings.clearZoomLevels()
+    if (!cleared) error.value = t('清除失败，当前内核不支持该操作')
+  } catch {
+    error.value = t('清除失败，当前内核不支持该操作')
+  } finally {
+    zoomClearing.value = false
+  }
 }
 
 function chooseTheme(mode: ThemeMode): void {
@@ -704,6 +735,43 @@ function goFlashSection(): void {
             >{{ t('管理收藏夹') }}</button>
           </div>
           <p class="lead">{{ t('在管理页里拖动排序、重命名或删除文件夹，也能导入 Chrome/Edge 导出的书签。') }}</p>
+        </div>
+      </section>
+
+      <section class="setting-section" :hidden="section !== 'appearance'" aria-labelledby="zoom-setting-title">
+        <header class="section-heading">
+          <h2 id="zoom-setting-title">{{ t('页面缩放') }}</h2>
+          <p class="section-caption">{{ t('设置没有单独缩放过的页面的默认大小；Ctrl+± 与 Ctrl+滚轮仍可单独调整当前站点') }}</p>
+        </header>
+        <div class="setting-card">
+          <div class="value-row">
+            <div class="preference-copy">
+              <h3>{{ t('默认缩放') }}</h3>
+              <p>{{ t('只影响没有单独缩放过的站点') }}</p>
+            </div>
+            <!-- 与「界面语言」同一个自绘下拉（原生箭头由内核画在离右边框 4px 处，推不动）。 -->
+            <span class="zoom-field">
+              <select class="zoom-select" :aria-label="t('默认缩放')" :value="String(defaultZoom)"
+                :disabled="busy || !current" @change="changeDefaultZoom">
+                <option v-for="factor in zoomFactors" :key="factor" :value="String(factor)">
+                  {{ zoomFactorLabel(factor) }}
+                </option>
+              </select>
+              <ShellIcon name="chevron" class="zoom-chevron" />
+            </span>
+          </div>
+          <div class="preference-divider" aria-hidden="true"></div>
+          <div class="select-row">
+            <span>{{ t('所有站点') }}</span>
+            <button
+              type="button"
+              class="action"
+              :aria-label="t('恢复所有站点缩放')"
+              :disabled="zoomClearing"
+              @click="clearAllZoom"
+            >{{ t('恢复所有站点缩放') }}</button>
+          </div>
+          <p class="lead">{{ t('把所有站点恢复为默认缩放。单独缩放过的站点也会被清除，已打开的页面立即生效。') }}</p>
         </div>
       </section>
 
@@ -1513,8 +1581,8 @@ button:disabled { cursor: default; opacity: 0.6; }
  * 有一模一样的问题（反馈「展开箭头紧贴右边框」），那边也是这套做法：`appearance: none` +
  * `ShellIcon` 箭头，右内距 10、图标 12、与文字隔 8 —— 与 `.engine-trigger` 的口径一致。
  */
-.language-field { position: relative; display: flex; align-items: center; flex: none; }
-.language-select {
+.language-field, .zoom-field { position: relative; display: flex; align-items: center; flex: none; }
+.language-select, .zoom-select {
   min-height: 32px;
   padding: 4px 30px 4px 10px;
   border: 1px solid var(--stroke-control);
@@ -1524,7 +1592,7 @@ button:disabled { cursor: default; opacity: 0.6; }
   font: inherit;
   appearance: none;
 }
-.language-chevron {
+.language-chevron, .zoom-chevron {
   position: absolute;
   top: 50%;
   right: 10px;
@@ -1534,7 +1602,8 @@ button:disabled { cursor: default; opacity: 0.6; }
   color: var(--text-secondary);
   pointer-events: none;
 }
-.language-field:has(.language-select:disabled) .language-chevron { opacity: .6; }
+.language-field:has(.language-select:disabled) .language-chevron,
+.zoom-field:has(.zoom-select:disabled) .zoom-chevron { opacity: .6; }
 
 .settings-reset-dialog {
   box-sizing: border-box;

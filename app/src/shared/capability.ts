@@ -17,6 +17,7 @@
 
 import type { BrowserEngine } from './engine'
 import type { BrowserFailureCode, TabDropZone } from './browser'
+import type { ZoomDirection } from './zoom'
 
 /**
  * 操作者。与 `TargetProducer` 值域相同但**语义不同**，故意分开声明：
@@ -113,6 +114,13 @@ export type CapabilityAction =
   | { name: 'tab.mute'; value: boolean }
   | { name: 'tab.setEngine'; engine: BrowserEngine }
   | { name: 'tab.keepAwake'; value: boolean }
+  /**
+   * 页面缩放（Chromium 的 page zoom）：`in`/`out` 走预设档位，`reset` 回 100%。
+   *
+   * 归到"浏览器动作"而不是"页面动作"：缩放改的是宿主对页面的呈现比例，页面本身
+   * 既不能感知也不能拒绝（Chromium 里它由 `ZoomController` 管理，页面只能收到 resize）。
+   */
+  | { name: 'tab.zoom'; direction: ZoomDirection }
   /** 指针手势的产物：坐标来自屏幕拖动，因此只允许人类操作者（见 capability-contract 的策略表）。 */
   | { name: 'tab.tearoff'; screenX: number; screenY: number; zone?: TabDropZone }
   /** 拖动期把标签摘到跟随窗口（见 `BrowserCommand['type'] === 'drag-detach'`），纯手势。 */

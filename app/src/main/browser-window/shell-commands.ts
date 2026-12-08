@@ -27,6 +27,11 @@ export function authorizeShellCommand(
     command.type === 'open-bookmark' || command.type === 'create-bookmark-folder' ||
     command.type === 'set-bookmarks-expanded'
   if (sender === 'quick' && overlays.quickVisible() && (settingsAction || bookmarkAction)) return undefined
+  /**
+   * 快捷设置飞窗里的页面缩放行：与地址栏百分比 chip、`Ctrl+±/0` 同一条命令
+   * （`tab.zoom`，作用在活动标签上）。只认快捷设置那一页，收藏夹/历史页不会发这条。
+   */
+  if (sender === 'quick' && overlays.quickVisible('settings') && command.type === 'zoom') return undefined
   if (sender === 'quick' && command.type === 'select' && overlays.quickVisible('tab-search')) return undefined
   if (sender === 'quick' && overlays.quickVisible('tab-group') &&
       (command.type === 'edit-tab-group' || command.type === 'ungroup-tabs')) return undefined
@@ -114,6 +119,17 @@ export function toCapabilityInvocation(
       const tab = tabs.activeTab()
       if (!tab) return 'unknown-tab'
       return invocation({ name: 'tab.reload' }, tab.id)
+    }
+    /**
+     * 页面缩放（地址栏百分比 chip 的点击/`Ctrl+±/0` 的鼠标路径）。
+     *
+     * 与 `reload` 同一口径：作用在活动标签上。滚轮不走这条（见 `bind()` 的 `zoom-changed`），
+     * 它没有可返回的 IPC 结果，也不该每条滚轮就产出一条调用记录。
+     */
+    case 'zoom': {
+      const tab = tabs.activeTab()
+      if (!tab) return 'unknown-tab'
+      return invocation({ name: 'tab.zoom', direction: command.direction }, tab.id)
     }
   }
 }

@@ -71,7 +71,7 @@ const RULES = [
     match: [/^src\/renderer\/App\.vue$/, /^src\/renderer\/ShellIcon\.vue$/],
     tests: ['tabs', 'tab-ops', 'tearoff', 'quick-settings', 'bookmarks', 'bookmark-bar', 'favorites', 'favicon', 'engine',
       'theme', 'titlebar', 'newtab', 'internal-page', 'input', 'downloads', 'toolbar-pins', 'overlay-prewarm-hidden',
-      'overlay-prewarm-policy', 'omnibox']
+      'overlay-prewarm-policy', 'omnibox', 'zoom']
   },
   {
     // 地址栏建议（omnibox）：纯排序逻辑 + 历史候选查询 + 建议通道。
@@ -239,7 +239,12 @@ const RULES = [
     // Capability 合同与校验器（A1-a）：运行时还没有导入方，但它将是标签动作的统一入口，
     // 一旦接线就落在 browser-window（已映射为全量），所以这里只跑受它约束的两条行为用例。
     match: [/^src\/shared\/capability\.ts$/, /^src\/main\/capability-contract\.ts$/],
-    tests: ['tab-ops', 'tab-discard']
+    tests: ['tab-ops', 'tab-discard', 'zoom']
+  },
+  {
+    // 页面缩放：档位表（Chrome 的预设百分比）与 level/factor 换算。
+    match: [/^src\/shared\/zoom\.ts$/],
+    tests: ['zoom']
   },
   {
     // 地址/文档身份判断：地址栏导航、外壳页识别（同文档）、内部页、链接目标分配都吃它。

@@ -1,11 +1,11 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, dialog, ipcMain, shell, webContents } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { browserChannels } from '../../shared/browser'
 import type { BrowserCommand } from '../../shared/browser'
 import { heartbeatChannels } from '../../shared/heartbeat'
 import * as engineRules from '../engine-rules'
 import { clearBookmarksData, clearEngineRulesData, clearHistoryData, queryHistoryData, removeHistoryVisitsData, resetSettingsData, setSetting, settings } from '../storage'
-import { clearPageCaches } from '../sessions'
+import { clearPageCaches, getPageSession } from '../sessions'
 import { acceptJsonpCandidate } from '../password-capture'
 import { isPageView } from '../page-views'
 
@@ -13,6 +13,7 @@ import { isPageView } from '../page-views'
 const passwordJsonpChannel = 'password:jsonp-candidate'
 import { translate } from '../../shared/i18n'
 import { settingsChannels } from '../../shared/settings'
+import { zoomLevelOfFactor } from '../../shared/zoom'
 import { ntpChannels } from '../../shared/ntp'
 import type { NtpCommand } from '../../shared/ntp'
 import { favoritesChannels } from '../../shared/favorites'
@@ -206,6 +207,37 @@ export function registerBrowserIpc(): void {
     const controller = controllerFor(event)
     if (!controller || !controller.internalSender(event)) return false
     return clearHistoryData()
+  })
+
+  /**
+   * 清除**所有站点**的页面缩放（设置页「页面缩放 → 恢复所有站点缩放」）。
+   *
+   * 走内核补丁 0015 的 `session.clearZoomLevels()`：它清的是**分区 Preferences 里的 per-host
+   * 档位**，逐标签 `setZoomLevel(0)` 做不到——关掉的站点会残留，下次访问又缩回去。
+   * 清完再把停在 100% 的页面挪回设置里的默认档：`ClearZoomLevels` 只管 per-host，
+   * 默认档是应用设置（`webPreferences.zoomFactor`），与一次正常导航的结果保持一致。
+   */
+  ipcMain.handle(settingsChannels.zoomClear, (event) => {
+    const controller = controllerFor(event)
+    if (!controller?.internalSender(event)) return false
+    try {
+      getPageSession().clearZoomLevels()
+      /**
+       * 清除只把 per-host 档位删掉；页面本身回到 HostZoomMap 的默认档（100%）。
+       * 默认档不是 100% 时，把所有页面视图（**含弹窗**，它们不在任何窗口的标签表里）
+       * 挪回默认档——与一次正常导航的结果保持一致。
+       */
+      const level = zoomLevelOfFactor(settings().defaultZoomFactor)
+      for (const contents of webContents.getAllWebContents()) {
+        if (contents.isDestroyed() || !isPageView(contents.id)) continue
+        contents.setZoomLevel(level)
+      }
+    } catch (error) {
+      console.error('[zoom] 清除站点缩放失败。', error)
+      return false
+    }
+    refreshAllWindows()
+    return true
   })
 
   ipcMain.handle(settingsChannels.cacheClear, (event) =>

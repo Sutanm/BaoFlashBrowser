@@ -67,6 +67,7 @@ const settings: SettingsBridge = {
   clearEngineRules: () => ipcRenderer.invoke(settingsChannels.engineRulesClear),
   clearBookmarks: () => ipcRenderer.invoke(settingsChannels.bookmarksClear),
   clearHistory: () => ipcRenderer.invoke(settingsChannels.historyClear),
+  clearZoomLevels: () => ipcRenderer.invoke(settingsChannels.zoomClear),
   clearCache: () => ipcRenderer.invoke(settingsChannels.cacheClear),
   reset: () => ipcRenderer.invoke(settingsChannels.reset),
   openFavorites: () => ipcRenderer.invoke(settingsChannels.openFavorites),

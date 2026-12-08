@@ -52,6 +52,20 @@ describe('sanitizeSetting', () => {
     expect(sanitizeSetting('omnibox.scope', '')).toBeUndefined()
   })
 
+  it('默认缩放只认预设档位（数字与数字串都接受）', () => {
+    expect(sanitizeSetting('zoom.default', 1.25)).toEqual({ key: 'zoom.default', value: 1.25 })
+    expect(sanitizeSetting('zoom.default', '1.5')).toEqual({ key: 'zoom.default', value: 1.5 })
+    expect(sanitizeSetting('zoom.default', '1')).toEqual({ key: 'zoom.default', value: 1 })
+    // 113% 这类「按 Ctrl+± 永远回不去」的值必须拒绝（与 Chromium 设置页同一张表）。
+    expect(sanitizeSetting('zoom.default', 1.13)).toBeUndefined()
+    expect(sanitizeSetting('zoom.default', 0)).toBeUndefined()
+    expect(sanitizeSetting('zoom.default', 6)).toBeUndefined()
+    expect(sanitizeSetting('zoom.default', '')).toBeUndefined()
+    expect(sanitizeSetting('zoom.default', 'abc')).toBeUndefined()
+    expect(sanitizeSetting('zoom.default', Number.NaN)).toBeUndefined()
+    expect(sanitizeSetting('zoom.default', null)).toBeUndefined()
+  })
+
   it('拒绝非字符串值（数据库被写坏时不会污染设置）', () => {
     expect(sanitizeSetting('theme.mode', 1)).toBeUndefined()
     expect(sanitizeSetting('theme.mode', null)).toBeUndefined()
@@ -138,7 +152,8 @@ describe('settingsToRows', () => {
       overlayPrewarm: 'never', tabDiscard: 'auto', sessionStartup: 'newtab', bookmarkBar: 'always',
       omniboxScope: 'history',
       downloadsToolbarPinned: true, historyToolbarPinned: false,
-      downloadDirectory: 'D:\\Downloads', downloadAskWhere: false, downloadCompletionNotice: true
+      downloadDirectory: 'D:\\Downloads', downloadAskWhere: false, downloadCompletionNotice: true,
+      defaultZoomFactor: 1.25
     })
     expect(rows).toEqual([
       { key: 'overlay.prewarm', value: 'never' },
@@ -154,6 +169,7 @@ describe('settingsToRows', () => {
       { key: 'download.ask-where', value: 'false' },
       { key: 'download.completion-notice', value: 'true' },
       { key: 'toolbar.history-pinned', value: 'false' },
+      { key: 'zoom.default', value: '1.25' },
       { key: 'locale', value: 'zh-CN' }
     ])
     expect(rows.map((row) => row.key).sort()).toEqual([...SETTING_KEYS].sort())
@@ -165,7 +181,8 @@ describe('settingsToRows', () => {
       searchEngine: 'google' as const, overlayPrewarm: 'always' as const, tabDiscard: 'auto' as const,
       sessionStartup: 'continue' as const, bookmarkBar: 'never' as const, omniboxScope: 'tabs' as const,
       downloadsToolbarPinned: false, historyToolbarPinned: true,
-      downloadDirectory: '', downloadAskWhere: true, downloadCompletionNotice: false
+      downloadDirectory: '', downloadAskWhere: true, downloadCompletionNotice: false,
+      defaultZoomFactor: 1.5
     }
     expect(settingsFromRows(settingsToRows(original))).toEqual(original)
   })

@@ -9,6 +9,7 @@ defineProps<{
   name: 'lock' | 'chevron' | 'flash' | 'ruffle' | 'check' | 'error' | 'close' | 'gear'
   | 'palette' | 'shield' | 'home' | 'gauge' | 'translate' | 'info'
   | 'star' | 'star-filled' | 'page' | 'open-page' | 'folder' | 'bookmarks' | 'search' | 'history' | 'download' | 'pin' | 'pin-filled' | 'trash' | 'more'
+  | 'zoom'
 }>()
 </script>
 
@@ -99,6 +100,11 @@ defineProps<{
       <circle cx="5" cy="12" r="1" fill="currentColor" stroke="none" />
       <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
       <circle cx="19" cy="12" r="1" fill="currentColor" stroke="none" />
+    </g>
+    <!-- 放大镜（带 +）：页面缩放（快捷设置飞窗的缩放行）。 -->
+    <g v-else-if="name === 'zoom'">
+      <circle cx="10.5" cy="10.5" r="6.2" />
+      <path d="m15.2 15.2 4.4 4.4M10.5 7.8v5.4M7.8 10.5h5.4" />
     </g>
     <path v-else d="m6 6 12 12M18 6 6 18" />
   </svg>

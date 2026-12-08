@@ -62,6 +62,13 @@ export interface Tab {
   pinned: boolean
   /** 音频静音状态：存在标签上，引擎切换与崩溃重建后要迁移到新 WebContents。 */
   muted: boolean
+  /**
+   * 页面缩放倍率的**缓存**（1 = 100%）。
+   *
+   * 有视图时以 WebContents 的 `getZoomFactor()` 为准（缩放是内核按 host 共享的状态）；
+   * 这个字段只服务于休眠标签（没有 WebContents 可问）与"丢视图前的最后一帧"。
+   */
+  zoomFactor?: number
   /** 两阶段引擎切换：正在准备的候选视图（提交前 `view`/`engine`/`binding` 仍是旧值）。 */
   engineSwitch?: EngineAttempt
   /**
@@ -219,6 +226,12 @@ export interface WindowController extends TabHost {
   forgetSessionPrompt(): void
   /** 规则/设置变化后重新投影（引擎来源胶囊要立刻按新规则重算）。 */
   refreshProjection(): void
+  /**
+   * 默认缩放档位改了：把停在旧默认档的页面挪到新默认档。
+   *
+   * 设置是进程级的，但每个窗口都有自己的标签表，所以由 `set-setting` 遍历所有窗口各调一次。
+   */
+  applyDefaultZoom(previousFactor: number): void
   /**
    * 推一条一次性轻提示给外壳（自动填充完成等）。
    *

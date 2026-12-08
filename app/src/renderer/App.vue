@@ -234,6 +234,20 @@ const bookmarkTitle = computed(() => {
   if (bookmarked.value) return t('已收藏：{0}', bookmarked.value.title)
   return t('收藏此页面：{0}', tab.title)
 })
+/**
+ * 页面缩放（Chromium 的 page zoom）：地址栏右侧的百分比。
+ *
+ * 只在**不是默认档**时显示（Chrome 同款）：默认态常驻一个「100%」只会占位置。
+ * 默认档来自设置页的「页面缩放」（不是硬编码 100%）；点击复位到默认档，
+ * 与 `Ctrl+0` 是同一条能力路径（`tab.zoom` 的 `reset`）。
+ */
+const defaultZoomFactor = computed(() => state.value?.settings.defaultZoomFactor ?? 1)
+const zoomPercent = computed(() => Math.round((active.value?.zoomFactor ?? 1) * 100))
+const zoomLabel = computed(() => {
+  const tab = active.value
+  if (!tab) return ''
+  return Math.abs((tab.zoomFactor ?? 1) - defaultZoomFactor.value) > 0.001 ? `${zoomPercent.value}%` : ''
+})
 const toast = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 let detachOverlay: (() => void) | undefined
@@ -2156,6 +2170,18 @@ onBeforeUnmount(() => {
           :title="bookmarkTitle"
           @click="toggleBookmarkBubble"
         ><ShellIcon :name="bookmarked ? 'star-filled' : 'star'" /></button>
+        <!--
+          页面缩放（Chromium 的 page zoom）：地址栏内右端的百分比。
+          只在非 100% 时出现——100% 是默认态，常驻只会挤占地址栏；点击复位到 100%。
+        -->
+        <button
+          v-if="zoomLabel"
+          type="button"
+          class="zoom-chip"
+          :aria-label="t('缩放：{0}', zoomLabel)"
+          :title="t('重置缩放 (Ctrl+0)')"
+          @click="run({ type: 'zoom', direction: 'reset' })"
+        >{{ zoomLabel }}</button>
       </div>
       <!-- 收藏夹（Edge 那颗独立的按钮）：打开收藏夹树。它和星标是两件事——
            星标是"这一页收藏了没有"，这颗按钮是"我的收藏都在哪"。 -->
@@ -3064,6 +3090,22 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 .bookmark-star.bookmarked, .bookmark-star.bookmarked:hover { color: var(--accent); }
 .bookmark-star:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: -1px; }
 .bookmark-star .shell-icon { width: 15px; height: 15px; }
+/* 页面缩放百分比（Chromium 的 zoom chip）：与星标同一套内联尺寸，只在非 100% 时出现。
+   等宽数字（tabular-nums）避免 110% → 125% 时地址栏内容左右跳。 */
+.zoom-chip {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  -webkit-app-region: no-drag;
+}
+.zoom-chip:hover { color: var(--text-primary); background: var(--surface-hover); }
+.zoom-chip:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: -1px; }
 /* 收藏夹按钮：与引擎/齿轮同一套 32×32 图标按钮，排在地址栏右侧第一个。 */
 .bookmarks-button { margin-inline-start: 2px; }
 .bookmarks-button[aria-expanded='true'] { color: var(--text-primary); background: var(--surface-pressed); }

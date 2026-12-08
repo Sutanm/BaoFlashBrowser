@@ -4,6 +4,7 @@ import type { BrowserEngine, EngineSource } from './engine'
 import type { Locale, SettingKey, SettingValue, Settings, ThemeMode } from './settings'
 import type { TabGroup, TabGroupColor } from './tab-groups'
 import type { PasswordSaveDecision, PasswordSavePrompt } from './password-prompt'
+import type { ZoomDirection } from './zoom'
 
 /**
  * 外壳三行 chrome 的固定高度（页面视图的 y 偏移由它们算出来）。
@@ -101,6 +102,14 @@ export type BrowserCommand =
   | { type: 'edit-tab-group'; groupId: string; name: string; color: TabGroupColor }
   | { type: 'drop-tab-group'; groupId: string; beforeTabId?: number }
   | { type: 'keep-awake'; id: number; value: boolean }
+  /**
+   * 页面缩放（Chromium 的 page zoom）：`in`/`out` 走预设档位，`reset` 回 100%。
+   *
+   * 作用在**当前活动标签**上（与 `reload` 同一条口径，不带 `id`）：缩放属于"这一页"，
+   * 而地址栏百分比 chip 与 `Ctrl+±/0` 都只可能落在活动标签。
+   * 滚轮路径**不走**命令通道——它由页面视图的 `zoom-changed` 事件直接驱动，没有可返回的 IPC 结果。
+   */
+  | { type: 'zoom'; direction: ZoomDirection }
   | { type: 'navigate'; address: string }
   /**
    * 标签排序（架构 §3「排序」）：把 `id` 移到 `index`。
@@ -294,6 +303,14 @@ export interface BrowserTab {
   pinned: boolean
   /** 页面音频是否被静音。 */
   muted: boolean
+  /**
+   * 页面缩放倍率（1 = 100%，与 Chromium 的 `zoomFactor` 同语义）。
+   *
+   * 为什么它是**投影**而不是"每个标签各存一份"的偏好：内核的默认策略是**按 host 共享**
+   * （同站所有标签/窗口一起缩放，并自动落盘到分区 Preferences），所以「这个标签现在多大」
+   * 只能向 WebContents 现问；休眠标签没有 WebContents，才回落到标签上的缓存值。
+   */
+  zoomFactor: number
   /**
    * 页面此刻是否在**输出音频**（Chromium 的 `isCurrentlyAudible()`）。
    *

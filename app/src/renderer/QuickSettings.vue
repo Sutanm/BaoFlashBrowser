@@ -40,6 +40,34 @@ const engine = computed<BrowserEngine>(() => settings.value?.defaultEngine ?? 'p
 const flashReady = computed(() => snapshot.value?.flash !== false)
 const flashHint = computed(() => snapshot.value?.flashHint ?? '')
 
+/** 当前活动标签：缩放作用在它上面（与地址栏百分比 chip、`Ctrl+±/0` 同一目标）。 */
+const activeTab = computed(() => {
+  const current = snapshot.value
+  return current ? current.tabs.find((tab) => tab.id === current.activeId) : undefined
+})
+const zoomPercent = computed(() => Math.round((activeTab.value?.zoomFactor ?? 1) * 100))
+const zooming = ref(false)
+
+/**
+ * 页面缩放行：与地址栏百分比 chip、`Ctrl+±/0` 走同一条命令（`tab.zoom`，作用在活动标签上）。
+ *
+ * 面板高度由 `measure()` 跟着内容走（百分比位数变化也会触发 ResizeObserver），
+ * 不需要为这一行单独算高度。**不放重置**：`Ctrl+0` 与地址栏 chip 已经能做，
+ * 多一颗 ⤢ 只会被读成 F11 全屏（2026-12-08 反馈）。
+ */
+async function applyZoom(direction: 'in' | 'out'): Promise<void> {
+  if (!activeTab.value || zooming.value) return
+  zooming.value = true
+  error.value = ''
+  try {
+    if (!await store.run({ type: 'zoom', direction })) error.value = store.message || t('浏览器操作失败')
+  } finally {
+    zooming.value = false
+    await nextTick()
+    measure()
+  }
+}
+
 let detach: (() => void) | undefined
 let observer: ResizeObserver | undefined
 
@@ -219,6 +247,35 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
       <p v-if="error" class="overlay-error" role="status">{{ error }}</p>
 
       <div class="overlay-divider" role="presentation"></div>
+      <!-- 页面缩放：左侧图标 + 文案，右侧 − 百分比 + 重置（Chromium 的页面缩放行）。 -->
+      <div class="quick-zoom" role="group" :aria-label="t('缩放')">
+        <span class="quick-zoom-label">
+          <ShellIcon name="zoom" />
+          <span>{{ t('缩放') }}</span>
+        </span>
+        <span class="quick-zoom-controls">
+          <button
+            type="button"
+            class="quick-zoom-button"
+            :aria-label="t('缩小 (Ctrl+-)')"
+            :title="t('缩小 (Ctrl+-)')"
+            :disabled="!activeTab || zooming"
+            @click="applyZoom('out')"
+          >−</button>
+          <span class="quick-zoom-value" aria-live="polite">{{ zoomPercent }}%</span>
+          <button
+            type="button"
+            class="quick-zoom-button"
+            :aria-label="t('放大 (Ctrl+=)')"
+            :title="t('放大 (Ctrl+=)')"
+            :disabled="!activeTab || zooming"
+            @click="applyZoom('in')"
+          >+</button>
+          <!-- 刻意**不放**重置按钮：`Ctrl+0` 与地址栏百分比 chip 已经能做，多一颗 ⤢ 只会被读成 F11 全屏。 -->
+        </span>
+      </div>
+
+      <div class="overlay-divider" role="presentation"></div>
       <button type="button" class="overlay-row footer" @click="openHistory">
         <span class="lead-icon"><ShellIcon name="history" /></span>
         <span>{{ t('历史记录') }}</span>
@@ -303,6 +360,42 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 .overlay-row.footer .lead-icon { display: grid; place-items: center; color: var(--text-secondary); }
 .overlay-row.footer .lead-icon .shell-icon { width: 15px; height: 15px; }
 .overlay-row.footer:hover .lead-icon { color: var(--text-primary); }
+
+/* 页面缩放行：与其它菜单行**同一套数值**（36px 高、8px 内距、主文字 13px）——
+   自定义 padding/min-height 会让它上下两条分割线的间距与别处对不上（2026-12-08 反馈）。
+   左侧图标 + 文案，右侧 − 百分比 +。 */
+.quick-zoom {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 0 8px;
+}
+.quick-zoom-label { display: flex; align-items: center; gap: 8px; }
+.quick-zoom-label .shell-icon { width: 15px; height: 15px; color: var(--text-secondary); }
+.quick-zoom-controls { display: flex; align-items: center; gap: 2px; }
+.quick-zoom-button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1;
+}
+.quick-zoom-button:hover:not(:disabled) { background: var(--surface-hover); }
+.quick-zoom-button:disabled { color: var(--text-disabled); }
+.quick-zoom-button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: -1px; }
+.quick-zoom-button .shell-icon { width: 15px; height: 15px; }
+.quick-zoom-value {
+  min-width: 42px;
+  text-align: center;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
 
 
 

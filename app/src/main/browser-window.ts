@@ -50,6 +50,8 @@ import { sessionTabCount } from '../shared/session'
 import type { SessionSnapshot, SessionTab, SessionWindow } from '../shared/session'
 import { isTabGroupColor, tabGroupName } from '../shared/tab-groups'
 import type { TabGroup } from '../shared/tab-groups'
+import { nextZoomLevel, zoomLevelOfFactor } from '../shared/zoom'
+import type { ZoomDirection } from '../shared/zoom'
 import { controllers, refreshAllWindows } from './browser-window/controllers'
 import { createEngineSwitch } from './browser-window/engine-switch'
 import { createWindowFavicons, faviconForUrl, faviconProjection } from './browser-window/favicons'
@@ -380,6 +382,9 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         engineSource: sourceOf(tab),
         pinned: tab.pinned,
         muted: tab.muted,
+        // 休眠标签没有 WebContents 可问：用丢视图前的缓存值（内核按 host 保存在 session 里，
+        // 唤醒后会由 `HostZoomMap` 恢复成同一个缩放）。
+        zoomFactor: tab.zoomFactor ?? 1,
         // 休眠标签没有 WebContents，不可能在出声。
         audible: false,
         internal: tab.internal,
@@ -391,6 +396,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const contents = tab.view.webContents
     const destroyed = contents.isDestroyed()
     const crashed = !destroyed && contents.isCrashed()
+    /**
+     * 页面缩放倍率：**向 WebContents 现问**，不在标签上另存一份权威值。
+     *
+     * 内核的缩放是按 host 共享的（同站其它标签/窗口会一起变），所以"这个标签现在多大"
+     * 只有 WebContents 知道；`tab.zoomFactor` 只是给休眠标签用的缓存。
+     * 视图销毁/崩溃时回落到缓存，**不要用 1 覆盖**——那会让"崩溃恢复后百分比跳回 100%"
+     * 变成一次假的状态变化。
+     */
+    const zoomFactor = destroyed || crashed
+      ? (tab.zoomFactor ?? 1)
+      : safe(() => contents.getZoomFactor(), tab.zoomFactor ?? 1)
+    if (!destroyed && !crashed) tab.zoomFactor = zoomFactor
     let url = ''
     let title = ''
     let canGoBack = false
@@ -451,6 +468,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       pinnedEngine: pin.source === 'site-rule' ? pin.engine : undefined,
       pinned: tab.pinned,
       muted: tab.muted,
+      zoomFactor,
       /**
        * 出声状态与休眠判定共用同一个取值（`discardVerdict()` 的 `'audible'` 那一行）：
        * 同一份事实只能有一个来源，否则会出现「界面显示在出声、休眠判定却当成静默」。
@@ -616,6 +634,14 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const view = new WebContentsView({
       webPreferences: {
         session: pageSession,
+        /**
+         * 默认缩放（设置页的「页面缩放」）：交给 Electron 的 `default_zoom_factor_`。
+         *
+         * 语义与 Chrome 的「页面缩放」一致：只在**站点没有单独缩放**时生效
+         * （`SetZoomFactorOnNavigationIfNeeded` 的优先级是 `pref store < kZoomFactor < setZoomLevel`），
+         * 所以用户对某个站点按过 `Ctrl+±` 之后，那个站点按自己的档位走。
+         */
+        zoomFactor: currentSettings().defaultZoomFactor,
         /**
          * PPAPI 视图原先**没有** preload（Ruffle 才需要 page.js）。
          * P1-d 起给它挂 `page-capture.js`：JSONP 形态的登录（7k7k 的
@@ -872,6 +898,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
             sandbox: true,
             webSecurity: true,
             plugins: !ruffle,
+            /** 弹窗与标签页共用「默认缩放」：新窗口不继承 opener 的手动缩放，按站点/默认档走。 */
+            zoomFactor: currentSettings().defaultZoomFactor,
             /**
              * Ruffle 与 PPAPI 都需要 preload 进子帧：
              * - Ruffle：SWF 可能挂在 iframe 里，引导必须在每个帧执行；
@@ -900,6 +928,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       registerPageView(childContents.id)
       // 自绘 chrome：window.open 的窗口没有原生标题栏，控制簇由我们画。
       attachPopupChrome(child)
+      // 弹窗同样可缩放（滚轮 + Ctrl+±/0）：挂在子窗口自己的 WebContents 上。
+      bindPopupZoom(childContents)
       const childEngine = context.engine()
       guardContents(childContents, {
         engine: () => childEngine,
@@ -1097,6 +1127,19 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     contents.on('before-input-event', (event, input) => {
       if (!live() || event.defaultPrevented) return
     if (tab.host?.shortcut(tab, input)) event.preventDefault()
+    })
+    /**
+     * Ctrl+滚轮 → 页面缩放（Chromium 的 page zoom）。
+     *
+     * 为什么必须监听 `zoom-changed`、而不是在 `before-input-event` 里处理：滚轮不是键盘事件。
+     * 内核把 Ctrl+滚轮识别成"缩放请求"（content 层的 `ContentsZoomChange`）后**只发这个事件**，
+     * 不会自动应用缩放——不接就是"页面既不缩放也不滚"（实测：页面收到 `ctrl+wheel`、
+     * `scrollY` 不变、`getZoomFactor()` 恒 1）。方向由内核给出（`in`/`out`），
+     * 档位与两端夹取交给 `shared/zoom.ts`（与 Chrome 同一张表）。
+     */
+    contents.on('zoom-changed', (_event, direction) => {
+      if (!live()) return
+      applyZoom(tab, direction === 'in' ? 'in' : 'out')
     })
     // F12 / Ctrl+Shift+I 关 DevTools、语言播种（见 devtools.ts 的文件头：为什么必须在这里做）。
     bindDevToolsSupport(contents)
@@ -2279,6 +2322,79 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   /**
+   * 应用一次页面缩放（Chromium 的 `page zoom`，不是 pinch）。
+   *
+   * 缩放状态在**内核按 host 共享**（`HostZoomMap`）：`setZoomLevel` 会让同站所有标签/窗口
+   * 一起变，并自动落盘到 `Partitions/bao-next-pages/Preferences` 的 `per_host_zoom_levels`。
+   * 因此改完本窗口后必须让**其它窗口重新投影**，否则它们的地址栏百分比会停在旧值
+   * （内核不会为"别的 WebContents 被同源缩放影响"再发一次 JS 事件）。
+   */
+  function applyZoom(tab: Tab, direction: ZoomDirection): void {
+    const contents = tab.view?.webContents
+    if (!contents || contents.isDestroyed()) return
+    applyZoomToContents(contents, direction)
+    tab.zoomFactor = contents.getZoomFactor()
+  }
+
+  /**
+   * 对任意页面 WebContents 应用一次缩放（标签页与弹窗共用）。
+   *
+   * `reset` 回到**设置里的默认档**（不是硬编码 100%），与 Chrome 的「页面缩放」语义一致。
+   */
+  function applyZoomToContents(contents: WebContents, direction: ZoomDirection): void {
+    if (contents.isDestroyed()) return
+    const level = direction === 'reset'
+      ? zoomLevelOfFactor(currentSettings().defaultZoomFactor)
+      : nextZoomLevel(contents.getZoomLevel(), direction)
+    // 档位表与两端夹取都在 `shared/zoom.ts`：Chromium 的档位是整数百分比（100/110/125/…），
+    // 不是 `level ± 1`（那会得到 120/144/172.8）。
+    contents.setZoomLevel(level)
+    // 缩放是内核按 host 共享的：同站其它标签/窗口会一起变，但内核不会为它们再发一次 JS 事件，
+    // 所以这里必须让所有窗口重新投影，否则地址栏百分比会停在旧值。
+    for (const other of controllers.values()) {
+      if (!other.isAlive()) continue
+      if (other === controller) publish()
+      else other.refreshProjection()
+    }
+  }
+
+  /**
+   * 弹窗（`window.open` 的独立窗口）同样要能缩放：滚轮 + `Ctrl+±/0`。
+   *
+   * 弹窗没有标签、没有地址栏，所以只接这两条输入；挂的是**子窗口自己的 WebContents**
+   * （不是 opener 的），与标签页的 `bind()` 共用同一个 `applyZoomToContents()`。
+   */
+  function bindPopupZoom(contents: WebContents): void {
+    contents.on('zoom-changed', (_event, direction) => {
+      applyZoomToContents(contents, direction === 'in' ? 'in' : 'out')
+    })
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return
+      const zoom = zoomShortcut(input)
+      if (!zoom) return
+      event.preventDefault()
+      applyZoomToContents(contents, zoom)
+    })
+  }
+
+  /**
+   * 默认缩放改了：把"停在旧默认档"的页面一起挪到新默认档。
+   *
+   * 只挪**与旧默认档相同**的标签——单独缩放过的站点保持不动，与 Chrome 的「页面缩放」语义一致。
+   * 由 `set-setting` 对所有窗口各调一次（设置是进程级的，每个窗口都有自己的标签表）。
+   */
+  function applyDefaultZoom(previous: number): void {
+    const next = zoomLevelOfFactor(currentSettings().defaultZoomFactor)
+    for (const tab of tabs) {
+      const contents = tab.view?.webContents
+      if (!contents || contents.isDestroyed()) continue
+      if (Math.abs(contents.getZoomFactor() - previous) > 0.001) continue
+      contents.setZoomLevel(next)
+      tab.zoomFactor = contents.getZoomFactor()
+    }
+  }
+
+  /**
    * 原生菜单项的统一分发（2026-11-28 审计 P2）。
    *
    * 右键菜单曾经直接调 `reloadTab` / `closeTab` / `setPinned` / `toggleMuted` / `setKeepAwake`，
@@ -2656,6 +2772,38 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   /**
+   * 缩放快捷键的键位判定（Chromium `accelerator_table.cc` 的那六条：
+   * `OEM_MINUS` / `SUBTRACT` / `0` / `NUMPAD0` / `OEM_PLUS` / `ADD`）。
+   *
+   * 同时看 `code` 与 `key`：`code` 是物理键位（小键盘、非 US 布局靠它），
+   * 但合成事件（测试/自动化）常常只给 `key`，所以两者都要认。
+   */
+  function zoomShortcut(input: Input): ZoomDirection | undefined {
+    switch (input.code) {
+      case 'Equal':
+      case 'NumpadAdd':
+        return 'in'
+      case 'Minus':
+      case 'NumpadSubtract':
+        return 'out'
+      case 'Digit0':
+      case 'Numpad0':
+        return 'reset'
+    }
+    switch (input.key) {
+      case '=':
+      case '+':
+        return 'in'
+      case '-':
+      case '_':
+        return 'out'
+      case '0':
+        return 'reset'
+    }
+    return undefined
+  }
+
+  /**
    * 标签级快捷键由主进程处理：页面视图获得焦点时渲染层的 keydown 收不到，
    * 只有 `before-input-event` 能覆盖「焦点在网页里」的情况（架构 §3 标签合同、§6 M1 输入）。
    */
@@ -2682,6 +2830,19 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       return true
     }
     if (!input.control || input.alt || input.meta) return false
+    /*
+     * Ctrl+± / Ctrl+0：页面缩放（Chrome 的 `IDC_ZOOM_PLUS/MINUS/NORMAL`）。
+     *
+     * 为什么必须在这里做：应用菜单已被 `Menu.setApplicationMenu(null)` 移除，
+     * 那套 `zoomIn/zoomOut/resetZoom` 的 accelerator 就不存在了；而内核也**不会**把键盘
+     * 事件转成 `zoom-changed`（实测：真实 Ctrl+= 不产生任何事件）。只有 `before-input-event`
+     * 能覆盖"焦点在网页里"的情况，与标签快捷键同一条路。
+     */
+    const zoom = zoomShortcut(input)
+    if (zoom) {
+      applyZoom(tab, zoom)
+      return true
+    }
     // Ctrl+, ：设置页（Chrome/Edge 同款入口）。
     if (input.key === ',' || input.code === 'Comma') {
       openSettingsTab()
@@ -3017,6 +3178,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       layout()
       publish()
     },
+    applyDefaultZoom,
     /**
      * 收藏夹被**整体**改动后刷新本窗口（分类清理的「收藏」档）。
      *
@@ -3117,6 +3279,9 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         return { ok: true, state: state() }
       case 'tab.keepAwake':
         setKeepAwake(tab, invocation.action.value)
+        return { ok: true, state: state() }
+      case 'tab.zoom':
+        applyZoom(tab, invocation.action.direction)
         return { ok: true, state: state() }
       case 'tab.navigate':
         // 只有人（`human-ui`）在地址栏里敲的导航才计入 `typed_count`：自动化调用同一个能力时
@@ -3249,10 +3414,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
        * 反过来的话，磁盘满/只读时会变成「界面变了但重启后自己变回去」。
        */
       case 'set-setting': {
+        // 默认缩放改档：写成功后才把"停在旧默认档"的页面挪到新档（写失败时不能动页面，
+        // 否则界面与库不一致）。单独缩放过的站点由 `applyDefaultZoom` 自己跳过。
+        const previousDefaultZoom = currentSettings().defaultZoomFactor
         const outcome = setSetting(command.key, command.value)
         if (outcome === 'invalid') return fail('invalid-setting')
         if (outcome === 'unavailable') return fail('storage-unavailable')
         if (outcome === 'save-failed') return fail('settings-save-failed')
+        if (command.key === 'zoom.default') {
+          for (const other of controllers.values()) {
+            if (other.isAlive()) other.applyDefaultZoom(previousDefaultZoom)
+          }
+        }
         refreshAllWindows()
         break
       }

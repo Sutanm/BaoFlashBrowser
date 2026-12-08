@@ -50,4 +50,16 @@ declare namespace Electron {
   interface HandlerDetails {
     readonly userGesture?: boolean
   }
+
+  /**
+   * 内核补丁 0015 新增的 `session.clearZoomLevels()`
+   * （见 `docs/kernel/0015-156-session-clear-zoom-levels.patch`）。
+   *
+   * 清除该 session 默认 StoragePartition 上**全部 per-host 页面缩放**——也就是 Chrome
+   * 「清除浏览数据 → 站点缩放」走的同一条 `HostZoomMap::ClearZoomLevels()`。逐标签
+   * `setZoomLevel(0)` 做不到这件事：关掉的站点会一直留在分区 Preferences 里。
+   */
+  interface Session {
+    clearZoomLevels(): void
+  }
 }

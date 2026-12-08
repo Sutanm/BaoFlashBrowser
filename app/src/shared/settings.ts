@@ -6,6 +6,7 @@ import { isOmniboxScope } from './omnibox'
 import type { OmniboxScope } from './omnibox'
 import { DEFAULT_SEARCH_ENGINE, isSearchEngine } from './search'
 import type { SearchEngine } from './search'
+import { isZoomFactor } from './zoom'
 
 /**
  * 设置模型（架构 §4 数据：主进程持业务权威，渲染层只拿投影）。
@@ -95,6 +96,15 @@ export interface Settings {
   downloadAskWhere: boolean
   downloadCompletionNotice: boolean
   historyToolbarPinned: boolean
+  /**
+   * 页面缩放的**默认档位**（1 = 100%，取值为 `shared/zoom.ts` 的预设表）。
+   *
+   * 语义与 Chrome 的「页面缩放」设置一致：只影响**没有单独缩放过**的站点；
+   * 用户对某个站点按过 `Ctrl+±` 之后，那个站点按自己的档位走（内核 `HostZoomMap` 按 host 记）。
+   * 实现上交给 Electron 的 `webPreferences.zoomFactor`（`default_zoom_factor_`），
+   * `Ctrl+0` 回的是这一档，而不是硬编码的 100%。
+   */
+  defaultZoomFactor: number
   locale: Locale
 }
 
@@ -118,6 +128,7 @@ export const DEFAULT_SETTINGS: Settings = {
   downloadAskWhere: false,
   downloadCompletionNotice: false,
   historyToolbarPinned: false,
+  defaultZoomFactor: 1,
   locale: 'zh-CN'
 }
 
@@ -136,6 +147,7 @@ export const SETTING_COLUMNS = {
   'download.ask-where': 'downloadAskWhere',
   'download.completion-notice': 'downloadCompletionNotice',
   'toolbar.history-pinned': 'historyToolbarPinned',
+  'zoom.default': 'defaultZoomFactor',
   locale: 'locale'
 } as const
 
@@ -157,6 +169,7 @@ export type SettingValue = {
   'download.ask-where': boolean
   'download.completion-notice': boolean
   'toolbar.history-pinned': boolean
+  'zoom.default': number
   locale: Locale
 }
 
@@ -211,6 +224,13 @@ export function sanitizeSetting(key: unknown, value: unknown): SanitizedSetting 
     return undefined
   }
   if (key === 'locale') return isLocale(value) ? { key, value } : undefined
+  if (key === 'zoom.default') {
+    // 库里一行一个字符串（`String(value)`），所以数字与数字串都接受；其余档位一律拒绝。
+    const factor = typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN
+    return isZoomFactor(factor) ? { key, value: factor } : undefined
+  }
   return undefined
 }
 
@@ -316,6 +336,13 @@ export const settingsChannels = {
   bookmarksClear: 'settings:bookmarks-clear',
   /** 清除全部浏览历史访问。 */
   historyClear: 'settings:history-clear',
+  /**
+   * 清除**所有站点**的页面缩放（「页面缩放 → 恢复所有站点缩放」）。
+   *
+   * 走内核补丁 0015 的 `session.clearZoomLevels()`：清的是分区 Preferences 里的 per-host
+   * 档位，逐标签 `setZoomLevel` 清不掉关掉的站点。
+   */
+  zoomClear: 'settings:zoom-clear',
   /**
    * 打开收藏夹管理页（`bao://favorites`）。
    *
@@ -432,6 +459,12 @@ export interface SettingsBridge {
   clearBookmarks(): Promise<boolean>
   /** 清除全部浏览历史。 */
   clearHistory(): Promise<boolean>
+  /**
+   * 清除**所有站点**的页面缩放（内核补丁 0015）。
+   *
+   * 清完所有站点回到默认档；返回 `false` 表示内核不支持（旧运行时）或调用失败。
+   */
+  clearZoomLevels(): Promise<boolean>
   /**
    * 打开收藏夹管理页（`bao://favorites`），返回是否成功。
    *
