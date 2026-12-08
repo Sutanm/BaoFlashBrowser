@@ -181,7 +181,9 @@ Chromium 的第二级是 `CredUIPromptForWindowsCredentials`（弹凭据框要 W
 
 ## 9. 仍未做
 
-1. **公开包签名是否覆盖 `.node`**：`signExecutable` 目前只作用于主 exe；
+1. ~~**公开包签名是否覆盖 `.node`**~~ —— **搁置（用户决定：目前不做签名）**。
+   留了警示：接签名时若不同时签 `.node`，`releaseBlockers` 会**谎报已签名**。
+   详见[打包报告 §8](2026-12-08-native-view-gate-packaging.md#8-仍未做)；
 2. **`setPassword` 在 Hello 可用时的可达性**：已核实——`gateMethod === 'hello'`
    分支排在 `!gateConfigured` 之前，Hello 可用时用户**看不到**设置查看密码那一屏。
    所以不存在"我设了密码为什么不用"的困惑。

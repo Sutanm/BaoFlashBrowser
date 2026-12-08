@@ -145,8 +145,18 @@ app.asar 存在（其余代码仍在 asar 里）         ✅
 
 1. **接线到 `view-gate.ts` 做 A 档**：现在只加了启动日志，用户查看密码仍然走 C 档；
 2. **二级降级** `CredUIPromptForWindowsCredentials`（Win10 且 Hello 不可用）；
-3. **公开包签名**：`.node` 是原生二进制，正式分发前要确认签名策略覆盖它
-   （当前签名只作用于主 exe，见 `signExecutable`）。
+3. ~~**公开包签名**~~ —— **搁置（2026-12-08 用户决定：目前不做签名）**。
+
+   但要留一条警示：`signExecutable` 只签主 exe，**不覆盖 `.node`**。
+   而 `pack-win.cjs` 的 `releaseBlockers` 在证书有效时会**移除**
+   「代码签名未完成」那一条——届时清单会显示"已签名"，而 `.node` 可能仍未签名。
+
+   **那是一条会谎报的账目，比不签名更危险。** 所以将来接签名时必须二选一：
+   - 用 `afterSign` 钩子额外签 `.node`；或
+   - 在清单里单列一条 `.node` 的签名状态。
+
+   这条警示已写进 `electron-builder.config.cjs` 的 `signExecutable` 旁边
+   （改动那一行的人一定会看到）。
 
 ## 9. 复核
 
