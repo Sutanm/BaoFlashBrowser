@@ -145,18 +145,20 @@ app.asar 存在（其余代码仍在 asar 里）         ✅
 
 1. **接线到 `view-gate.ts` 做 A 档**：现在只加了启动日志，用户查看密码仍然走 C 档；
 2. **二级降级** `CredUIPromptForWindowsCredentials`（Win10 且 Hello 不可用）；
-3. ~~**公开包签名**~~ —— **搁置（2026-12-08 用户决定：目前不做签名）**。
+3. ~~**公开包签名是否覆盖 `.node`**~~ —— **已修（2026-12-08 审计 P2）**。
 
-   但要留一条警示：`signExecutable` 只签主 exe，**不覆盖 `.node`**。
-   而 `pack-win.cjs` 的 `releaseBlockers` 在证书有效时会**移除**
-   「代码签名未完成」那一条——届时清单会显示"已签名"，而 `.node` 可能仍未签名。
+   审计指出：公开包包含 Windows Hello 的原生模块，而门禁只检查
+   `manifest.executable.signature`——主程序验签成功时，`.node` 仍可能未签名随包发布。
 
-   **那是一条会谎报的账目，比不签名更危险。** 所以将来接签名时必须二选一：
-   - 用 `afterSign` 钩子额外签 `.node`；或
-   - 在清单里单列一条 `.node` 的签名状态。
+   现在：
+   - `pack-win.cjs` 在打包后枚举产物里的 `.node`，提供证书时用**同一份证书**
+     （`scripts/authenticode.cjs` 的 `signAuthenticode`）补签，并把每个模块的
+     `file` / `bytes` / `sha256` / Authenticode 状态写进 `manifest.json` 的 `nativeModules`；
+   - 公开包若仍有未验证的原生模块直接**拒绝产出**；
+   - `scripts/release-gate.cjs` **不信任清单**：扫产物里的 `.node` 逐个重新验签，
+     并要求清单逐个登记且 `verified === true`；`releaseBlockers` 也会显式列出未验证项。
 
-   这条警示已写进 `electron-builder.config.cjs` 的 `signExecutable` 旁边
-   （改动那一行的人一定会看到）。
+   这条修复同时关掉了原先"清单谎报已签名"的账目漏洞。
 
 ## 9. 复核
 

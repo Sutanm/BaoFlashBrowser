@@ -1,5 +1,6 @@
 const { spawnSync } = require('node:child_process')
-const { existsSync, readFileSync } = require('node:fs')
+const { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 
 /**
@@ -102,4 +103,66 @@ function verifyAuthenticode(exe) {
   }
 }
 
-module.exports = { hasCertificateTable, verifyAuthenticode }
+/**
+ * 把 `CSC_LINK` / `WIN_CSC_LINK` 折算成本地证书文件。
+ *
+ * electron-builder 允许这个变量是**文件路径**，也允许直接放**base64 编码的证书**；
+ * 只处理这两种（URL 之类交给 electron-builder 自己，这里明确失败而不是猜）。
+ *
+ * `temporary` 为真表示文件是本次解出来的**私钥**，用完必须删除。
+ */
+function certificateFile() {
+  const link = process.env.WIN_CSC_LINK || process.env.CSC_LINK
+  if (!link) return undefined
+  if (existsSync(link)) return { path: link, temporary: false }
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(link)) return undefined
+  try {
+    const dir = join(tmpdir(), 'bao-csc')
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, 'certificate.pfx')
+    writeFileSync(path, Buffer.from(link, 'base64'))
+    return { path, temporary: true }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 给**单个文件**做 Authenticode 签名（2026-12-08 审计 P2）。
+ *
+ * 为什么需要它：`electron-builder` 的 `signExecutable` 只签主 exe，而产物里的
+ * `view_gate_win.node`（Windows Hello 原生模块）是另一个原生二进制，默认不会被签。
+ * 公开包门禁现在要求它也通过验证，所以提供证书时 `pack-win.cjs` 用同一份证书补签。
+ *
+ * 时间戳只在显式提供 `CSC_TIMESTAMP_URL` 时才请求：离线构建不该因为连不上
+ * 戳服务器而失败；没有时间戳的签名仍然能通过 `signtool verify /pa`。
+ */
+function signAuthenticode(file) {
+  if (process.platform !== 'win32') return { ok: false, reason: 'not-windows' }
+  const signtool = findSigntool()
+  if (!signtool) return { ok: false, reason: 'no-signtool' }
+  const certificate = certificateFile()
+  if (!certificate) return { ok: false, reason: 'no-certificate' }
+  try {
+    const args = ['sign', '/fd', 'sha256', '/f', certificate.path]
+    const password = process.env.WIN_CSC_KEY_PASSWORD || process.env.CSC_KEY_PASSWORD
+    if (password) args.push('/p', password)
+    const timestamp = process.env.CSC_TIMESTAMP_URL
+    if (timestamp) args.push('/tr', timestamp, '/td', 'sha256')
+    args.push(file)
+    const result = spawnSync(signtool, args, { encoding: 'utf8', windowsHide: true })
+    if (result.status !== 0) {
+      return {
+        ok: false,
+        reason: 'signtool-failed',
+        output: `${result.stdout ?? ''}${result.stderr ?? ''}`.trim()
+      }
+    }
+    return { ok: true }
+  } finally {
+    // base64 解出来的临时私钥不留在磁盘上（失败时同样删除）。
+    if (certificate.temporary) rmSync(certificate.path, { force: true })
+  }
+}
+
+module.exports = { hasCertificateTable, verifyAuthenticode, signAuthenticode }

@@ -181,8 +181,10 @@ Chromium 的第二级是 `CredUIPromptForWindowsCredentials`（弹凭据框要 W
 
 ## 9. 仍未做
 
-1. ~~**公开包签名是否覆盖 `.node`**~~ —— **搁置（用户决定：目前不做签名）**。
-   留了警示：接签名时若不同时签 `.node`，`releaseBlockers` 会**谎报已签名**。
+1. ~~**公开包签名是否覆盖 `.node`**~~ —— **已修（2026-12-08 审计 P2）**：
+   `pack-win.cjs` 用同一份证书补签原生模块并把结果写进 `manifest.json` 的
+   `nativeModules`，`release-gate.cjs` 对实物逐个重新验签、清单必须逐个登记为
+   `verified === true`；公开包有未验证的原生模块直接拒绝产出。
    详见[打包报告 §8](2026-12-08-native-view-gate-packaging.md#8-仍未做)；
 2. **`setPassword` 在 Hello 可用时的可达性**：已核实——`gateMethod === 'hello'`
    分支排在 `!gateConfigured` 之前，Hello 可用时用户**看不到**设置查看密码那一屏。

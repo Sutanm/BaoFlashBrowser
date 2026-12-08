@@ -50,17 +50,14 @@ module.exports = {
   },
   win: {
     icon: 'assets/next-icon.ico',
-    // ⚠️ 将来接入签名时**必须同时确认 `.node` 也被覆盖**。
-    //
     // `signExecutable` 只作用于主 exe；`native/view-gate/build/Release/` 下的
     // `view_gate_win.node` 是产物里的另一个原生二进制，签名工具默认不会碰它。
     //
-    // 而 `pack-win.cjs` 的 releaseBlockers 是这样算的：
-    // 一旦证书有效，'代码签名未完成' 那条就**消失**——清单会显示"已签名"，
-    // 而 .node 可能仍是未签名状态。那是一条**会谎报**的账目，比不签名更危险。
-    //
-    // 所以接签名时要么用 electron-builder 的 `win.signAndEditExecutable` +
-    // 额外的 afterSign 钩子签 .node，要么在清单里单列一条 .node 的签名状态。
+    // 2026-12-08 起由 `scripts/pack-win.cjs` 在打包后**单独补签**（同一份
+    // WIN_CSC_LINK/CSC_LINK 证书，见 `scripts/authenticode.cjs` 的 signAuthenticode），
+    // 并把每个 `.node` 的 sha256 与 Authenticode 状态写进 `manifest.json` 的
+    // `nativeModules`；`scripts/release-gate.cjs` 会对实物逐个重新验签并要求清单一致
+    // （审计 P2：主程序验签通过时，原生模块不能未经签名随包发布）。
     signExecutable: canSign
   }
 }

@@ -1,6 +1,7 @@
 const { spawnSync } = require('node:child_process')
-const { existsSync, readFileSync } = require('node:fs')
-const { join, resolve } = require('node:path')
+const { existsSync, readFileSync, readdirSync } = require('node:fs')
+const { dirname, join, resolve } = require('node:path')
+const { verifyAuthenticode } = require('./authenticode.cjs')
 
 /**
  * 公开包发布门禁（2026-12-05 审计 P1）。
@@ -62,14 +63,60 @@ run('打包公开成品', ['scripts/pack-win.cjs', '--public'])
 
 const manifestPath = join(root, 'dist', 'win-preview', 'win-unpacked', 'manifest.json')
 if (!existsSync(manifestPath)) die(`产物缺少 manifest.json：${manifestPath}`)
+const unpacked = dirname(manifestPath)
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const repoManifest = JSON.parse(readFileSync(join(root, 'scripts', 'runtime-manifest.json'), 'utf8'))
+
+/**
+ * 产物里的原生二进制（2026-12-08 审计 P2）。
+ *
+ * 公开包包含 Windows Hello 的原生模块（`view_gate_win.node`）。旧门禁只检查
+ * `manifest.executable.signature`——主程序验签成功时，原生模块仍可能未签名就发布。
+ *
+ * 这里**不信任清单**：直接扫产物里的 `.node`，逐个用系统 Authenticode 重新验签；
+ * 同时要求清单把每一个都登记为 `verified === true`（账目与实物一致）。
+ */
+function findNativeModules(dir) {
+  const found = []
+  const walk = (current, prefix) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name
+      const path = join(current, entry.name)
+      if (entry.isDirectory()) walk(path, relativePath)
+      else if (entry.name.toLowerCase().endsWith('.node')) found.push(relativePath)
+    }
+  }
+  walk(dir, '')
+  return found
+}
+
+const packedNative = findNativeModules(unpacked)
+const declaredNative = Array.isArray(manifest.nativeModules) ? manifest.nativeModules : []
 
 const problems = []
 if (manifest.profile !== 'public') problems.push(`产物 profile 不是 public：${String(manifest.profile)}`)
 if (manifest.runtimeInput?.verified !== true) problems.push('产物使用的运行时来源未通过校验')
 if (manifest.executable?.signature?.verified !== true) {
   problems.push(`产物签名未通过验证：${String(manifest.executable?.signature?.status)}`)
+}
+// 原生模块：实物逐个验签 + 清单必须逐个登记且同样通过。
+if (packedNative.length === 0) problems.push('公开产物里没有原生模块（Windows Hello 门禁会降级到 C 档）')
+if (declaredNative.length === 0) problems.push('产物 manifest.json 没有登记原生模块的签名状态')
+for (const relativePath of packedNative) {
+  const result = verifyAuthenticode(join(unpacked, ...relativePath.split('/')))
+  if (result.verified !== true) {
+    problems.push(`原生模块未通过 Authenticode 验证：${relativePath}（${result.status}）`)
+  }
+}
+for (const entry of declaredNative) {
+  const file = typeof entry?.file === 'string' ? entry.file : ''
+  if (!file || !packedNative.includes(file)) {
+    problems.push(`清单登记的原生模块不在产物里：${file || '(缺少 file)'}`)
+    continue
+  }
+  if (entry.signature?.verified !== true) {
+    problems.push(`清单里的原生模块签名未通过：${file}（${String(entry.signature?.status)}）`)
+  }
 }
 for (const key of ['electron', 'chromium']) {
   const expected = repoManifest.kernel?.versions?.[key]
@@ -88,4 +135,4 @@ run('前台成品冒烟（同一份产物）', ['scripts/test.cjs', 'packaged', 
   // 成品冒烟使用与本次清单相同的固定目录。
   { BAO_PACKAGED_ROOT: join(root, 'dist') })
 
-console.log('\n[gate] 公开发布门禁通过：签名有效、内核版本同源、成品前台冒烟全绿。')
+console.log('\n[gate] 公开发布门禁通过：主程序与原生模块签名有效、内核版本同源、成品前台冒烟全绿。')

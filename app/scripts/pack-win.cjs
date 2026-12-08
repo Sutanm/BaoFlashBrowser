@@ -1,7 +1,7 @@
 const { spawnSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs')
-const { dirname, join, resolve } = require('node:path')
+const { dirname, join, relative, resolve } = require('node:path')
 const { build } = require('./build.cjs')
 const runtimeLayout = require('./runtime-layout.cjs')
 const { compareWithManifest } = require('./runtime-versions.cjs')
@@ -409,7 +409,7 @@ if (licenseProblems.length > 0) {
  * （本轮公开包实际是 NotSigned）。现在走 scripts/authenticode.cjs：
  * signtool → PowerShell Get-AuthenticodeSignature → 都不可用时只报「无法验证」。
  */
-const { verifyAuthenticode } = require('./authenticode.cjs')
+const { verifyAuthenticode, signAuthenticode } = require('./authenticode.cjs')
 
 function signatureStatus(exe) {
   const result = verifyAuthenticode(exe)
@@ -422,6 +422,63 @@ function signatureStatus(exe) {
   }
 }
 const signature = signatureStatus(packaged)
+
+/**
+ * 产物里的原生二进制（`.node`）——Windows Hello 门禁 A 档的插件
+ * （2026-12-08 审计 P2）。
+ *
+ * `electron-builder` 的 `win.signExecutable` **只签主 exe**，`asarUnpack` 出来的
+ * `native/view-gate/build/Release/view_gate_win.node` 不会被碰。旧门禁只看
+ * `manifest.executable.signature`，于是主程序验签通过时，这个原生模块仍可能未签名
+ * 随包发布——公开包必须对**每一个**原生二进制单独验签。
+ */
+function findNativeModules(dir) {
+  const found = []
+  const walk = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.name.toLowerCase().endsWith('.node')) found.push(path)
+    }
+  }
+  walk(dir)
+  return found
+}
+
+const nativeFiles = findNativeModules(unpacked)
+if (nativeFiles.length === 0) {
+  console.error('产物里没有原生模块（native/**/*.node）：Windows Hello 查看门禁会降级到 C 档。')
+  console.error('检查 electron-builder.config.cjs 的 files/asarUnpack 与 native/view-gate 构建产物。')
+  process.exit(1)
+}
+/**
+ * 提供证书时用**同一份证书**补签原生模块；未提供证书时保持原样，
+ * 但下面的清单会把真实签名状态记下来（不会因为主 exe 签了就谎报）。
+ */
+if (signingRequested) {
+  for (const file of nativeFiles) {
+    const result = signAuthenticode(file)
+    if (!result.ok) {
+      console.error(`[pack] 原生模块签名失败：${relative(unpacked, file)}（${result.reason}）`)
+      if (result.output) console.error(result.output)
+      process.exit(1)
+    }
+    console.log(`[pack] 已签名原生模块：${relative(unpacked, file)}`)
+  }
+}
+const nativeModules = nativeFiles.map((file) => ({
+  file: relative(unpacked, file).split('\\').join('/'),
+  bytes: statSync(file).size,
+  sha256: sha256(file),
+  signature: signatureStatus(file)
+}))
+const unverifiedNative = nativeModules.filter((entry) => entry.signature.verified !== true)
+if (PROFILE === 'public' && !unsignedPreview && unverifiedNative.length > 0) {
+  console.error('[pack] 公开包的原生模块未通过 Authenticode 验证，拒绝产出：')
+  for (const entry of unverifiedNative) console.error(`  ✘ ${entry.file}（${entry.signature.status}）`)
+  console.error('[pack] 原生模块必须单独签名：提供有效证书后 pack-win 会自动补签并验签。')
+  process.exit(1)
+}
 /**
  * 公开包必须**真的签名有效**才允许产出（2026-11-28 审计）。
  *
@@ -450,6 +507,11 @@ const manifest = {
     runtimeBytes: runtimeSize,
     signature
   },
+  /**
+   * 产物里的原生二进制（2026-12-08 审计 P2）：与主 exe 一样单独记录 sha256 与
+   * Authenticode 状态。公开发布门禁（`scripts/release-gate.cjs`）会验**清单 + 实物**。
+   */
+  nativeModules,
   components: {
     electron: '.runtime/win-x64/electron.exe',
     ruffle: Object.entries(manifestSource.files)
@@ -472,6 +534,9 @@ const manifest = {
   },
   releaseBlockers: [
     '代码签名未完成（未提供 WIN_CSC_LINK / CSC_LINK）',
+    ...(unverifiedNative.length > 0
+      ? [`原生模块代码签名未验证：${unverifiedNative.map((entry) => entry.file).join(', ')}`]
+      : []),
     ...(PROFILE === 'internal'
       ? ['内部包携带 Adobe Flash 插件：仅限内部验证，不得对外分发']
       : []),
