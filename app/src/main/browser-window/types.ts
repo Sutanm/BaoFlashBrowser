@@ -10,6 +10,7 @@ import type { FavoritesCommand, FavoritesCommandResult, FavoritesSnapshot } from
 import type { SessionSnapshot } from '../../shared/session'
 import type { TabGroup } from '../../shared/tab-groups'
 import type { createShellOverlays } from '../shell-overlays'
+import type { BrowserHint } from '../../shared/browser'
 import type { PasswordCaptureService } from '../password-capture'
 import type { PasswordSavePromptService } from '../password-save-prompt'
 import type { FillScheduler } from '../password-fill'
@@ -218,6 +219,13 @@ export interface WindowController extends TabHost {
   forgetSessionPrompt(): void
   /** 规则/设置变化后重新投影（引擎来源胶囊要立刻按新规则重算）。 */
   refreshProjection(): void
+  /**
+   * 推一条一次性轻提示给外壳（自动填充完成等）。
+   *
+   * 不走投影：轻提示是**事件**，投影是**状态**。放进投影会让外壳
+   * 每次广播都要判"这条是不是新的"。
+   */
+  showHint(hint: BrowserHint): void
   /** 收藏夹被整体清除后刷新：外壳投影 + 本窗口管理页的新快照。 */
   refreshBookmarks(): void
   /**

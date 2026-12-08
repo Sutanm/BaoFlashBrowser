@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import { browserChannels } from '../shared/browser'
-import type { BrowserBridge, BrowserState, WindowControlBridge } from '../shared/browser'
+import type { BrowserBridge, BrowserHint, BrowserState, WindowControlBridge } from '../shared/browser'
 import { overlayChannels } from '../shared/overlay'
 import type { OverlayBridge, OverlayCommand, OverlayEvent } from '../shared/overlay'
 import { heartbeatChannels } from '../shared/heartbeat'
@@ -86,6 +86,17 @@ const browser: BrowserBridge = {
     const relay = (_event: IpcRendererEvent, state: BrowserState) => listener(state)
     ipcRenderer.on(browserChannels.changed, relay)
     return () => ipcRenderer.removeListener(browserChannels.changed, relay)
+  },
+  /**
+   * 订阅一次性轻提示（自动填充完成等）。
+   *
+   * 与 `subscribe` 分开：那条是**状态**流（每次变化都来一遍），
+   * 这条是**事件**流（发生一次来一次）。
+   */
+  onHint(listener) {
+    const relay = (_event: IpcRendererEvent, hint: BrowserHint) => listener(hint)
+    ipcRenderer.on(browserChannels.hint, relay)
+    return () => ipcRenderer.removeListener(browserChannels.hint, relay)
   }
 }
 

@@ -190,6 +190,18 @@ async function main() {
     add('**自动填入账号与密码**', filled.u === 'alice' && filled.p === 'S3cret!pass', JSON.stringify(filled))
     add('**绝不自动提交**', filled.submits === 0, `submits=${filled.submits}`)
 
+    /*
+     * 轻提示：填充完成后应出现「已自动填充 <host>」的提示条。
+     *
+     * 提示条在**叠加层**文档里（与外壳同一渲染进程但独立视图），
+     * 所以要单独找那个窗口。
+     */
+    await sleep(600)
+    const overlayWin = app.windows().find((w) => w.url().includes('overlay'))
+    let toastText = ''
+    if (overlayWin) toastText = await overlayWin.evaluate(() => document.body.innerText || '').catch(() => '')
+    add('**填充后出现轻提示**', /已自动填充/.test(toastText), toastText.replace(/\s+/g, ' ').slice(0, 40))
+
     // ---- 5) 不同 host 不填 ----
     await shell.evaluate(async (a) => { await window.baoBrowser.run({ type: 'navigate', address: a }) }, `http://localhost:${port}/other.html`)
     await sleep(5000)

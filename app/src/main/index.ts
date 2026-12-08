@@ -217,8 +217,22 @@ const passwordFill = createFillScheduler({
     return { username: entry.username, password: revealed.password }
   },
   onFilled(contents, attempt) {
-    trace('fill.filled', { host: hostOfContents(contents), fields: attempt.filledFields })
-    console.info(`[password] 已填充 host=${hostOfContents(contents)} fields=${attempt.filledFields}`)
+    const host = hostOfContents(contents)
+    trace('fill.filled', { host, fields: attempt.filledFields })
+    console.info(`[password] 已填充 host=${host} fields=${attempt.filledFields}`)
+
+    /*
+     * 轻提示：告诉用户"刚才有东西被填进去了"。
+     *
+     * 没有它，页面上的值凭空出现会让人怀疑是不是中了什么。
+     * 时长 1600ms——够扫一眼，又不会挡事。
+     *
+     * 广播到**所有窗口**（与保存提示同一考虑）：填充发生在某个页面视图上，
+     * 但用户可能在另一个窗口。保险库是进程级的，提示也不该归属单个窗口。
+     */
+    for (const controller of controllers.values()) {
+      controller.showHint({ text: `已自动填充 ${host}`, durationMs: 1600 })
+    }
   }
 })
 

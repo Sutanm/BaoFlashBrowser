@@ -9,7 +9,7 @@ import { decideWindowOpen } from './popup-policy'
 import { consumeUserGesture, hasUserGesture, trackUserGestures } from './popup-gesture'
 import { FlashPresenceCache, detectFlashContent } from './flash-probe'
 import { browserChannels, browserFailureText, BOOKMARK_BAR_HEIGHT, TAB_BAR_HEIGHT, TOOLBAR_HEIGHT } from '../shared/browser'
-import type { BrowserCommand, BrowserResult, BrowserSessionPrompt, BrowserState, BrowserTab } from '../shared/browser'
+import type { BrowserCommand, BrowserHint, BrowserResult, BrowserSessionPrompt, BrowserState, BrowserTab } from '../shared/browser'
 import { hostOf } from '../shared/engine'
 import type { BrowserEngine, EngineSource } from '../shared/engine'
 import { HeartbeatMonitor } from './heartbeat'
@@ -2899,6 +2899,15 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
   const controller: WindowController = {
     window,
+    /**
+     * 推一条轻提示给外壳。
+     *
+     * 只在窗口还没关时发：`webContents.send` 对已销毁的窗口会抛。
+     */
+    showHint(hint: BrowserHint): void {
+      if (window.isDestroyed() || window.webContents.isDestroyed()) return
+      window.webContents.send(browserChannels.hint, hint)
+    },
     heartbeatPong(seq: number): void {
       const rtt = heartbeat.onPong(seq)
       if (rtt === undefined) return

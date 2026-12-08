@@ -40,8 +40,28 @@ export const BOOKMARK_BAR_HEIGHT = 34
 
 export const browserChannels = {
   command: 'browser:command',
-  changed: 'browser:changed'
+  changed: 'browser:changed',
+  /**
+   * 一次性轻提示（**不进投影**）。
+   *
+   * 为什么单开一条而不是放 `BrowserState`：
+   * 投影每次广播都会带上它，外壳得自己判"这是新的一条还是旧的"。
+   * 轻提示是**事件**不是**状态**——只该在发生的当下出现一次。
+   */
+  hint: 'browser:hint'
 } as const
+
+/**
+ * 轻提示的内容。
+ *
+ * 目前只有一种：自动填充完成。用途是让用户知道"刚才有东西被填进去了"——
+ * 没有它，页面上的值凭空出现会让人怀疑是不是中了什么。
+ */
+export interface BrowserHint {
+  readonly text: string
+  /** 毫秒。轻提示默认很短，留给用户扫一眼。 */
+  readonly durationMs: number
+}
 
 /**
  * 标签拖拽释放点的落点分区（外壳按布局矩形算，主进程据此决定"排序 / 取消 / 拖出"）。
@@ -383,6 +403,13 @@ export type BrowserResult =
 export interface BrowserBridge {
   run(command: BrowserCommand): Promise<BrowserResult>
   subscribe(listener: (state: BrowserState) => void): () => void
+  /**
+   * 一次性轻提示。
+   *
+   * 与 `subscribe` 分开：**状态 vs 事件**。状态流每次变化都推一遍，
+   * 事件流只在发生的当下推一次。混在一起会让"轻提示"变成每次广播都检视一遍。
+   */
+  onHint(listener: (hint: BrowserHint) => void): () => void
 }
 
 /**

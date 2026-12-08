@@ -1173,7 +1173,13 @@ function clearToast(): void {
   toast.value = ''
 }
 
-function showToast(text: string): void {
+/**
+ * 显示一条提示条。
+ *
+ * `durationMs` 默认 6500（失败提示的既有行为）；轻提示传更短的值——
+ * 「已自动填充」这类信息扫一眼就够，长时间挡在页面上下沿反而碍事。
+ */
+function showToast(text: string, durationMs = 6500): void {
   clearTimeout(toastTimer)
   toast.value = text
   const bounds = {
@@ -1188,10 +1194,22 @@ function showToast(text: string): void {
   toastTimer = setTimeout(() => {
     clearToast()
     void window.baoOverlay.setToast(null)
-  }, 6500)
+  }, durationMs)
 }
 
 watch(message, (text) => { if (text) showToast(text) })
+
+/**
+ * 一次性轻提示（自动填充完成）。
+ *
+ * 盯 `seq` 而不是整个对象：连续两次填充同一个站点时文案相同，
+ * 但必须各闪一次——盯对象会因为内容相等而漏掉第二次。
+ */
+watch(() => store.hint?.seq, () => {
+  const current = store.hint
+  if (!current) return
+  showToast(current.text, current.durationMs)
+})
 let lastNoticeId = 0
 watch(() => active.value?.notice, (notice) => {
   if (notice && notice.id > lastNoticeId) {
