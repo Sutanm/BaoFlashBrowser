@@ -148,13 +148,69 @@ export function viewGateStage(input: {
   vaultReady: boolean
   entryExists: boolean
   locked: boolean
+  /** 已设置查看密码（C 档）。 */
   configured: boolean
+  /**
+   * Windows Hello 可用（A 档）。
+   *
+   * `not-configured` 的判据因此变成「两种方式**都没有**」——
+   * 机器开着 Windows Hello 时，用户不需要再去设一个查看密码。
+   */
+  helloAvailable?: boolean
 }): ViewGateStage {
   if (!input.vaultReady) return 'vault-unavailable'
   if (!input.entryExists) return 'no-entry'
   if (input.locked) return 'locked'
-  if (!input.configured) return 'not-configured'
+  if (!input.configured && input.helloAvailable !== true) return 'not-configured'
   return 'verify'
+}
+
+/**
+ * 用哪一种方式验证。
+ *
+ * **Hello 优先**（A 档），查看密码兜底（C 档）。
+ *
+ * 理由：Hello 是系统身份，用户不用另记一个口令；而 C 档要用户
+ * "为了看密码，再设一个密码"——那是我们没做 A 档时把成本转嫁给了用户
+ * （用户原话：「怎么查看密码还要设置密码？不是直接用 Windows 的 PIN 吗」）。
+ *
+ * 与 Chromium 一致：`ChromePasswordManagerClient::IsReauthBeforeFillingRequired`
+ * 优先走 `device_reauth`（Hello），不可用时才降级。
+ */
+export type ViewAuthMethod = 'hello' | 'password'
+
+export function preferredAuthMethod(input: {
+  helloAvailable: boolean
+  configured: boolean
+}): ViewAuthMethod | undefined {
+  if (input.helloAvailable) return 'hello'
+  if (input.configured) return 'password'
+  return undefined
+}
+
+/**
+ * Windows Hello 的结果 → 我们的验证码。
+ *
+ * ## 关键取舍：Hello **永远不会**产生 `denied`
+ *
+ * `denied` 是 C 档"口令输错"的语义，也是**唯一会计入连续失败次数**的码
+ * （见 `countsAsFailure`）。Hello 没有"口令"可输错：
+ *
+ * - `canceled` / `retries-exhausted`：用户取消或系统自己耗尽了重试。
+ *   Windows 内部已经做了节流，我们再记一笔等于**双重惩罚**；
+ * - 设备/策略类问题：不是用户的问题，更不该计数。
+ *
+ * 所以 Hello 走完后，我们的连续失败计数**不动**——锁定机制只服务 C 档。
+ * 这不是遗漏，是刻意的：两套机制各管各的，混在一起会让用户在
+ * "指纹没按好"之后被我们锁 30 分钟。
+ */
+export function authCodeForHello(
+  result: string
+): Extract<ViewAuthCode, 'ok' | 'cancelled' | 'backend-unavailable'> {
+  if (result === 'verified') return 'ok'
+  if (result === 'canceled' || result === 'retries-exhausted') return 'cancelled'
+  // device-not-present / not-configured / disabled-by-policy / device-busy / unavailable
+  return 'backend-unavailable'
 }
 
 /* ------------------------------------------------------------------ *
@@ -168,5 +224,5 @@ export const VIEW_AUTH_TEXT: Record<ViewAuthCode, string> = {
   'account-locked': 'Windows 账户已被锁定，请稍后再试。',
   'backend-unavailable': '验证通道不可用，请改用查看密码。',
   locked: '连续验证失败次数过多，已暂时锁定。',
-  'not-configured': '还没有设置查看密码。'
+  'not-configured': '这台机器没有可用的 Windows Hello，也还没有设置查看密码。'
 }

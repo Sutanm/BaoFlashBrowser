@@ -6,8 +6,10 @@ import {
   VIEW_PASSWORD_MIN,
   VIEW_PBKDF2_ITERATIONS,
   VIEW_AUTH_TEXT,
+  authCodeForHello,
   computeFailOutcome,
   countsAsFailure,
+  preferredAuthMethod,
   isViewLocked,
   validateViewPassword,
   viewGateStage,
@@ -150,5 +152,67 @@ describe('常量与文案', () => {
 
   it('锁定时长文案里能看出"多了"而不是"坏了"', () => {
     expect(VIEW_AUTH_TEXT.locked).toContain('次数过多')
+  })
+})
+
+describe('preferredAuthMethod（Hello 优先）', () => {
+  it('**Hello 可用就优先用它**（不让用户另记口令）', () => {
+    expect(preferredAuthMethod({ helloAvailable: true, configured: true })).toBe('hello')
+    expect(preferredAuthMethod({ helloAvailable: true, configured: false })).toBe('hello')
+  })
+
+  it('Hello 不可用才退回查看密码', () => {
+    expect(preferredAuthMethod({ helloAvailable: false, configured: true })).toBe('password')
+  })
+
+  it('两种都没有 → undefined', () => {
+    expect(preferredAuthMethod({ helloAvailable: false, configured: false })).toBeUndefined()
+  })
+})
+
+describe('viewGateStage：Hello 可用时不需要设置查看密码', () => {
+  const base = { vaultReady: true, entryExists: true, locked: false, configured: false }
+
+  it('**只开 Hello、没设密码 → 可以验证**（once）', () => {
+    expect(viewGateStage({ ...base, helloAvailable: true })).toBe('verify')
+  })
+
+  it('两种都没有 → not-configured', () => {
+    expect(viewGateStage({ ...base, helloAvailable: false })).toBe('not-configured')
+    expect(viewGateStage(base)).toBe('not-configured')
+  })
+
+  it('判定顺序不变：条目不存在仍排在前面', () => {
+    expect(viewGateStage({ ...base, entryExists: false, helloAvailable: true })).toBe('no-entry')
+  })
+})
+
+describe('authCodeForHello（Hello 永不产生 denied）', () => {
+  it('verified → ok', () => {
+    expect(authCodeForHello('verified')).toBe('ok')
+  })
+
+  it('**取消 / 重试耗尽 → cancelled，不计入失败**', () => {
+    // Windows 内部已做节流，我们再记一笔等于双重惩罚
+    expect(authCodeForHello('canceled')).toBe('cancelled')
+    expect(authCodeForHello('retries-exhausted')).toBe('cancelled')
+    expect(countsAsFailure(authCodeForHello('canceled'))).toBe(false)
+    expect(countsAsFailure(authCodeForHello('retries-exhausted'))).toBe(false)
+  })
+
+  it('设备/策略类问题 → backend-unavailable，也不计入失败', () => {
+    for (const result of ['device-not-present', 'not-configured', 'disabled-by-policy', 'device-busy', 'unavailable']) {
+      expect(authCodeForHello(result)).toBe('backend-unavailable')
+      expect(countsAsFailure(authCodeForHello(result))).toBe(false)
+    }
+  })
+
+  it('**任何 Hello 结果都不会产生 denied**（这是"不计数"的结构保证）', () => {
+    const all = ['verified', 'canceled', 'retries-exhausted', 'device-not-present',
+                 'not-configured', 'disabled-by-policy', 'device-busy', 'unavailable', '???']
+    for (const result of all) {
+      expect(authCodeForHello(result)).not.toBe('denied')
+      expect(countsAsFailure(authCodeForHello(result))).toBe(false)
+    }
   })
 })

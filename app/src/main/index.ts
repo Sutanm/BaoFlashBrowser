@@ -17,7 +17,7 @@ import { createPasswordCaptureService } from './password-capture'
 import { createPasswordVault } from './password-vault'
 import { registerPasswordIpc } from './password-ipc'
 import { createViewGate } from './view-gate'
-import { helloAvailability } from './native-view-gate'
+import { helloAvailability, helloAvailableNow, helloVerify } from './native-view-gate'
 import { createPasswordSavePrompt } from './password-save-prompt'
 import { createFillScheduler } from './password-fill'
 import { buildReadCredentialScript } from './password-fields-script'
@@ -286,7 +286,17 @@ function originOf(url: string): string {
  */
 const viewGate = createViewGate({
   userDataDirectory: app.getPath('userData'),
-  vault: passwordVault
+  vault: passwordVault,
+  /*
+   * A 档（Windows Hello）。
+   *
+   * `helloAvailable` 是**同步**读启动时探到的缓存——门禁的阶段判定在 IPC handler
+   * 里，不能等异步探测。探不到就是 false，全部降级 C 档（用户自定义查看密码）。
+   *
+   * `helloVerify` 注入而不是让门禁直接 import：单测里可以给假实现，不弹系统对话框。
+   */
+  helloAvailable: helloAvailableNow,
+  helloVerify: (hwnd, message) => helloVerify(hwnd, message)
 })
 
 const passwordCapture = createPasswordCaptureService({

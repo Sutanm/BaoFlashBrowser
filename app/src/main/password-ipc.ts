@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { isSettingsUrl } from './internal-pages'
 import { getInternalSession } from './sessions'
@@ -128,6 +128,8 @@ export function registerPasswordIpc(vault: PasswordVault, gate: ViewGateService)
     if (typeof id !== 'string' || !id) return null
     return {
       stage: gate.stageFor(id),
+      // 界面按这个决定显示 Windows Hello 还是查看密码输入框
+      method: gate.authMethod(),
       lockedForMs: gate.lockedForMs(),
       remainingAttempts: gate.remainingAttempts(),
       configured: gate.isConfigured()
@@ -180,6 +182,55 @@ export function registerPasswordIpc(vault: PasswordVault, gate: ViewGateService)
       return { ok: false, code: revealed.reason === 'missing' ? 'no-entry' : 'decrypt-failed' }
     }
     const entry = vault.list().find((item) => item.id === record.id)
+    return { ok: true, password: revealed.password, username: entry?.username ?? '' }
+  })
+
+  /**
+   * **A 档**：用 Windows Hello 验证后看明文。
+   *
+   * ## HWND 为什么由这里取，而不是让渲染层传
+   *
+   * `RequestVerificationForWindowAsync` 要一个 HWND 决定对话框附着在哪个窗口
+   * （不传的话对话框会跑到窗口后面——Chromium 在 `authenticator_win.cc:311`
+   * 也是从 browser window 取）。如果让渲染层传，页面就能指定"对话框弹到哪"，
+   * 那是把主进程的一个系统级能力交给了网页。
+   *
+   * 所以：**从 IPC 发送者反推窗口**，渲染层连这个参数都没有（见 `GateBridge`）。
+   */
+  ipcMain.handle(passwordChannels.revealHello, async (event, id: unknown): Promise<RevealOutcome> => {
+    if (!isSettingsSender(event)) return { ok: false, code: 'forbidden-sender' }
+    if (typeof id !== 'string' || !id) return { ok: false, code: 'no-entry' }
+
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!window || window.isDestroyed()) return { ok: false, code: 'forbidden-sender' }
+
+    let hwnd: Buffer
+    try {
+      hwnd = window.getNativeWindowHandle()
+    } catch {
+      return { ok: false, code: 'vault-unavailable' }
+    }
+
+    const auth = await gate.verifyWithHello(id, hwnd, '查看已保存的密码')
+    if (!auth.ok) {
+      /*
+       * Hello 的码直接透出：`cancelled`（取消/重试耗尽）、`backend-unavailable`、
+       * `locked`、`not-configured`。**不会出现 `denied`**——
+       * Hello 没有"口令输错"这回事，我们的失败计数也不该因此增加。
+       */
+      return {
+        ok: false,
+        code: auth.code === 'account-locked' ? 'vault-unavailable' : auth.code,
+        remainingAttempts: auth.remainingAttempts,
+        lockedForMs: auth.lockedForMs
+      }
+    }
+
+    const revealed = vault.reveal(id)
+    if (!revealed.ok || revealed.password === undefined) {
+      return { ok: false, code: revealed.reason === 'missing' ? 'no-entry' : 'decrypt-failed' }
+    }
+    const entry = vault.list().find((item) => item.id === id)
     return { ok: true, password: revealed.password, username: entry?.username ?? '' }
   })
 }

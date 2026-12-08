@@ -31,7 +31,9 @@ export const passwordChannels = {
    * **必须带查看密码**——这条通道是门禁的唯一入口，不存在"绕过门禁的
    * 明文通道"。Agent 侧也不暴露（`CapabilityAction` 里没有它）。
    */
-  reveal: 'password:reveal'
+  reveal: 'password:reveal',
+  /** A 档：用 Windows Hello 验证后看明文。 */
+  revealHello: 'password:reveal-hello'
 } as const
 
 /** 界面上的一条（**不含明文、不含密文**）。 */
@@ -187,6 +189,14 @@ export type GateStageView = 'vault-unavailable' | 'no-entry' | 'locked' | 'not-c
 
 export interface GateStatusView {
   readonly stage: GateStageView
+  /**
+   * 该用哪种方式验证。
+   *
+   * `hello` = A 档（系统身份，用户不用另记口令）；
+   * `password` = C 档（自定义查看密码）；
+   * `undefined` = 两种都没有。
+   */
+  readonly method?: 'hello' | 'password'
   /** 剩余锁定毫秒（0 = 未锁定）。 */
   readonly lockedForMs: number
   /** 剩余尝试次数。 */
@@ -211,6 +221,19 @@ export type RevealOutcome =
         | 'locked'
         | 'not-configured'
         | 'denied'
+        /**
+         * 用户在 Windows Hello 对话框里取消（或系统耗尽了重试）。
+         *
+         * **不是失败**：不进连续失败计数（见 `authCodeForHello`）。
+         */
+        | 'cancelled'
+        /**
+         * 验证通道不可用：保险库解不开，或 Windows Hello 设备不可用/被策略禁用。
+         *
+         * 与 `vault-unavailable` 分开：一个说"数据取不到"，一个说"验证做不了"，
+         * 用户该做的动作不一样。
+         */
+        | 'backend-unavailable'
         | 'decrypt-failed'
       readonly remainingAttempts?: number
       readonly lockedForMs?: number
@@ -220,4 +243,11 @@ export interface GateBridge {
   gateStatus(id: string): Promise<GateStatusView | null>
   setViewPassword(password: string): Promise<{ ok: boolean; code: string }>
   reveal(id: string, password: string): Promise<RevealOutcome>
+  /**
+   * A 档：弹 Windows Hello，通过后返回明文。
+   *
+   * **不传 HWND**：对话框附着哪个窗口由主进程从 IPC 发送者推断。
+   * 让渲染层指定窗口句柄等于把"对话框弹到哪"交给页面。
+   */
+  revealWithHello(id: string): Promise<RevealOutcome>
 }

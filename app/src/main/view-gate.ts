@@ -10,9 +10,12 @@ import {
   isViewLocked,
   validateViewPassword,
   viewGateStage,
+  authCodeForHello,
+  preferredAuthMethod,
   type ViewAuthCode,
   type ViewAuthResult,
   type ViewGateStage,
+  type ViewAuthMethod,
   type ViewPasswordProblem
 } from '../shared/view-gate'
 import type { PasswordVault } from './password-vault'
@@ -70,6 +73,20 @@ export interface ViewGateOptions {
   readonly vault: PasswordVault
   readonly now?: () => number
   readonly log?: (message: string, error?: unknown) => void
+  /**
+   * Windows Hello 是否可用（**同步**读缓存）。
+   *
+   * 阶段判定发生在 IPC handler 里，不能等异步探测；启动时探一次并缓存
+   * （`native-view-gate.ts` 的 `helloAvailableNow()`）。
+   * 不传 = A 档不可用，全部走 C 档。
+   */
+  readonly helloAvailable?: () => boolean
+  /**
+   * 弹 Windows Hello 让用户验证。
+   *
+   * 注入而不是直接 import：单测里可以给一个假实现，不必真弹系统对话框。
+   */
+  readonly helloVerify?: (hwnd: Buffer | number, message: string) => Promise<{ verified: boolean; result: string }>
 }
 
 export interface ViewGateService {
@@ -79,8 +96,17 @@ export interface ViewGateService {
   isConfigured(): boolean
   /** 设置/重设查看密码。 */
   setPassword(password: string): ViewPasswordProblem | 'ok'
-  /** 验证。`entryId` 只用于判定顺序，不参与密码校验。 */
+  /** 用查看密码验证（C 档）。`entryId` 只用于判定顺序，不参与密码校验。 */
   verify(entryId: string, password: string): Promise<ViewAuthResult>
+  /**
+   * 用 Windows Hello 验证（A 档）。
+   *
+   * `hwnd` 必须由**主进程**从 `BrowserWindow.fromWebContents(sender)` 取，
+   * 绝不接受渲染层传来的值（那等于让页面指定对话框弹到哪）。
+   */
+  verifyWithHello(entryId: string, hwnd: Buffer | number, message: string): Promise<ViewAuthResult>
+  /** 现在该用哪种方式验证；`undefined` = 两种都没有。 */
+  authMethod(): ViewAuthMethod | undefined
   /** 剩余锁定毫秒（0 = 未锁定）。 */
   lockedForMs(): number
   /** 剩余尝试次数。 */
@@ -183,7 +209,8 @@ export function createViewGate(options: ViewGateOptions): ViewGateService {
       vaultReady: snapshot.status === 'ok',
       entryExists,
       locked: isViewLocked(readLock().lockedUntil, now()).locked,
-      configured: isConfigured()
+      configured: isConfigured(),
+      helloAvailable: helloReady()
     })
   }
 
@@ -216,7 +243,62 @@ export function createViewGate(options: ViewGateOptions): ViewGateService {
     return { ok: false, code: 'denied', remainingAttempts: outcome.remainingAttempts }
   }
 
-  return { stageFor, isConfigured, setPassword, verify, lockedForMs, remainingAttempts }
+  function helloReady(): boolean {
+    try {
+      return options.helloAvailable?.() === true
+    } catch {
+      return false
+    }
+  }
+
+  function authMethod(): ViewAuthMethod | undefined {
+    return preferredAuthMethod({ helloAvailable: helloReady(), configured: isConfigured() })
+  }
+
+  /**
+   * A 档验证：Windows Hello。
+   *
+   * **判定顺序与 C 档完全一致**（`viewGateStage`）——两套入口不能有两套顺序，
+   * 否则"先弹验证框再发现没有这条密码"这种坑会在其中一条上重现。
+   */
+  async function verifyWithHello(
+    entryId: string,
+    hwnd: Buffer | number,
+    message: string
+  ): Promise<ViewAuthResult> {
+    const stage = stageFor(entryId)
+    trace('gate.verify-hello', { id: entryId, stage })
+    if (stage === 'vault-unavailable') return { ok: false, code: 'backend-unavailable' }
+    if (stage === 'no-entry') return { ok: false, code: 'denied' }
+    if (stage === 'locked') {
+      return { ok: false, code: 'locked', lockedForMs: lockedForMs(), remainingAttempts: 0 }
+    }
+    // 阶段判定允许"只有 Hello 没有查看密码"，但 Hello 缺失时不能走到这
+    if (!helloReady() || !options.helloVerify) return { ok: false, code: 'backend-unavailable' }
+
+    const outcome = await options.helloVerify(hwnd, message)
+    const code = authCodeForHello(outcome.result)
+    if (code === 'ok') {
+      writeLock(0, null)
+      return { ok: true, code: 'ok' }
+    }
+    /*
+     * Hello 失败**不动**连续失败计数（见 `authCodeForHello` 的说明）：
+     * `denied` 才计数，而 Hello 永远不产生 `denied`。
+     */
+    return { ok: false, code }
+  }
+
+  return {
+    stageFor,
+    isConfigured,
+    setPassword,
+    verify,
+    verifyWithHello,
+    authMethod,
+    lockedForMs,
+    remainingAttempts
+  }
 }
 
 /* ------------------------------------------------------------------ *

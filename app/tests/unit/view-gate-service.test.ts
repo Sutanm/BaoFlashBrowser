@@ -33,8 +33,24 @@ function makeVault(options: { ready?: boolean; entries?: string[] } = {}): Passw
 let dir: string
 const now = 1_700_000_000_000
 
-function makeGate(vault = makeVault(), clock = { t: now }) {
-  return createViewGate({ userDataDirectory: dir, vault, now: () => clock.t, log: () => {} })
+function makeGate(
+  vault = makeVault(),
+  clock = { t: now },
+  hello?: { available: boolean; result?: string; calls?: string[] }
+) {
+  return createViewGate({
+    userDataDirectory: dir,
+    vault,
+    now: () => clock.t,
+    log: () => {},
+    helloAvailable: hello ? () => hello.available : undefined,
+    helloVerify: hello
+      ? async (_hwnd, message) => {
+          hello.calls?.push(message)
+          return { verified: (hello.result ?? 'verified') === 'verified', result: hello.result ?? 'verified' }
+        }
+      : undefined
+  })
 }
 
 beforeEach(() => {
@@ -266,5 +282,91 @@ describe('跨实例（重启后仍然有效）', () => {
     expect(second.isConfigured()).toBe(true)
     expect(second.remainingAttempts()).toBe(MAX_VIEW_FAILURES - 1)
     expect((await second.verify('pw_1', 'correct horse')).ok).toBe(true)
+  })
+})
+
+describe('A 档：Windows Hello', () => {
+  it('Hello 可用、没设查看密码 → 阶段是 verify，方式是 hello', () => {
+    const gate = makeGate(makeVault(), { t: now }, { available: true })
+    expect(gate.stageFor('pw_1')).toBe('verify')
+    expect(gate.authMethod()).toBe('hello')
+    expect(gate.isConfigured()).toBe(false)
+  })
+
+  it('Hello 不可用、没设密码 → not-configured', () => {
+    const gate = makeGate(makeVault(), { t: now }, { available: false })
+    expect(gate.stageFor('pw_1')).toBe('not-configured')
+    expect(gate.authMethod()).toBeUndefined()
+  })
+
+  it('**同时有 Hello 与查看密码时优先 Hello**', () => {
+    const gate = makeGate(makeVault(), { t: now }, { available: true })
+    gate.setPassword('correct horse')
+    expect(gate.authMethod()).toBe('hello')
+  })
+
+  it('Hello 验证通过 → ok，且把调用消息传给系统对话框', async () => {
+    const hello = { available: true, calls: [] as string[] }
+    const gate = makeGate(makeVault(), { t: now }, hello)
+    const result = await gate.verifyWithHello('pw_1', 0, '查看已保存的密码')
+    expect(result).toEqual({ ok: true, code: 'ok' })
+    expect(hello.calls).toEqual(['查看已保存的密码'])
+  })
+
+  it('**取消不计入失败**（计数保持 0）', async () => {
+    const gate = makeGate(makeVault(), { t: now }, { available: true, result: 'canceled' })
+    const result = await gate.verifyWithHello('pw_1', 0, 'x')
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('不该通过')
+    expect(result.code).toBe('cancelled')
+    // 关键：没有消耗 C 档的尝试次数
+    expect(gate.remainingAttempts()).toBe(MAX_VIEW_FAILURES)
+  })
+
+  it('**重试耗尽也不计入失败**（Windows 已节流，不双重惩罚）', async () => {
+    const gate = makeGate(makeVault(), { t: now }, { available: true, result: 'retries-exhausted' })
+    const result = await gate.verifyWithHello('pw_1', 0, 'x')
+    if (result.ok) throw new Error('不该通过')
+    expect(result.code).toBe('cancelled')
+    expect(gate.remainingAttempts()).toBe(MAX_VIEW_FAILURES)
+  })
+
+  it('设备不可用 → backend-unavailable', async () => {
+    const gate = makeGate(makeVault(), { t: now }, { available: true, result: 'device-not-present' })
+    const result = await gate.verifyWithHello('pw_1', 0, 'x')
+    if (result.ok) throw new Error('不该通过')
+    expect(result.code).toBe('backend-unavailable')
+  })
+
+  it('**判定顺序与 C 档一致**：条目不存在先报，不弹对话框', async () => {
+    const hello = { available: true, calls: [] as string[] }
+    const gate = makeGate(makeVault(), { t: now }, hello)
+    const result = await gate.verifyWithHello('pw_missing', 0, 'x')
+    if (result.ok) throw new Error('不该通过')
+    expect(result.code).toBe('denied')
+    // 没到验证那一步，对话框不该弹
+    expect(hello.calls).toEqual([])
+  })
+
+  it('锁定期内 Hello 也被拒（锁不区分方式）', async () => {
+    const gate = makeGate(makeVault(), { t: now }, { available: true })
+    gate.setPassword('correct horse')
+    for (let i = 0; i < MAX_VIEW_FAILURES; i += 1) await gate.verify('pw_1', 'wrong')
+    const result = await gate.verifyWithHello('pw_1', 0, 'x')
+    if (result.ok) throw new Error('锁定期内不该通过')
+    expect(result.code).toBe('locked')
+  })
+
+  it('没有注入 helloVerify 时返回 backend-unavailable（不崩）', async () => {
+    const gate = createViewGate({
+      userDataDirectory: dir,
+      vault: makeVault(),
+      now: () => now,
+      log: () => {},
+      helloAvailable: () => true
+    })
+    const result = await gate.verifyWithHello('pw_1', 0, 'x')
+    if (result.ok) throw new Error('不该通过')
+    expect(result.code).toBe('backend-unavailable')
   })
 })

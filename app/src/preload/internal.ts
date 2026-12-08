@@ -47,7 +47,9 @@ const historyChannels = {
 const passwordsGate: GateBridge = {
   gateStatus: (id) => ipcRenderer.invoke(passwordChannels.gateStage, id),
   setViewPassword: (password) => ipcRenderer.invoke(passwordChannels.gateSetPassword, password),
-  reveal: (id, password) => ipcRenderer.invoke(passwordChannels.reveal, { id, password })
+  reveal: (id, password) => ipcRenderer.invoke(passwordChannels.reveal, { id, password }),
+  // A 档：不带 HWND——对话框附着哪个窗口由主进程从 IPC 发送者推断。
+  revealWithHello: (id) => ipcRenderer.invoke(passwordChannels.revealHello, id)
 }
 
 const passwords: PasswordBridge = {

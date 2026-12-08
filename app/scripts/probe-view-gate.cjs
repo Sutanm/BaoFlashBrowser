@@ -105,11 +105,26 @@ async function seedCredential(app, shell, baseUrl) {
     click(geo.p); await new Promise((r) => setTimeout(r, 200))
     for (const ch of 'S3cret!pass') { wc.sendInputEvent({ type: 'char', keyCode: ch }); await new Promise((r) => setTimeout(r, 50)) }
     await new Promise((r) => setTimeout(r, 400))
-    wc.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: ['control'] })
-    wc.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: ['control'] })
-    await new Promise((r) => setTimeout(r, 150))
-    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
-    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+    /*
+     * 提交形态：**点「登录」按钮**（真实提交）。
+     *
+     * 曾经这里用 Ctrl+A + Backspace 清空密码框——那是把 `password-field-reset`
+     * 当提交信号。2026-12-08 起清空**不再算提交**（用户实测：输入一个字符再退格
+     * 就弹保存提示，纯噪音），所以必须走真实提交。
+     *
+     * 这条改动当时只同步到了另外两个探针，漏了这个，于是播种失败、
+     * 整个门禁验收连带崩掉（14 项里 10 项挂）。
+     */
+    const btn = await wc.executeJavaScript(
+      "(() => { const b = document.querySelector('button[type=submit], input[type=submit], button'); if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.x+r.width/2), Math.round(r.y+r.height/2)] })()"
+    )
+    if (btn) {
+      wc.sendInputEvent({ type: 'mouseDown', x: btn[0], y: btn[1], button: 'left', clickCount: 1 })
+      wc.sendInputEvent({ type: 'mouseUp', x: btn[0], y: btn[1], button: 'left', clickCount: 1 })
+    } else {
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' })
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
+    }
   }, pageInfo.id)
   await sleep(2500)
 
@@ -138,10 +153,21 @@ async function main() {
     const entryId = entries?.[0]?.id
     add('已保存一条凭据（前置）', Boolean(entryId), JSON.stringify((entries ?? []).map((e) => `${e.host}/${e.username}`)))
 
-    // ---- 1) 未设置查看密码 → 被拦 ----
-    const notConfigured = await settings.evaluate(async (id) => await window.baoPasswordsGate.gateStatus(id), entryId)
-    add('**未设置查看密码时被拦**（not-configured）', notConfigured?.stage === 'not-configured',
-      JSON.stringify(notConfigured))
+    /*
+     * ---- 1) 未设置查看密码时的阶段 ----
+     *
+     * 这里**不能**再断言 not-configured：2026-12-08 起 A 档（Windows Hello）可用时，
+     * 用户不需要另设查看密码，阶段就该是 `verify`。
+     *
+     * 所以按机器实际情况断言：
+     *   - Hello 可用 → `verify`（且方式为 hello）；
+     *   - Hello 不可用 → `not-configured`。
+     * 写成条件式是为了让这条在两种机器上都是真的，而不是"本机绿、换机红"。
+     */
+    const beforeSetup = await settings.evaluate(async (id) => await window.baoPasswordsGate.gateStatus(id), entryId)
+    const expectedStage = beforeSetup?.method === 'hello' ? 'verify' : 'not-configured'
+    add(`未设查看密码时的阶段 = ${expectedStage}`, beforeSetup?.stage === expectedStage,
+      JSON.stringify(beforeSetup))
 
     // ---- 2) 设置查看密码 ----
     const setResult = await settings.evaluate(async () => await window.baoPasswordsGate.setViewPassword('correct horse'))
@@ -152,6 +178,58 @@ async function main() {
     const authRaw = existsSync(authPath) ? readFileSync(authPath, 'utf8') : ''
     add('**查看密码不以明文落盘**', authRaw.length > 0 && !authRaw.includes('correct horse'),
       authRaw ? 'sha256+' + JSON.parse(authRaw).iterations : 'file missing')
+
+    /* ------------------------------------------------------------------ *
+     * A 档：Windows Hello（必须在制造锁定之前跑）
+     * ------------------------------------------------------------------ */
+
+    const method = await settings.evaluate(async (id) =>
+      (await window.baoPasswordsGate.gateStatus(id))?.method, entryId)
+    add('门禁方式是 hello（A 档优先于查看密码）', method === 'hello', String(method))
+
+    /*
+     * 交互验证要**人手**完成（按指纹/输 PIN），所以默认跳过、不挂在 CI 上。
+     *
+     * `PROBE_HELLO=1` 时才真跑一次——那时会弹出系统对话框，需要有人配合。
+     * 这样默认套件保持自动化，而"完整验一次"仍然是可复现的一条命令。
+     */
+    const interactiveHello = process.env.PROBE_HELLO === '1'
+    if (method === 'hello' && interactiveHello) {
+      /*
+       * 调一次 revealWithHello，量两件事：
+       *   1. 它有没有走到弹窗那一步（没走到会**立刻**返回错误码）；
+       *   2. 返回时**耗时多少**——这决定了它是"人验证过了"还是"没验证就放行"。
+       *
+       * 判据：
+       *  - 立刻错误（<200ms 且失败）→ 接线/阶段判定就断了；
+       *  - 成功但耗时 <300ms → **可疑**：Windows Hello 不可能这么快完成一次人机验证，
+       *    这种"无交互通过"是安全漏洞，必须标红；
+       *  - 成功且耗时 ≥300ms → 正常（指纹/人脸/PIN 由用户完成）。
+       */
+      const attempt = await settings.evaluate(async (id) => {
+        const started = Date.now()
+        const outcome = await window.baoPasswordsGate.revealWithHello(id)
+        return { outcome, elapsed: Date.now() - started }
+      }, entryId)
+
+      const elapsed = attempt?.elapsed ?? -1
+      const outcome = attempt?.outcome
+      console.log(`    Hello 返回：${JSON.stringify(outcome?.ok ? { ok: true } : outcome)}（${elapsed}ms）`)
+
+      if (outcome?.ok) {
+        add('**Hello 通过且拿到了明文**', typeof outcome.password === 'string' && outcome.password.length > 0,
+          `${elapsed}ms`)
+        add('**通过了人机验证**（耗时 ≥300ms，不是无交互放行）', elapsed >= 300, `${elapsed}ms`)
+      } else {
+        add('Hello 未通过时给出稳定码（取消/不可用）',
+          ['cancelled', 'backend-unavailable', 'locked'].includes(outcome?.code),
+          `${outcome?.code}（${elapsed}ms）`)
+      }
+    }
+
+    if (method === 'hello' && !interactiveHello) {
+      console.log('    （Windows Hello 交互验证已跳过；要跑请设置 PROBE_HELLO=1 并有人配合）')
+    }
 
     // ---- 3) 错误密码被拒 ----
     const wrong = await settings.evaluate(async (id) =>

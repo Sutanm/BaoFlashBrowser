@@ -485,5 +485,10 @@
   "查看": "View",
   "查看 {0} 的密码": "View the password for {0}",
   "还没有设置查看密码。": "No view password is set yet.",
-  "你在这个网站输入了密码，要保存吗？": "You entered a password on this site. Save it?"
+  "你在这个网站输入了密码，要保存吗？": "You entered a password on this site. Save it?",
+  "已取消验证。": "Verification cancelled.",
+  "Windows Hello 在这台机器上不可用，请改用查看密码。": "Windows Hello is not available on this device. Use the view password instead.",
+  "用 Windows 验证你的身份（PIN、指纹或人脸）。密码不会离开系统。": "Verify your identity with Windows (PIN, fingerprint, or face). Your password never leaves the system.",
+  "用 Windows Hello 验证": "Verify with Windows Hello",
+  "这台机器没有可用的 Windows Hello，也还没有设置查看密码。": "Windows Hello is not available on this device, and no view password has been set."
 }

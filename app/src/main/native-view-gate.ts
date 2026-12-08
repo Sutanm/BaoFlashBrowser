@@ -68,6 +68,8 @@ const RELATIVE = ['native', 'view-gate', 'build', 'Release', 'view_gate_win.node
 
 let cached: ViewGateNative | undefined
 let attempted = false
+/** 启动时探过一次的结果（同步读给门禁判定用）。 */
+let cachedAvailability: HelloAvailability | undefined
 
 function candidates(): string[] {
   const logical = join(app.getAppPath(), ...RELATIVE)
@@ -114,7 +116,18 @@ export function loadViewGateNative(): ViewGateNative | undefined {
   return undefined
 }
 
-/** 查询 Windows Hello 可用性。插件缺失或调用失败时返回 `undefined`。 */
+/**
+ * 同步读"上次探到的可用性"。
+ *
+ * 门禁的阶段判定是**同步**的（IPC handler 里不能等异步探测），所以
+ * 启动时探一次并缓存，这里只读缓存。没探过时返回 `false`（保守：
+ * 当作 A 档不可用，降级 C 档）。
+ */
+export function helloAvailableNow(): boolean {
+  return cachedAvailability === 'available'
+}
+
+/** 查询 Windows Hello 可用性（结果会缓存，供 `helloAvailableNow()` 读）。 */
 export function helloAvailability(): Promise<HelloAvailability | undefined> {
   const native = loadViewGateNative()
   if (!native) return Promise.resolve(undefined)
@@ -128,7 +141,64 @@ export function helloAvailability(): Promise<HelloAvailability | undefined> {
         resolve(undefined)
         return
       }
-      resolve(HELLO_AVAILABILITY[value] ?? undefined)
+      const resolved = HELLO_AVAILABILITY[value] ?? undefined
+      cachedAvailability = resolved
+      resolve(resolved)
     })
+  })
+}
+
+export interface HelloVerifyOutcome {
+  /** 系统说"验证通过"。注意：这只代表身份确认，不代表拿到了任何凭据。 */
+  readonly verified: boolean
+  /** 枚举名（诊断用）。 */
+  readonly result: (typeof HELLO_RESULT)[number] | 'unavailable'
+}
+
+/**
+ * 弹 Windows Hello 让用户验证身份。
+ *
+ * ## 明文/凭据从不经过这里
+ *
+ * `UserConsentVerifier` 只回一个结果枚举：`verified` / `canceled` / ...
+ * PIN、指纹、人脸都在系统进程里处理，**本进程拿不到任何凭据**
+ * （Chromium 的 `authenticator_win.cc:320` 也是这么用的）。
+ *
+ * ## `hwnd` 由调用方从**主进程侧**取
+ *
+ * 不能信任渲染层传来的 HWND——那等于让页面指定"对话框弹到哪个窗口上"。
+ * IPC 层用 `BrowserWindow.fromWebContents(event.sender).getNativeWindowHandle()`。
+ */
+export function helloVerify(
+  hwnd: Buffer | number,
+  message: string
+): Promise<HelloVerifyOutcome> {
+  const native = loadViewGateNative()
+  if (!native) return Promise.resolve({ verified: false, result: 'unavailable' })
+
+  return new Promise((resolve) => {
+    /*
+     * 兜底超时 120 秒。
+     *
+     * 给得比较宽：这是**人在操作**（输 PIN、按指纹），不是机器等待。
+     * Chromium 那边也是 120 秒预算（见老项目 view-gate-win.ts 的同款注释）。
+     * 超时按"未通过"处理，不崩溃、不挂死。
+     */
+    const timer = setTimeout(() => resolve({ verified: false, result: 'unavailable' }), 120_000)
+    try {
+      native.verify(hwnd, message, (error, value) => {
+        clearTimeout(timer)
+        if (error !== null) {
+          resolve({ verified: false, result: 'unavailable' })
+          return
+        }
+        resolve({ verified: value === 0, result: HELLO_RESULT[value] ?? 'unavailable' })
+      })
+    } catch (error) {
+      clearTimeout(timer)
+      // 同步异常（HWND 无效之类）：当未通过，不把上层挂住。
+      console.warn('[view-gate] Hello 验证调用失败', error)
+      resolve({ verified: false, result: 'unavailable' })
+    }
   })
 }

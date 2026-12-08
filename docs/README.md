@@ -208,6 +208,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | 密码（4399 填充） | [4399 自动填充不生效](reports/2026-12-08-fix-4399-autofill.md)（**已修复**：跨子域取凭据 + 账号框有值不再整体放弃；用户实测填充生效） |
 | 密码（A 档验证） | [Windows Hello 原生插件可行性](reports/2026-12-08-native-view-gate-feasibility.md)（**已验可行**：Node-API 在自编译内核里可用，`checkAvailability` 返回 Available，**6/6**；接线与打包未做） |
 | 密码（A 档打包） | [原生插件进产物](reports/2026-12-08-native-view-gate-packaging.md)（**已解决**：`asarUnpack` + 静态 CRT 零运行时依赖 + pack 守卫；成品验收 **6/6**） |
+| 密码（A 档接线） | [Windows Hello 成为默认验证](reports/2026-12-08-a-tier-hello-wiring.md)（**已交付**：真机弹 Hello、输 PIN 通过；单测 +32、门禁探针 **14/14**、成品 **6/6**） |
 | 其他 | [新标签页对齐](reports/2026-11-24-newtab-alignment.md) · [新窗口形态](reports/2026-11-24-popup-vs-newtab.md) · [聚焦环调研](reports/2026-11-24-focus-ring-research.md) |
 
 ### 7.6 上游原文与工具

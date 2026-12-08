@@ -36,6 +36,8 @@ const viewPassword = ref('')
 /** 验证通过后拿到的明文（离开这一条就清掉）。 */
 const revealed = ref<{ id: string; password: string } | undefined>()
 const gateConfigured = ref(true)
+/** 该用哪种方式验证（`hello` = A 档，`password` = C 档）。 */
+const gateMethod = ref<'hello' | 'password' | undefined>()
 const gateNotice = ref('')
 /** 设置查看密码的输入（首次使用）。 */
 const newViewPassword = ref('')
@@ -139,6 +141,7 @@ async function startView(id: string): Promise<void> {
   gateNotice.value = ''
   const status = await gate.gateStatus(id)
   gateConfigured.value = status?.configured ?? true
+  gateMethod.value = status?.method
   if (status && status.stage !== 'verify') {
     gateNotice.value = stageText(status.stage)
   }
@@ -162,6 +165,29 @@ async function submitView(id: string): Promise<void> {
     if (outcome.ok) {
       revealed.value = { id, password: outcome.password }
       viewPassword.value = ''
+    } else {
+      gateNotice.value = revealText(outcome)
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+/**
+ * A 档：弹 Windows Hello 验证。
+ *
+ * 不传 HWND——对话框附着哪个窗口由主进程从 IPC 发送者推断
+ * （让渲染层指定窗口句柄等于把"对话框弹到哪"交给页面）。
+ */
+async function submitHello(id: string): Promise<void> {
+  const gate = window.baoPasswordsGate
+  if (!gate || busy.value) return
+  busy.value = true
+  gateNotice.value = ''
+  try {
+    const outcome = await gate.revealWithHello(id)
+    if (outcome.ok) {
+      revealed.value = { id, password: outcome.password }
     } else {
       gateNotice.value = revealText(outcome)
     }
@@ -216,7 +242,9 @@ function revealText(outcome: { code: string; remainingAttempts?: number; lockedF
     'not-configured': t('还没有设置查看密码。'),
     'vault-unavailable': t('密码保险库不可用，暂时无法查看。'),
     'no-entry': t('这条密码已经不存在了。'),
-    'decrypt-failed': t('这条密码解不开，数据仍然保留。')
+    'decrypt-failed': t('这条密码解不开，数据仍然保留。'),
+    cancelled: t('已取消验证。'),
+    'backend-unavailable': t('Windows Hello 在这台机器上不可用，请改用查看密码。')
   }
   return map[outcome.code] ?? t('操作失败。')
 }
@@ -306,6 +334,26 @@ onMounted(() => { void refresh() })
           </div>
           <div class="gate-actions">
             <button type="button" class="action" @click="cancelView">{{ t('隐藏') }}</button>
+          </div>
+        </template>
+
+        <!--
+          A 档：Windows Hello。
+          用户原话「怎么查看密码还要设置密码？不是直接用 Windows 的 PIN 吗」——
+          有 Hello 时就不该让用户另记一个口令。
+        -->
+        <template v-else-if="gateMethod === 'hello'">
+          <p class="section-caption">
+            {{ t('用 Windows 验证你的身份（PIN、指纹或人脸）。密码不会离开系统。') }}
+          </p>
+          <div class="gate-actions">
+            <button
+              type="button"
+              class="action action--primary"
+              :disabled="busy"
+              @click="submitHello(viewing)"
+            >{{ t('用 Windows Hello 验证') }}</button>
+            <button type="button" class="action" @click="cancelView">{{ t('取消') }}</button>
           </div>
         </template>
 
