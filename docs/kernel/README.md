@@ -9,10 +9,10 @@
 | 项 | 当前值 |
 | --- | --- |
 | 内核 | **Chromium 156.0.8078.129 / Electron 45.6.1 / Node.js 24.23.0** |
-| 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture` |
-| 大小 / SHA-256 | 279,168,512 B / `2EA0E52729CE73377A64E3E276EE844852C3FB2B733376BACCC18A991E1FA307` |
-| 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c` |
-| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**、**0013-156**、**0014-156**（见 §1–§3.1） |
+| 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels` |
+| 大小 / SHA-256 | 279,169,024 B / `9E554B5D9DA6AD60114841C3B6A2972B0BA4077B42D5589533205ABDD586174D` |
+| 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c`；Electron 层补丁 0015 以**未提交的工作树**形式增量编译（`ninja -C out/Rel electron`，22 个 target） |
+| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**、**0013-156**、**0014-156**、**0015-156**（见 §1–§3.2） |
 | 未采用 | 142 谱系的 12 份，见 §9 |
 | 插件 | `pepflashplayer64.dll` 29.0.0.171，SHA-256 `85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F`（BYOP，与内核版本无关） |
 
@@ -117,6 +117,31 @@ PPAPI Flash 补丁已抽为独立抽象层。沿该层跟进新版时，主要�
 `npm run create-typescript-definitions` 被覆盖；正确做法是改 `docs/api/web-contents.md`（生成器的输入），
 再跑生成脚本。第一版补丁把 doc 段插到了 `did-create-window` 事件里（生成了错误的
 `DidCreateWindowDetails.userGesture`），编译期 typecheck 才把它顶出来。
+
+## 3.2 0015-156 暴露 `session.clearZoomLevels()`（2026-12-08）
+
+| 项 | 值 |
+|---|---|
+| 补丁 | [`0015-156-session-clear-zoom-levels.patch`](0015-156-session-clear-zoom-levels.patch) |
+| 目标 | `shell/browser/api/electron_api_session.{h,cc}` |
+| 规模 | 2 文件 / +20 −0 |
+| 内容 | 新增 `session.clearZoomLevels()`：对 session 默认 `StoragePartition` 的 `HostZoomMap` 调 `ClearZoomLevels(base::Time(), base::Time::Max())` |
+
+**为什么必须走内核**：Chromium 的 `HostZoomMap::ClearZoomLevels()` 是「清除浏览数据 → 站点缩放」的
+唯一实现，Electron 只暴露了 `webContents.setZoomLevel()`（per-WebContents）。应用侧逐标签
+`setZoomLevel(0)` 清不掉**已关闭站点**残留的分区 Preferences 条目（`partition.per_host_zoom_levels`），
+下次访问还会缩回去。补丁只做转发，不新增语义。
+
+**验证**：
+
+```
+[bash] 探针（app/.runtime/win-x64/electron.exe）：
+  typeof session.fromPartition('persist:…').clearZoomLevels = function
+  clearZoomLevels() ok
+```
+
+应用侧：设置页「页面缩放 → 恢复所有站点缩放」→ 所有站点回到默认档（默认 100% 时同时清掉
+per-host 条目）；`tests/smoke/zoom.test.cjs` 覆盖「150% → 清除 → 125% 默认档」。
 
 ## 4. 复跑验证
 

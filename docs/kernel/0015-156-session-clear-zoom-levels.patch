@@ -1,0 +1,58 @@
+diff --git a/shell/browser/api/electron_api_session.cc b/shell/browser/api/electron_api_session.cc
+index bb29a7f77d..ae27becd04 100644
+--- a/shell/browser/api/electron_api_session.cc
++++ b/shell/browser/api/electron_api_session.cc
+@@ -39,6 +39,7 @@
+ #include "content/public/browser/browsing_data_remover.h"
+ #include "content/public/browser/download_item_utils.h"
+ #include "content/public/browser/download_manager_delegate.h"
++#include "content/public/browser/host_zoom_map.h"
+ #include "content/public/browser/network_service_instance.h"
+ #include "content/public/browser/preconnect_manager.h"
+ #include "content/public/browser/preconnect_request.h"
+@@ -1504,6 +1505,16 @@ v8::Local<v8::Promise> Session::ClearCodeCaches(
+   return handle;
+ }
+ 
++void Session::ClearZoomLevels() {
++  auto* zoom_map = content::HostZoomMap::GetForStoragePartition(
++      browser_context_->GetDefaultStoragePartition());
++  if (!zoom_map)
++    return;
++  // 全量时间范围：`ClearZoomLevels` 只清 per-host 档位（临时缩放按 RenderFrameHost 记，
++  // 不落盘，也不属于「站点缩放」）。默认缩放档保持不变——那是应用设置。
++  zoom_map->ClearZoomLevels(base::Time(), base::Time::Max());
++}
++
+ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
+   v8::Isolate* const isolate = JavascriptEnvironment::GetIsolate();
+ 
+@@ -1892,6 +1903,7 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
+       .SetMethod("setCodeCachePath", &Session::SetCodeCachePath)
+       .SetMethod("clearCodeCaches", &Session::ClearCodeCaches)
+       .SetMethod("clearData", &Session::ClearData)
++      .SetMethod("clearZoomLevels", &Session::ClearZoomLevels)
+       .SetMethod("_registerLocalAIHandler", &Session::RegisterLocalAIHandler)
+       .SetProperty("cookies", &Session::Cookies)
+       .SetProperty("extensions", &Session::Extensions)
+diff --git a/shell/browser/api/electron_api_session.h b/shell/browser/api/electron_api_session.h
+index 0e2cc2e846..faf214cb3f 100644
+--- a/shell/browser/api/electron_api_session.h
++++ b/shell/browser/api/electron_api_session.h
+@@ -172,6 +172,16 @@ class Session final : public gin::Wrappable<Session>,
+   v8::Local<v8::Value> GetPath(v8::Isolate* isolate);
+   void SetCodeCachePath(gin::Arguments* args);
+   v8::Local<v8::Promise> ClearCodeCaches(const gin_helper::Dictionary& options);
++  /**
++   * 清除本 session 默认 StoragePartition 上**全部按 host 记录的页面缩放**。
++   *
++   * 对应 Chromium 的 `content::HostZoomMap::ClearZoomLevels()`（Chrome 用它实现
++   * 「清除浏览数据 → 站点缩放」）。Electron 原先没有暴露它，应用侧的「恢复所有站点缩放」
++   * 只能逐标签 `setZoomLevel`，关掉的站点会一直留在分区 Preferences 里。
++   *
++   * 只清 per-host 档位，不动默认缩放档（那是应用设置，由 `webPreferences.zoomFactor` 提供）。
++   */
++  void ClearZoomLevels();
+   v8::Local<v8::Value> ClearData(gin::Arguments* args);
+   void RegisterLocalAIHandler(gin_helper::ErrorThrower thrower,
+                               v8::Local<v8::Value> val);
