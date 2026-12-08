@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron'
+import { randomBytes } from 'node:crypto'
 import { trace } from './password-trace'
 import {
   shouldProbeFrame,
@@ -46,9 +47,64 @@ import {
  * 必须派发 `input` 与 `change`。
  */
 
-/** 页面侧探针：读表单结构，不判断、不写入。 */
-const PROBE_SCRIPT = `(() => {
+/**
+ * 目标文档的身份令牌（2026-12-08 审计 P1）。
+ *
+ * ## 为什么需要
+ *
+ * 探测是异步的：`probeFrames()` 拿到表单快照后，主进程还要挑凭据、解密，
+ * 再对**同一个 frame** 执行写入。这段窗口里页面完全可能已经导航——
+ * 于是明文会被写进一个**没有经过探测**的新文档。
+ *
+ * ## 绑定方式
+ *
+ * 探测脚本在这个文档上定义一个随机命名的全局（名字与值都由主进程随机生成，
+ * 页面无法预先占位）；写入脚本第一件事就是复核它。文档一旦换掉，令牌随文档消失，
+ * 写入放弃。`origin` 再复核一层：即使令牌被复制到别处，来源也必须与探测时一致。
+ */
+interface DocumentIdentity {
+  readonly tokenName: string
+  readonly tokenValue: string
+  /** 探测时该文档的 `location.origin`（写入侧原样比对）。 */
+  readonly origin: string
+}
+
+function newDocumentIdentity(origin: string): DocumentIdentity {
+  return {
+    tokenName: `__baoFillDocument_${randomBytes(16).toString('hex')}`,
+    tokenValue: randomBytes(16).toString('hex'),
+    origin
+  }
+}
+
+/** 文档标准 origin（`location.origin` 的同一形态）；取不到返回空串。 */
+function documentOriginOf(url: string): string {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 页面侧探针：读表单结构，不判断、不写入。
+ *
+ * 另外把本次探测的**文档身份令牌**写进当前文档，供写入前的复核使用。
+ */
+function buildProbeScript(identity: DocumentIdentity): string {
+  return `(() => {
 ${DEEP_QUERY_SOURCE}
+  try {
+    Object.defineProperty(window, ${JSON.stringify(identity.tokenName)}, {
+      value: ${JSON.stringify(identity.tokenValue)},
+      configurable: false,
+      writable: false,
+      enumerable: false
+    })
+  } catch (e) {
+    // 页面已经占用了这个随机名字（或全局不可定义）：这次探测不可信，放弃。
+    return { documentTokenRejected: true }
+  }
   function snap(el) {
     var s = window.getComputedStyle(el)
     var r = el.getBoundingClientRect()
@@ -89,6 +145,8 @@ ${DEEP_QUERY_SOURCE}
     passwords: passwords.map(snap),
     usernames: candidates.map(snap),
     formText: formText,
+    // 写入前复核目标文档：origin 与令牌都必须与探测时一致。
+    documentOrigin: String(location.origin),
     // 哪个账号框与第一个密码框同作用域：按 DOM 顺序取密码框之前的最后一个候选
     usernameIndex: (() => {
       if (!candidates.length) return -1
@@ -101,16 +159,30 @@ ${DEEP_QUERY_SOURCE}
     })()
   }
 })()`
+}
 
 /**
  * 生成写入指令。
  *
  * 只负责"把值写进去并让框架知道"；**不提交**、不点按钮、不派发 submit。
  * 这一点不可妥协：自动提交等于替用户做了不可撤销的事。
+ *
+ * 第一件事是复核 `identity`：令牌不在（文档已换）或 origin 变了，
+ * 立即返回 `stale`，一个值都不写。
  */
-function buildApplyScript(username: string | null, password: string): string {
+function buildApplyScript(
+  username: string | null,
+  password: string,
+  identity: DocumentIdentity
+): string {
   return `(() => {
 ${DEEP_QUERY_SOURCE}
+  if (window[${JSON.stringify(identity.tokenName)}] !== ${JSON.stringify(identity.tokenValue)}) {
+    return { filled: 0, reason: 'stale' }
+  }
+  if (String(location.origin) !== ${JSON.stringify(identity.origin)}) {
+    return { filled: 0, reason: 'stale' }
+  }
   function usable(input) {
     if (input.disabled || input.readOnly || input.type === 'hidden') return false
     var s = window.getComputedStyle(input)
@@ -176,14 +248,19 @@ interface ProbeResult {
   usernames: (FieldSnapshot & { value: string; placeholder: string; ariaLabel: string; attributeValue: string })[]
   formText: string
   usernameIndex: number
+  /** 该文档的 `location.origin`；写入前用来复核目标身份。 */
+  documentOrigin: string
+  /** 令牌没能写进文档（被占用/不可定义）：这次探测不可信。 */
+  documentTokenRejected?: boolean
 }
 
-/** 一个 frame 及其探测结果。 */
+/** 一个 frame 及其探测结果、绑定的文档身份。 */
 interface FrameHit {
   readonly frame: Electron.WebFrameMain
   readonly url: string
   readonly isMainFrame: boolean
   readonly probe: ProbeResult
+  readonly document: DocumentIdentity
 }
 
 /**
@@ -204,9 +281,12 @@ async function probeFrames(contents: WebContents): Promise<FrameHit[]> {
   } catch {
     // 没有 mainFrame（极早期或已销毁）→ 退回主框架单次执行
     try {
-      const probe = (await contents.executeJavaScript(PROBE_SCRIPT)) as ProbeResult
-      if (probe && Array.isArray(probe.passwords)) {
-        hits.push({ frame: contents.mainFrame, url: '', isMainFrame: true, probe })
+      const url = contents.getURL()
+      const identity = newDocumentIdentity(documentOriginOf(url))
+      const probe = (await contents.executeJavaScript(buildProbeScript(identity))) as ProbeResult
+      if (probe && Array.isArray(probe.passwords) && !probe.documentTokenRejected &&
+          probe.documentOrigin === identity.origin) {
+        hits.push({ frame: contents.mainFrame, url, isMainFrame: true, probe, document: identity })
       }
     } catch { /* 页面走了 */ }
     return hits
@@ -230,12 +310,20 @@ async function probeFrames(contents: WebContents): Promise<FrameHit[]> {
     }
     if (!shouldProbeFrame({ url, isMainFrame })) continue
 
+    const identity = newDocumentIdentity(documentOriginOf(url))
     try {
-      const probe = (await frame.executeJavaScript(PROBE_SCRIPT)) as ProbeResult
+      const probe = (await frame.executeJavaScript(buildProbeScript(identity))) as ProbeResult
       if (!probe || !Array.isArray(probe.passwords)) continue
+      // 令牌写不进去 → 这次探测不能绑定到任何文档，宁可放弃。
+      if (probe.documentTokenRejected) continue
+      // 探测期间发生了导航：结果属于另一个文档，凭据不能绑到它上面。
+      let urlAfter = ''
+      try { urlAfter = frame.url } catch { continue }
+      if (urlAfter !== url) continue
+      if (probe.documentOrigin !== identity.origin) continue
       // 只保留"有密码框"的 frame：绝大多数 frame 是广告/埋点，没必要记
       if (probe.passwords.length === 0) continue
-      hits.push({ frame, url, isMainFrame, probe })
+      hits.push({ frame, url, isMainFrame, probe, document: identity })
     } catch {
       // 该 frame 执行失败（跨进程帧还没就绪 / 已移除）：跳过，不中断其它 frame
     }
@@ -289,7 +377,11 @@ export async function attemptFill(
    * - 第三方登录组件（`accounts.google.com` 之类）自然取不到本站凭据 → 不填；
    * - 同一站点的多个 frame 各自取到同一份凭据 → 填哪个都对。
    *
-   * 归属安全由 `pickCredentialFor()` 的 host 精确匹配保证，不需要"歧义即不填"。
+   * 归属安全由 `pickCredentialFor()` 的**完整来源**匹配保证（scheme + host + 端口，
+   * 跨主机只认显式可信来源），不需要"歧义即不填"。
+   *
+   * 写入前还会用 `hit.document` 复核目标文档身份：探测到写入之间若发生导航，
+   * 令牌随文档消失 → 本次填充放弃（2026-12-08 审计 P1）。
    */
   const candidates = hits
     .map((frameHit) => {
@@ -358,9 +450,16 @@ export async function attemptFill(
   }
 
   try {
+    // 探测与写入之间隔着一次异步 IPC 往返：先确认整个 WebContents 还在，
+    // 再由写入脚本复核**目标文档**的令牌与 origin（见 buildApplyScript）。
+    if (!contents || contents.isDestroyed()) return { outcome: 'stale', filledFields: 0 }
     const result = (await hit.frame.executeJavaScript(
-      buildApplyScript(usernameToWrite, frameCredential.password)
+      buildApplyScript(usernameToWrite, frameCredential.password, hit.document)
     )) as { filled?: number; reason?: string } | undefined
+    if (result?.reason === 'stale') {
+      trace('fill.stale-document', { wc: contents.id, url: hit.url })
+      return { outcome: 'stale', filledFields: 0 }
+    }
     const filledFields = Number(result?.filled) || 0
     if (filledFields === 0) return { outcome: 'no-form', filledFields: 0 }
     return { outcome: 'filled', filledFields }

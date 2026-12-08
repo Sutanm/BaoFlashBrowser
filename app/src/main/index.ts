@@ -21,7 +21,7 @@ import { helloAvailability, helloAvailableNow, helloVerify } from './native-view
 import { createPasswordSavePrompt } from './password-save-prompt'
 import { createFillScheduler } from './password-fill'
 import { buildReadCredentialScript } from './password-fields-script'
-import { vaultHostOf } from '../shared/password-credential'
+import { vaultOriginOf } from '../shared/password-credential'
 import { trace } from './password-trace'
 import { canAutofillOnUrl, isFillable, pickCredentialFor } from '../shared/password-credential'
 import { controllers } from './browser-window/controllers'
@@ -149,8 +149,9 @@ const passwordVault = createPasswordVault({
  * 交给纯逻辑 `pickCredentialFor()` 判，自己只做"解密"这一件有副作用的事。
  *
  * 三道门禁（缺一不填）：
- *   1. `canAutofillOnUrl()`：只有 https 才填（填充比捕获更保守）；
- *   2. `pickCredentialFor()`：host 精确匹配，**不折叠子域**；
+ *   1. `canAutofillOnUrl()`：只有 http(s) 才填（`file:` / 自定义协议没有站点归属）；
+ *   2. `pickCredentialFor()`：**完整来源**（scheme + host + 端口）精确匹配；
+ *      跨主机只认显式登记的可信来源（4399 的 www/ptlogin），不折叠子域；
  *   3. `isFillable()`：解出来的密码非空。
  *
  * 保险库没就绪时直接返回 `undefined`——不填，而不是填个空串进去。
@@ -178,10 +179,10 @@ const passwordFill = createFillScheduler({
     const entry = pickCredentialFor(all, url)
     if (!entry) {
       trace('fill.no-credential', {
-        reason: 'no-matching-host',
+        reason: 'no-matching-origin',
         url,
-        wantedHost: vaultHostOf(url),
-        knownHosts: all.map((item) => item.host).slice(0, 5).join(',')
+        wantedOrigin: vaultOriginOf(url),
+        knownOrigins: all.map((item) => item.origin).slice(0, 5).join(',')
       })
       return undefined
     }
@@ -362,7 +363,7 @@ const passwordCapture = createPasswordCaptureService({
       host: candidate.host,
       username: credentials.username,
       password: credentials.password,
-      // `origin` 从文档 URL 取：保险库用它做协议判定（http 站点不填）
+      // `origin` 从文档 URL 取：保险库按完整来源匹配（http 条目只填 http 页面）
       origin: originOf(candidate.url),
       title: candidate.title ?? ''
     })

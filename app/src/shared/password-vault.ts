@@ -159,7 +159,7 @@ export interface VaultEntryMeta {
   /** 归一化后的 host（去 `www.`、小写）。 */
   readonly host: string
   readonly username: string
-  /** 保存时的完整 origin（用于 `selectFillEntry` 的协议判定）。 */
+  /** 保存时的完整 origin（`pickCredentialFor` 按它做来源精确匹配）。 */
   readonly origin: string
   /** 保存时的页面标题，仅用于展示。 */
   readonly title: string

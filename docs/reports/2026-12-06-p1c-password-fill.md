@@ -139,3 +139,25 @@ node scripts/probe-password-fill.cjs              # PASS 11/11
 
 探针用 esbuild 现场打包 `src/main/password-fill.ts`，验的是产品源码；
 填充不需要真实手势（与捕获不同），所以裸 `BrowserWindow` 足够，不必上完整应用。
+
+## 9. 2026-12-08 审计修复：写入前复核目标文档
+
+**审计发现（P1）**：`attemptFill()` 先异步探测表单（逐个 frame），再挑凭据、解密，
+最后对**同一个 frame** 执行写入。这段窗口里页面完全可能已经导航——凭据会写进一个
+**没有经过探测**的新文档。
+
+**修法（绑定文档身份）**：
+
+1. 探测脚本在**当前文档**上定义一个随机命名的全局令牌（名字与值都由主进程用
+   `randomBytes(16)` 生成，页面无法预先占位），并回传该文档的 `location.origin`；
+2. 主进程记录探测前后 `frame.url` 一致 + 回传 origin 与浏览器 URL 的 origin 一致，
+   不一致就不把这个 frame 当候选（探测期间已导航）；
+3. 写入脚本第一件事是复核令牌与 origin：任一条不成立立即返回 `reason: 'stale'`，
+   **一个值都不写**。导航会换掉文档，令牌随之消失；同文档内的 URL 变化（pushState）
+   不影响令牌，不会误杀 SPA。
+4. `executeJavaScript` 之前的 `contents.isDestroyed()` 与执行异常同样落到 `stale`，
+   由调度器的 `shouldRetryLater` 决定是否重试。
+
+**验收**：`npm run typecheck` 通过；`tests/unit/password-fill.test.ts` 的纯逻辑用例不受影响
+（脚本生成仍在主进程，页面侧无策略）；端到端由 `probe-password-fill.cjs` 与 4399 真机回归覆盖。
+

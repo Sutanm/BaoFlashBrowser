@@ -29,7 +29,7 @@ export interface PasswordSavePrompt {
   readonly host: string
   /** 站点显示的账号（空字符串表示站点只有密码框）。 */
   readonly username: string
-  /** 保存时的完整 origin（用于保险库的协议判定）。 */
+  /** 保存时的完整 origin（`pickCredentialFor` 按它做来源精确匹配）。 */
   readonly origin: string
   /** 页面标题，仅用于提示文案。 */
   readonly title: string
