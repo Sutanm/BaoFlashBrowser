@@ -20,6 +20,7 @@ const ALL = null
 
 /** 用例名（`tests/smoke/<name>.test.cjs`）。 */
 const RULES = [
+  { match: [/^src\/main\/cdp-hub\.ts$/], tests: ['cdp-hub'] },
   {
     // 入口 / 状态投影 / 桥面 / 构建配置：改了它们，任何用例都可能受影响。
     match: [

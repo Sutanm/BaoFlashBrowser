@@ -57,9 +57,10 @@ function isShellPage(page) {
  * 本地样本服务器：`fixtures/` 目录 + 每个用例自带的 HTML 路由。
  * `.swf` 必须以 application/x-shockwave-flash 返回，否则插件不会接管。
  */
-async function startFixtureServer(routes = {}) {
+async function startFixtureServer(routes = {}, onRequest) {
   const root = resolve(__dirname, 'fixtures')
   const server = createServer(async (request, response) => {
+    onRequest?.(request)
     const { pathname } = new URL(request.url ?? '/', 'http://127.0.0.1')
     if (Object.hasOwn(routes, pathname)) {
       response.writeHead(200, { 'Content-Type': MIME_TYPES['.html'] })
@@ -191,12 +192,13 @@ async function waitFor(predicate, { timeout = 30_000, interval = 100, message = 
  * 会漏给后面的文件，所以必须走这里而不是在用例里 set。
  *
  * `options.args` 追加到应用参数之后（模拟命令行带网址：`<exe> <app> <网址>`）。
+ * `options.packaged` 直接启动打包后的可执行文件。
  */
-async function launchApp({ env: extraEnv, args: extraArgs } = {}) {
+async function launchApp({ env: extraEnv, args: extraArgs, packaged = false } = {}) {
   const profilePath = await mkdtemp(join(tmpdir(), 'bao-next-smoke-'))
   const app = await electron.launch({
     executablePath: resolveExecutable(),
-    args: [resolve(__dirname, '../..'), `--user-data-dir=${profilePath}`, ...(extraArgs ?? [])],
+    args: [...(packaged ? [] : [resolve(__dirname, '../..')]), `--user-data-dir=${profilePath}`, ...(extraArgs ?? [])],
     env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
     timeout: 20_000
   })

@@ -156,6 +156,8 @@ test('设置页：Ctrl+, 就地覆盖新标签页，只有设置桥，写入后�
       settings: typeof window.baoSettings,
       read: typeof window.baoSettings?.read,
       write: typeof window.baoSettings?.write,
+      extensionSettings: typeof window.baoExtensionSettings?.setEnabled,
+      extensionToolbar: typeof window.baoExtensions,
       browser: typeof window.baoBrowser,
       overlay: typeof window.baoOverlay,
       windowControl: typeof window.baoWindowControl,
@@ -166,6 +168,8 @@ test('设置页：Ctrl+, 就地覆盖新标签页，只有设置桥，写入后�
       settings: 'object',
       read: 'function',
       write: 'function',
+      extensionSettings: 'function',
+      extensionToolbar: 'undefined',
       browser: 'undefined',
       overlay: 'undefined',
       windowControl: 'undefined',
@@ -305,11 +309,7 @@ test('设置页：Ctrl+, 就地覆盖新标签页，只有设置桥，写入后�
       globalThis.__navMarker = 'still-here'
       return [...document.querySelectorAll('.settings-nav button')].map((el) => el.textContent.trim())
     })()`)
-    // 2026-11-26 按 Edge 的切法重排：只列我们真有内容的项（Edge 的个人资料/密码/默认浏览器/
-    // 辅助功能/重置设置/扩展都没有数据源，不列）。
-    // 2026-12-07 新增「密码」（P2-UI）：该分区有真实内容（保险库状态 + 条目列表），
-    // 所以进这张表是合规的——这张表的语义是"只列真有内容的"，不是"永不新增"。
-    assert.deepEqual(nav, ['外观', '引擎', '隐私、搜索和服务', '启动', '性能', '下载', '密码', '语言', '关于'],
+    assert.deepEqual(nav, ['外观', '引擎', '隐私、搜索和服务', '启动', '性能', '下载', '密码', '扩展', '语言', '关于'],
       '导航项必须逐项有真实内容（不列空分区）')
 
     await inSettings(app, `[...document.querySelectorAll('.settings-nav button')].find((el) => el.textContent.trim() === '关于')?.click()`)

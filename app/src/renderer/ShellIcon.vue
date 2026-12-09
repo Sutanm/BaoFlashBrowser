@@ -9,7 +9,7 @@ defineProps<{
   name: 'lock' | 'chevron' | 'flash' | 'ruffle' | 'check' | 'error' | 'close' | 'gear'
   | 'palette' | 'shield' | 'home' | 'gauge' | 'translate' | 'info'
   | 'star' | 'star-filled' | 'page' | 'open-page' | 'folder' | 'bookmarks' | 'search' | 'history' | 'download' | 'pin' | 'pin-filled' | 'trash' | 'more'
-  | 'zoom'
+  | 'zoom' | 'puzzle'
 }>()
 </script>
 
@@ -21,6 +21,7 @@ defineProps<{
       <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3" />
     </g>
     <path v-else-if="name === 'chevron'" d="m6 9 6 6 6-6" />
+    <path v-else-if="name === 'puzzle'" d="M10 3v2.5a2 2 0 1 0 4 0V3h6v6h-2.5a2 2 0 1 0 0 4H20v7h-7v-2.5a2 2 0 1 0-4 0V20H3v-6h2.5a2 2 0 1 0 0-4H3V3z" />
     <path v-else-if="name === 'flash'" d="m13 2-8 12h6l-1 8 9-12h-6z" />
     <path v-else-if="name === 'ruffle'" d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" />
     <path v-else-if="name === 'check'" d="m5 12 4 4 10-10" />

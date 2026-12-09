@@ -11,6 +11,7 @@ import {
 import type { BookmarkNode } from '../shared/bookmarks'
 import { EMPTY_DOWNLOAD_TOOLBAR } from '../shared/downloads'
 import type { DownloadToolbarState } from '../shared/downloads'
+import type { ExtensionStatus } from '../shared/extensions'
 import { engineLabels, engineSourceLabels } from '../shared/engine'
 import { OMNIBOX_LIMIT } from '../shared/omnibox'
 import type { OmniboxScope, OmniboxSuggestion } from '../shared/omnibox'
@@ -27,6 +28,14 @@ import { dragShift, insertionIndex } from './tab-drag'
 import type { TabMetrics } from './tab-drag'
 
 const DRAG_THRESHOLD = 6
+const extension = ref<ExtensionStatus>()
+let detachExtensions: (() => void) | undefined
+async function openViolentmonkey(event: MouseEvent): Promise<void> {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  if (!await window.baoExtensions.open({ right: rect.right, bottom: rect.bottom })) {
+    showToast(t('无法打开 Violentmonkey 脚本管理。'))
+  }
+}
 /** 落位动画的 `id`：下次按下时要能找到并收尾（见 `startTabDrag`）。 */
 const TAB_SETTLE_ANIMATION = 'tab-settle'
 
@@ -1326,11 +1335,14 @@ onMounted(() => {
   void window.baoDownloads.toolbar().then((state) => {
     if (!receivedDownloadToolbar) downloadToolbar.value = state
   }).catch(() => {})
+  detachExtensions = window.baoExtensions.subscribe((status) => { extension.value = status })
+  void window.baoExtensions.status().then((status) => { extension.value ??= status }).catch(() => {})
   document.addEventListener('pointerdown', onShellPointerDown, true)
   window.addEventListener('resize', onShellResize)
 })
 onBeforeUnmount(() => {
   detachOverlay?.()
+  detachExtensions?.()
   clearTimeout(downloadNoticeTimer)
   clearToast()
   barObserver?.disconnect()
@@ -2235,6 +2247,12 @@ onBeforeUnmount(() => {
         <span v-if="downloadToolbar.completed" class="download-complete-badge" aria-hidden="true">
           <ShellIcon name="check" />
         </span>
+      </button>
+      <button v-if="extension?.enabled" type="button" class="icon-button"
+        :aria-label="t('Violentmonkey 脚本管理')" :title="t('Violentmonkey 脚本管理')"
+        @click="openViolentmonkey">
+        <img v-if="extension.icon" :src="extension.icon" alt="" width="18" height="18" />
+        <ShellIcon v-else name="puzzle" />
       </button>
       <!-- 引擎按钮：与齿轮同一尺寸/同一套 hover，图标表示当前引擎，点击展开飞窗。
            内部页禁用（灰）而不是隐藏——隐藏会让工具栏宽度随标签来回变。 -->

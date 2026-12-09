@@ -1,4 +1,11 @@
 {
+  "扩展": "Extensions",
+  "启用 Violentmonkey": "Enable Violentmonkey",
+  "允许 Violentmonkey 在匹配的网页上运行用户脚本，并在工具栏显示管理入口。": "Allow Violentmonkey to run user scripts on matching pages and show its dashboard button on the toolbar.",
+  "当前内核不支持启用此扩展。": "This runtime does not support enabling this extension.",
+  "无法更改扩展状态。": "Could not change the extension state.",
+  "Violentmonkey 脚本管理": "Violentmonkey script management",
+  "无法打开 Violentmonkey 脚本管理。": "Could not open Violentmonkey script management.",
   "内部页没有可切换的站点引擎": "Engine switching is unavailable on this internal page",
   "正在切换到 {0}…": "Switching to {0}…",
   "渲染引擎：{0}": "Rendering engine: {0}",

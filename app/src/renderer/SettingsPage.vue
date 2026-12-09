@@ -9,6 +9,7 @@ import type { SanitizedSetting, SessionStartupMode, SettingsSnapshot, ThemeMode 
 import { BOOKMARK_BAR_MODES } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
 import type { FlashPluginState } from '../shared/settings'
+import type { ExtensionStatus } from '../shared/extensions'
 import { DEFAULT_SEARCH_ENGINE, SEARCH_ENGINES, searchEngineLabels } from '../shared/search'
 import type { SearchEngine } from '../shared/search'
 import { ZOOM_FACTORS, zoomFactorLabel } from '../shared/zoom'
@@ -16,6 +17,7 @@ import type { BrowserEngine } from '../shared/engine'
 import { engineLabels } from '../shared/engine'
 import ShellIcon from './ShellIcon.vue'
 import PasswordsPanel from './PasswordsPanel.vue'
+import violentmonkeyIcon from '../../vendor/violentmonkey/icon48.png'
 import { applyShellTheme } from './theme'
 import './overlay-panel.css'
 
@@ -77,11 +79,38 @@ const sections = [
   { id: 'performance', label: '性能', icon: 'gauge', group: 2 },
   { id: 'downloads', label: '下载', icon: 'download', group: 2 },
   { id: 'passwords', label: '密码', icon: 'lock', group: 2 },
+  { id: 'extensions', label: '扩展', icon: 'puzzle', group: 2 },
   { id: 'language', label: '语言', icon: 'translate', group: 3 },
   { id: 'about', label: '关于', icon: 'info', group: 3 }
 ] as const
 type SettingsSection = (typeof sections)[number]['id']
 const section = ref<SettingsSection>('appearance')
+const extension = ref<ExtensionStatus>()
+const extensionBusy = ref(false)
+const extensionError = ref('')
+
+async function readExtension(): Promise<void> {
+  extension.value = await window.baoExtensionSettings.status()
+}
+
+async function toggleViolentmonkey(): Promise<void> {
+  if (!extension.value?.supported || extensionBusy.value) return
+  extensionBusy.value = true
+  extensionError.value = ''
+  try {
+    const result = await window.baoExtensionSettings.setEnabled(!extension.value.enabled)
+    if (result === 'unavailable') extensionError.value = '无法更改扩展状态。'
+    await readExtension()
+  } catch {
+    extensionError.value = '无法更改扩展状态。'
+  } finally {
+    extensionBusy.value = false
+  }
+}
+
+watch(section, (value) => {
+  if (value === 'extensions') void readExtension().catch(() => { extensionError.value = '无法更改扩展状态。' })
+})
 
 /** 按 `group` 切成视觉组（空行由模板里的 `.nav-gap` 画）。 */
 const navGroups = sections.reduce<Array<Array<(typeof sections)[number]>>>((groups, item) => {
@@ -1152,6 +1181,30 @@ function goFlashSection(): void {
         </div>
       </section>
 
+      <section class="setting-section" :hidden="section !== 'extensions'" aria-labelledby="extensions-title">
+        <header class="section-heading">
+          <h2 id="extensions-title">{{ t('扩展') }}</h2>
+        </header>
+        <div class="setting-card">
+          <div class="toggle-row">
+            <div class="extension-identity">
+              <img :src="violentmonkeyIcon" class="extension-icon" alt="" width="32" height="32">
+              <div class="preference-copy">
+                <h3>Violentmonkey</h3>
+                <p id="violentmonkey-description" v-if="extension && !extension.supported">{{ t('当前内核不支持启用此扩展。') }}</p>
+                <p id="violentmonkey-description" v-else>{{ t('允许 Violentmonkey 在匹配的网页上运行用户脚本，并在工具栏显示管理入口。') }}</p>
+              </div>
+            </div>
+            <button type="button" class="toggle" role="switch"
+              :aria-label="t('启用 Violentmonkey')" :aria-checked="extension?.enabled ?? false"
+              aria-describedby="violentmonkey-description"
+              :disabled="!extension?.supported || extensionBusy" @click="toggleViolentmonkey">
+              <span class="toggle-knob" aria-hidden="true"></span>
+            </button>
+          </div>
+          <p v-if="extensionError" class="error" role="status">{{ t(extensionError) }}</p>
+        </div>
+      </section>
       <p v-if="error" class="error" role="status">{{ error }}</p>
       <section class="setting-section" :hidden="section !== 'passwords'" aria-labelledby="passwords-title">
         <header class="section-heading">
@@ -1167,6 +1220,8 @@ function goFlashSection(): void {
 
 <style>
 .download-directory { min-width: 0; overflow-wrap: anywhere; }
+.extension-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.extension-icon { flex: none; object-fit: contain; }
 .download-setting-actions { display: flex; flex: none; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 :root {
   color-scheme: light;

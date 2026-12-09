@@ -1,0 +1,212 @@
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.h b/shell/browser/extensions/electron_extensions_browser_api_provider.h
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.h
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.h
+@@ -4,6 +4,8 @@
+ 
+ #ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSIONS_BROWSER_API_PROVIDER_H_
+ #define ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSIONS_BROWSER_API_PROVIDER_H_
++
++#include <optional>
+ 
+ #include "extensions/browser/extensions_browser_api_provider.h"
+ 
+@@ -23,6 +25,9 @@
+   static bool RegisterBrowserWindow(content::BrowserContext* context,
+                                     int window_id);
+ 
++  static bool SetActiveBrowserTab(content::BrowserContext* context, int tab_id);
++  static std::optional<int> GetActiveBrowserTab(content::BrowserContext* context);
++
+   static void DispatchNavigationCommitted(content::NavigationHandle* navigation,
+                                           int tab_id);
+ 
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.cc b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.cc
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+@@ -40,6 +40,7 @@
+ #include "extensions/common/file_util.h"
+ #include "extensions/common/mojom/event_dispatcher.mojom.h"
+ #include "extensions/common/permissions/permissions_data.h"
++#include "shell/browser/api/electron_api_web_contents.h"
+ #include "shell/browser/electron_browser_client.h"
+ #include "shell/browser/extensions/api/extension_action/extension_action_api.h"
+ #include "shell/browser/extensions/api/generated_api_registration.h"
+@@ -62,6 +63,7 @@
+ 
+ struct BrowserWindows : base::SupportsUserData::Data {
+   std::vector<base::WeakPtr<electron::NativeWindow>> windows;
++  std::optional<int> active_tab;
+ };
+ 
+ BrowserWindows* GetBrowserWindows(content::BrowserContext* context) {
+@@ -89,6 +91,32 @@
+       .Set("width", bounds.width())
+       .Set("height", bounds.height());
+ }
++
++class ElectronWindowsGetCurrentFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("windows.getCurrent", WINDOWS_GETCURRENT)
++
++ private:
++  ~ElectronWindowsGetCurrentFunction() override = default;
++
++  ResponseAction Run() override {
++    auto* registry = GetBrowserWindows(browser_context());
++    const electron::NativeWindow* current = nullptr;
++    if (registry) {
++      for (const auto& window : registry->windows) {
++        if (!window || window->IsClosed())
++          continue;
++        if (!current || window->IsFocused())
++          current = window.get();
++        if (window->IsFocused())
++          break;
++      }
++    }
++    if (!current)
++      return RespondNow(Error("No current browser window."));
++    return RespondNow(WithArguments(DescribeBrowserWindow(*current)));
++  }
++};
+ 
+ class ElectronWindowsGetAllFunction : public ExtensionFunction {
+  public:
+@@ -480,6 +508,31 @@
+ }
+ 
+ // static
++bool ElectronExtensionsBrowserAPIProvider::SetActiveBrowserTab(
++    content::BrowserContext* context, int tab_id) {
++  auto* registry = GetBrowserWindows(context);
++  if (!registry)
++    return false;
++  if (tab_id != -1) {
++    const auto* tab = electron::api::WebContents::FromID(tab_id);
++    if (!tab || !tab->web_contents() ||
++        tab->web_contents()->GetBrowserContext() != context) {
++      return false;
++    }
++  }
++  registry->active_tab = tab_id;
++  return true;
++}
++
++// static
++std::optional<int> ElectronExtensionsBrowserAPIProvider::GetActiveBrowserTab(
++    content::BrowserContext* context) {
++  if (const auto* registry = GetBrowserWindows(context))
++    return registry->active_tab;
++  return std::nullopt;
++}
++
++// static
+ void ElectronExtensionsBrowserAPIProvider::DispatchNavigationCommitted(
+     content::NavigationHandle* navigation,
+     int tab_id) {
+@@ -572,6 +625,7 @@
+   // Generated APIs from Electron.
+   api::ElectronGeneratedFunctionRegistry::RegisterAll(registry);
+   registry->RegisterFunction<ElectronWindowsGetAllFunction>();
++  registry->RegisterFunction<ElectronWindowsGetCurrentFunction>();
+   registry->RegisterFunction<ElectronNotificationsCreateFunction>();
+   registry->RegisterFunction<ElectronNotificationsClearFunction>();
+ 
+diff --git a/shell/browser/api/electron_api_extensions.h b/shell/browser/api/electron_api_extensions.h
+--- a/shell/browser/api/electron_api_extensions.h
++++ b/shell/browser/api/electron_api_extensions.h
+@@ -41,6 +41,7 @@
+   void RemoveExtension(const std::string& extension_id);
+   bool SetUserScriptsAllowed(const std::string& extension_id, bool allowed);
+   bool RegisterBrowserWindow(int window_id);
++  bool SetActiveBrowserTab(int tab_id);
+   v8::Local<v8::Value> GetExtension(v8::Isolate* isolate,
+                                     const std::string& extension_id);
+   v8::Local<v8::Value> GetAllExtensions(v8::Isolate* isolate);
+diff --git a/shell/browser/api/electron_api_extensions.cc b/shell/browser/api/electron_api_extensions.cc
+--- a/shell/browser/api/electron_api_extensions.cc
++++ b/shell/browser/api/electron_api_extensions.cc
+@@ -102,6 +102,11 @@
+   extension_system->RemoveExtension(extension_id);
+ }
+ 
++bool Extensions::SetActiveBrowserTab(int tab_id) {
++  return extensions::ElectronExtensionsBrowserAPIProvider::SetActiveBrowserTab(
++      browser_context(), tab_id);
++}
++
+ bool Extensions::RegisterBrowserWindow(int window_id) {
+   return extensions::ElectronExtensionsBrowserAPIProvider::RegisterBrowserWindow(
+       browser_context(), window_id);
+@@ -181,6 +186,7 @@
+       .SetMethod("removeExtension", &Extensions::RemoveExtension)
+       .SetMethod("setUserScriptsAllowed", &Extensions::SetUserScriptsAllowed)
+       .SetMethod("registerBrowserWindow", &Extensions::RegisterBrowserWindow)
++      .SetMethod("setActiveBrowserTab", &Extensions::SetActiveBrowserTab)
+       .SetMethod("getExtension", &Extensions::GetExtension)
+       .SetMethod("getAllExtensions", &Extensions::GetAllExtensions);
+ }
+diff --git a/shell/browser/extensions/api/tabs/tabs_api.cc b/shell/browser/extensions/api/tabs/tabs_api.cc
+--- a/shell/browser/extensions/api/tabs/tabs_api.cc
++++ b/shell/browser/extensions/api/tabs/tabs_api.cc
+@@ -27,6 +27,7 @@
+ #include "extensions/common/permissions/permissions_data.h"
+ #include "extensions/common/switches.h"
+ #include "shell/browser/api/electron_api_web_contents.h"
++#include "shell/browser/extensions/electron_extensions_browser_api_provider.h"
+ #include "shell/browser/extensions/electron_extension_tab_util.h"
+ #include "shell/browser/native_window.h"
+ #include "shell/browser/web_contents_zoom_controller.h"
+@@ -282,6 +283,7 @@
+ 
+   // Filter out webContents that don't belong to the current browser context.
+   auto* bc = browser_context();
++  const auto active_tab = ElectronExtensionsBrowserAPIProvider::GetActiveBrowserTab(bc);
+   auto all_contents = electron::api::WebContents::GetWebContentsList();
+   all_contents.remove_if([&bc](electron::api::WebContents* wc) {
+     return (bc != wc->web_contents()->GetBrowserContext());
+@@ -302,7 +304,9 @@
+       continue;
+ 
+     // Match webContents active status.
+-    if (!MatchesBool(params->query_info.active, contents->IsFocused()))
++    const bool active = active_tab ? contents->ID() == *active_tab
++                                   : contents->IsFocused();
++    if (!MatchesBool(params->query_info.active, active))
+       continue;
+ 
+     const GURL& committed_url = wc->GetLastCommittedURL();
+@@ -330,7 +334,7 @@
+       tab.title = base::UTF16ToUTF8(wc->GetTitle());
+       tab.url = committed_url.spec();
+     }
+-    tab.active = contents->IsFocused();
++    tab.active = active;
+     tab.audible = contents->IsCurrentlyAudible();
+     tab.muted_info = CreateMutedInfo(wc);
+     // TODO: Add proper support for split views
+diff --git a/shell/common/extensions/api/windows.json b/shell/common/extensions/api/windows.json
+--- a/shell/common/extensions/api/windows.json
++++ b/shell/common/extensions/api/windows.json
+@@ -41,6 +41,21 @@
+       }
+     ],
+     "functions": [
++      {
++        "name": "getCurrent",
++        "type": "function",
++        "nocompile": true,
++        "parameters": [],
++        "returns_async": {
++          "name": "callback",
++          "parameters": [
++            {
++              "name": "window",
++              "$ref": "Window"
++            }
++          ]
++        }
++      },
+       {
+         "name": "getAll",
+         "type": "function",

@@ -198,3 +198,18 @@ contextBridge.exposeInMainWorld('baoOverlay', overlay)
 contextBridge.exposeInMainWorld('baoHistory', history)
 contextBridge.exposeInMainWorld('baoOmnibox', omnibox)
 contextBridge.exposeInMainWorld('baoDownloads', downloads)
+import type { ExtensionToolbarBridge, extensionChannels } from '../shared/extensions'
+// Keep the sandboxed preload self-contained.
+const shellExtensionChannels = {
+  status: 'extensions:status', open: 'extensions:violentmonkey-open', changed: 'extensions:changed'
+} satisfies Pick<typeof extensionChannels, 'status' | 'open' | 'changed'>
+const extensions: ExtensionToolbarBridge = {
+  status: () => ipcRenderer.invoke(shellExtensionChannels.status),
+  open: (anchor) => ipcRenderer.invoke(shellExtensionChannels.open, anchor),
+  subscribe(listener) {
+    const relay: Parameters<typeof ipcRenderer.on>[1] = (_event, status) => listener(status)
+    ipcRenderer.on(shellExtensionChannels.changed, relay)
+    return () => ipcRenderer.removeListener(shellExtensionChannels.changed, relay)
+  }
+}
+contextBridge.exposeInMainWorld('baoExtensions', extensions)

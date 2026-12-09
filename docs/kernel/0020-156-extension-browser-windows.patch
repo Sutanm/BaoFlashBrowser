@@ -1,0 +1,343 @@
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.cc b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.cc
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+@@ -4,11 +4,18 @@
+ 
+ #include "shell/browser/extensions/electron_extensions_browser_api_provider.h"
+ 
++#include <algorithm>
++#include <memory>
+ #include <string>
++#include <vector>
+ 
+ #include "base/strings/strcat.h"
++#include "base/supports_user_data.h"
++#include "base/values.h"
++#include "content/public/browser/browser_context.h"
+ #include "chrome/browser/extensions/api/module/module.h"
+ #include "extensions/browser/api/i18n/i18n_api.h"
++#include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/extension_function_histogram_value.h"
+ #include "extensions/browser/extension_function_registry.h"
+@@ -17,10 +24,79 @@
+ #include "shell/browser/extensions/api/extension_action/extension_action_api.h"
+ #include "shell/browser/extensions/api/generated_api_registration.h"
+ #include "shell/browser/extensions/api/tabs/tabs_api.h"
++#include "shell/browser/native_window.h"
++#include "shell/browser/window_list.h"
++#include "ui/base/ui_base_types.h"
+ 
+ namespace extensions {
+ 
+ namespace {
++
++constexpr char kBrowserWindows[] = "electron.extension_browser_windows";
++
++struct BrowserWindows : base::SupportsUserData::Data {
++  std::vector<base::WeakPtr<electron::NativeWindow>> windows;
++};
++
++BrowserWindows* GetBrowserWindows(content::BrowserContext* context) {
++  return static_cast<BrowserWindows*>(context->GetUserData(kBrowserWindows));
++}
++
++base::DictValue DescribeBrowserWindow(const electron::NativeWindow& window) {
++  const auto bounds = window.GetBounds();
++  const char* state = "normal";
++  if (window.IsFullscreen())
++    state = "fullscreen";
++  else if (window.IsMinimized())
++    state = "minimized";
++  else if (window.IsMaximized())
++    state = "maximized";
++  return base::DictValue()
++      .Set("id", window.base_window_id())
++      .Set("type", "normal")
++      .Set("state", state)
++      .Set("focused", window.IsFocused())
++      .Set("incognito", false)
++      .Set("alwaysOnTop", window.GetZOrderLevel() != ui::ZOrderLevel::kNormal)
++      .Set("left", bounds.x())
++      .Set("top", bounds.y())
++      .Set("width", bounds.width())
++      .Set("height", bounds.height());
++}
++
++class ElectronWindowsGetAllFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("windows.getAll", WINDOWS_GETALL)
++
++ private:
++  ~ElectronWindowsGetAllFunction() override = default;
++
++  ResponseAction Run() override {
++    base::ListValue windows;
++    if (!args().empty() && !args()[0].is_none()) {
++      EXTENSION_FUNCTION_VALIDATE(args()[0].is_dict());
++      const auto& options = args()[0].GetDict();
++      if (options.FindBool("populate").value_or(false))
++        return RespondNow(Error("windows.getAll does not support populate in Electron"));
++      if (const auto* types = options.FindList("windowTypes")) {
++        bool includes_normal = false;
++        for (const auto& type : *types) {
++          if (type.is_string() && type.GetString() == "normal")
++            includes_normal = true;
++        }
++        if (!includes_normal)
++          return RespondNow(WithArguments(std::move(windows)));
++      }
++    }
++    if (auto* registry = GetBrowserWindows(browser_context())) {
++      std::erase_if(registry->windows,
++                    [](const auto& window) { return !window || window->IsClosed(); });
++      for (const auto& window : registry->windows)
++        windows.Append(DescribeBrowserWindow(*window));
++    }
++    return RespondNow(WithArguments(std::move(windows)));
++  }
++};
+ 
+ // An ExtensionFunction that always fails. Used to replace core-registered
+ // functions for APIs that Electron does not support.
+@@ -89,6 +165,41 @@
+       (extension()->creation_flags() & Extension::ALLOW_FILE_ACCESS) != 0));
+ }
+ 
++// static
++bool ElectronExtensionsBrowserAPIProvider::RegisterBrowserWindow(
++    content::BrowserContext* context,
++    int window_id) {
++  if (context->IsOffTheRecord())
++    return false;
++
++  for (auto* window : electron::WindowList::GetWindows()) {
++    if (window->base_window_id() != window_id || window->IsClosed())
++      continue;
++    auto* registry = GetBrowserWindows(context);
++    if (!registry) {
++      auto data = std::make_unique<BrowserWindows>();
++      registry = data.get();
++      context->SetUserData(kBrowserWindows, std::move(data));
++    }
++    std::erase_if(registry->windows,
++                  [](const auto& entry) { return !entry || entry->IsClosed(); });
++    for (const auto& entry : registry->windows) {
++      if (entry.get() == window)
++        return true;
++    }
++    registry->windows.push_back(window->GetWeakPtr());
++    if (auto* router = EventRouter::Get(context)) {
++      base::ListValue args;
++      args.Append(DescribeBrowserWindow(*window));
++      router->BroadcastEvent(std::make_unique<Event>(
++          events::WINDOWS_ON_CREATED, "windows.onCreated", std::move(args),
++          context));
++    }
++    return true;
++  }
++  return false;
++}
++
+ ElectronExtensionsBrowserAPIProvider::ElectronExtensionsBrowserAPIProvider() =
+     default;
+ ElectronExtensionsBrowserAPIProvider::~ElectronExtensionsBrowserAPIProvider() =
+@@ -98,6 +209,7 @@
+     ExtensionFunctionRegistry* registry) {
+   // Generated APIs from Electron.
+   api::ElectronGeneratedFunctionRegistry::RegisterAll(registry);
++  registry->RegisterFunction<ElectronWindowsGetAllFunction>();
+ 
+   // This provider is added after CoreExtensionsBrowserAPIProvider, so this
+   // replaces the core registrations.
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.h b/shell/browser/extensions/electron_extensions_browser_api_provider.h
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.h
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.h
+@@ -7,6 +7,10 @@
+ 
+ #include "extensions/browser/extensions_browser_api_provider.h"
+ 
++namespace content {
++class BrowserContext;
++}
++
+ namespace extensions {
+ 
+ class ElectronExtensionsBrowserAPIProvider
+@@ -14,6 +18,9 @@
+  public:
+   ElectronExtensionsBrowserAPIProvider();
+   ~ElectronExtensionsBrowserAPIProvider() override;
++
++  static bool RegisterBrowserWindow(content::BrowserContext* context,
++                                    int window_id);
+ 
+   // disable copy
+   ElectronExtensionsBrowserAPIProvider(
+diff --git a/shell/browser/api/electron_api_extensions.cc b/shell/browser/api/electron_api_extensions.cc
+--- a/shell/browser/api/electron_api_extensions.cc
++++ b/shell/browser/api/electron_api_extensions.cc
+@@ -13,6 +13,7 @@
+ #include "gin/object_template_builder.h"
+ #include "shell/browser/electron_browser_context.h"
+ #include "shell/browser/extensions/electron_extension_system.h"
++#include "shell/browser/extensions/electron_extensions_browser_api_provider.h"
+ #include "shell/browser/javascript_environment.h"
+ #include "shell/common/gin_converters/extension_converter.h"
+ #include "shell/common/gin_converters/file_path_converter.h"
+@@ -101,6 +102,11 @@
+   extension_system->RemoveExtension(extension_id);
+ }
+ 
++bool Extensions::RegisterBrowserWindow(int window_id) {
++  return extensions::ElectronExtensionsBrowserAPIProvider::RegisterBrowserWindow(
++      browser_context(), window_id);
++}
++
+ bool Extensions::SetUserScriptsAllowed(const std::string& extension_id,
+                                        bool allowed) {
+   if (browser_context()->IsOffTheRecord())
+@@ -174,6 +180,7 @@
+       .SetMethod("loadExtension", &Extensions::LoadExtension)
+       .SetMethod("removeExtension", &Extensions::RemoveExtension)
+       .SetMethod("setUserScriptsAllowed", &Extensions::SetUserScriptsAllowed)
++      .SetMethod("registerBrowserWindow", &Extensions::RegisterBrowserWindow)
+       .SetMethod("getExtension", &Extensions::GetExtension)
+       .SetMethod("getAllExtensions", &Extensions::GetAllExtensions);
+ }
+diff --git a/shell/browser/api/electron_api_extensions.h b/shell/browser/api/electron_api_extensions.h
+--- a/shell/browser/api/electron_api_extensions.h
++++ b/shell/browser/api/electron_api_extensions.h
+@@ -40,6 +40,7 @@
+                                        gin::Arguments* args);
+   void RemoveExtension(const std::string& extension_id);
+   bool SetUserScriptsAllowed(const std::string& extension_id, bool allowed);
++  bool RegisterBrowserWindow(int window_id);
+   v8::Local<v8::Value> GetExtension(v8::Isolate* isolate,
+                                     const std::string& extension_id);
+   v8::Local<v8::Value> GetAllExtensions(v8::Isolate* isolate);
+diff --git a/shell/common/extensions/api/BUILD.gn b/shell/common/extensions/api/BUILD.gn
+--- a/shell/common/extensions/api/BUILD.gn
++++ b/shell/common/extensions/api/BUILD.gn
+@@ -40,6 +40,7 @@
+     "action.json",
+     "browser_action.json",
+     "extension.json",
++    "windows.json",
+     "resources_private.idl",
+     "tabs.json",
+   ]
+diff --git a/shell/common/extensions/api/_api_features.json b/shell/common/extensions/api/_api_features.json
+--- a/shell/common/extensions/api/_api_features.json
++++ b/shell/common/extensions/api/_api_features.json
+@@ -13,6 +13,10 @@
+ {
+   "action": {
+     "dependencies": ["manifest:action"],
++    "contexts": ["privileged_extension"]
++  },
++  "windows": {
++    "dependencies": ["api:tabs"],
+     "contexts": ["privileged_extension"]
+   },
+   "extension": {
+diff --git a/shell/common/extensions/api/windows.json b/shell/common/extensions/api/windows.json
+new file mode 100644
+--- /dev/null
++++ b/shell/common/extensions/api/windows.json
+@@ -0,0 +1,95 @@
++[
++  {
++    "namespace": "windows",
++    "description": "Query the browser windows registered for the extension session.",
++    "types": [
++      {
++        "id": "Window",
++        "type": "object",
++        "properties": {
++          "id": {
++            "type": "integer"
++          },
++          "type": {
++            "type": "string"
++          },
++          "state": {
++            "type": "string"
++          },
++          "focused": {
++            "type": "boolean"
++          },
++          "incognito": {
++            "type": "boolean"
++          },
++          "alwaysOnTop": {
++            "type": "boolean"
++          },
++          "left": {
++            "type": "integer"
++          },
++          "top": {
++            "type": "integer"
++          },
++          "width": {
++            "type": "integer"
++          },
++          "height": {
++            "type": "integer"
++          }
++        }
++      }
++    ],
++    "functions": [
++      {
++        "name": "getAll",
++        "type": "function",
++        "nocompile": true,
++        "parameters": [
++          {
++            "name": "getInfo",
++            "type": "object",
++            "optional": true,
++            "properties": {
++              "populate": {
++                "type": "boolean",
++                "optional": true
++              },
++              "windowTypes": {
++                "type": "array",
++                "items": {
++                  "type": "string"
++                },
++                "optional": true
++              }
++            }
++          }
++        ],
++        "returns_async": {
++          "name": "callback",
++          "parameters": [
++            {
++              "name": "windows",
++              "type": "array",
++              "items": {
++                "$ref": "Window"
++              }
++            }
++          ]
++        }
++      }
++    ],
++    "events": [
++      {
++        "name": "onCreated",
++        "type": "function",
++        "parameters": [
++          {
++            "name": "window",
++            "$ref": "Window"
++          }
++        ]
++      }
++    ]
++  }
++]

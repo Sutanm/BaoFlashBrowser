@@ -1,7 +1,7 @@
 import { session } from 'electron'
 import { trimReferer } from '../shared/referer'
 import { isWebAddress } from './address'
-import { BROKER_REFERER_HEADER, readBrokerRefererMarker } from './broker-token'
+import { BROKER_REFERER_HEADER, readBrokerRefererMarker, supportsBrokerRequestReferrer } from './broker-token'
 import { trackDownload } from './downloads'
 import type { Session } from 'electron'
 
@@ -96,7 +96,7 @@ function allowPageDownloads(target: Session): Session {
  * 同源策略（内网设备、公共接口可读）。
  */
 /**
- * 把 broker 打的 `X-Bao-Referer` 标记还原成真正的 `Referer`。
+ * 在旧内核上把 broker 打的 `X-Bao-Referer` 标记还原成真正的 `Referer`。
  *
  * Chromium 不接受在 `net.request`/`net.fetch` 的 header 里直接设 `Referer`
  * （会以 `ERR_BLOCKED_BY_CLIENT` 拒绝），只能在 `onBeforeSendHeaders` 里改。
@@ -106,6 +106,7 @@ function allowPageDownloads(target: Session): Session {
  * （见 `broker-token.ts`）：令牌不匹配时**只剥离标记**、不改 Referer，页面无法伪造。
  */
 function restoreBrokerReferer(target: Session): Session {
+  if (supportsBrokerRequestReferrer) return target
   target.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
     const headers: Record<string, string> = { ...details.requestHeaders }
     const key = BROKER_REFERER_HEADER.toLowerCase()

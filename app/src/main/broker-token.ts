@@ -1,10 +1,14 @@
 import { randomBytes } from 'node:crypto'
+import { net } from 'electron'
+
+export const supportsBrokerRequestReferrer =
+  (net as typeof net & { supportsRequestReferrer?: boolean }).supportsRequestReferrer === true
 
 /**
  * broker 请求头的私有标记令牌（架构 §3 引擎「站点兼容规则」）。
  *
- * Chromium 不接受在 `net.request` 的 header 里直接设 `Referer`（会以
- * `ERR_BLOCKED_BY_CLIENT` 拒绝），只能在 `webRequest.onBeforeSendHeaders` 里还原。
+ * 尚未支持单次请求 referrer 选项的内核通过
+ * `webRequest.onBeforeSendHeaders` 还原 `Referer`。
  * 但 `onBeforeSendHeaders` 是**整个页面会话**级别的：如果页面脚本自己写
  * `X-Bao-Referer`，也会被还原成 `Referer`，等于让页面伪造任意 Referer。
  *

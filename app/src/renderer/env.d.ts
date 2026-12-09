@@ -5,6 +5,7 @@ import type { HistoryBridge } from '../shared/history'
 import type { OmniboxBridge } from '../shared/omnibox'
 import type { DownloadsBridge } from '../shared/downloads'
 import type { Locale } from '../shared/settings'
+import type { ExtensionToolbarBridge } from '../shared/extensions'
 
 declare global {
   interface Window {
@@ -15,6 +16,7 @@ declare global {
     readonly baoHistory: HistoryBridge
     readonly baoOmnibox: OmniboxBridge
     readonly baoDownloads: DownloadsBridge
+    readonly baoExtensions: ExtensionToolbarBridge
     readonly baoLocale?: { subscribe(listener: (locale: Locale) => void): () => void }
   }
 }

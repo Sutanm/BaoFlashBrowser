@@ -13,6 +13,8 @@ import { isPageView } from '../page-views'
 const passwordJsonpChannel = 'password:jsonp-candidate'
 import { translate } from '../../shared/i18n'
 import { settingsChannels } from '../../shared/settings'
+import { extensionChannels } from '../../shared/extensions'
+import { extensionStatus, registerViolentmonkeyViewIpc, setViolentmonkeyEnabled } from '../violentmonkey'
 import { ntpChannels } from '../../shared/ntp'
 import type { NtpCommand } from '../../shared/ntp'
 import { favoritesChannels } from '../../shared/favorites'
@@ -53,6 +55,32 @@ function controllerFor(event: IpcMainInvokeEvent): WindowController | undefined 
 export function registerBrowserIpc(): void {
   if (registered) return
   registered = true
+  const shellSender = (event: IpcMainInvokeEvent) =>
+    controllers.has(event.sender.id) && event.senderFrame === event.sender.mainFrame
+  ipcMain.handle(extensionChannels.status, (event) => {
+    if (shellSender(event) || controllerFor(event)?.internalSender(event)) return extensionStatus()
+  })
+  registerViolentmonkeyViewIpc()
+  ipcMain.handle(extensionChannels.open, (event, anchor: unknown) => {
+    if (!shellSender(event) || !anchor || typeof anchor !== 'object' ||
+        !('right' in anchor) || !('bottom' in anchor) ||
+        typeof anchor.right !== 'number' || typeof anchor.bottom !== 'number' ||
+        !Number.isFinite(anchor.right) || !Number.isFinite(anchor.bottom)) return false
+    return controllers.get(event.sender.id)?.toggleExtensionPopup({ right: anchor.right, bottom: anchor.bottom }) ?? false
+  })
+  ipcMain.handle(extensionChannels.setEnabled, async (event, enabled: unknown) => {
+    const controller = controllerFor(event)
+    if (typeof enabled !== 'boolean' || !controller?.internalSender(event)) return 'unavailable'
+    const result = await setViolentmonkeyEnabled(enabled, () =>
+      !event.sender.isDestroyed() && controller.internalSender(event))
+    if (result === 'changed') {
+      const status = extensionStatus()
+      for (const entry of controllers.values()) {
+        if (entry.isAlive()) entry.window.webContents.send(extensionChannels.changed, status)
+      }
+    }
+    return result
+  })
   /**
    * 心跳回执：按**发送者 WebContents** 路由回它所属的窗口。
    *

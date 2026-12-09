@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, protocol, safeStorage } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createBrowserWindow, flushSession, holdSession, registerBrowserIpc, sessionRestorePending } from './browser-window'
+import { restoreViolentmonkey } from './violentmonkey'
 import { flushDownloads, initDownloads } from './downloads'
 import { configureFlashPlugin } from './plugins'
 import { ruffleSchemePrivileges, registerRuffleIpc } from './ruffle'
@@ -412,6 +413,7 @@ const started = app.whenReady()
     // 建窗由第一实例在 `second-instance` 里完成。
     if (!primaryInstance) return
     await initStorage()
+    await restoreViolentmonkey()
     /**
      * 默认缩放是**会话级**的（内核补丁 0016）：必须在建第一个页面视图之前下发，
      * 否则首个导航会把默认档写进 per-host 表（默认档 ≠ 100% 时的旧缺陷）。

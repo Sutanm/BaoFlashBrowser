@@ -21,7 +21,10 @@ const PLAYER = `(() => {
 
 test('引擎网络 broker：只有 Ruffle 能跨域读，页面脚本的同源策略不受影响', { timeout: 180_000 }, async () => {
   const WILDCARD = '<?xml version="1.0"?><cross-domain-policy><allow-access-from domain="*" /></cross-domain-policy>'
-  const swfServer = await startFixtureServer({ '/crossdomain.xml': WILDCARD })
+  const swfRequests = []
+  const swfServer = await startFixtureServer({ '/crossdomain.xml': WILDCARD }, (request) => {
+    if (request.url === '/probe.swf') swfRequests.push(request.headers)
+  })
   const allowedServer = await startFixtureServer({
     '/crossdomain.xml': WILDCARD,
     '/data': 'c-data'
@@ -64,6 +67,14 @@ test('引擎网络 broker：只有 Ruffle 能跨域读，页面脚本的同源�
       return facts.canvas ? facts : null
     }, { message: 'Ruffle 未加载跨源 SWF（broker 放行失败）。' })
     assert.equal(player.canvas, true)
+    await waitFor(() => swfRequests.length > 0, {
+      timeout: 5000,
+      message: '资源服务器未收到 SWF 请求'
+    })
+    assert.ok(swfRequests.some(headers => headers.referer === `${pageServer.baseUrl}/`),
+      `跨源 SWF 请求应只携带来源 origin，实际为 ${JSON.stringify(swfRequests.map(headers => headers.referer))}`)
+    assert.ok(swfRequests.every(headers => !headers['x-bao-referer']),
+      '私有 Referer 标记不应发送到资源服务器')
 
     // 2) 页面脚本没有特权入口：临时全局已被删除，fetch 保持原生。
     const surface = await viewEval(app, shell, `(() => {

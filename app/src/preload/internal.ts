@@ -10,6 +10,7 @@ import { favoritesChannels } from '../shared/favorites'
 import type { FavoritesBridge, FavoritesCommandResult, FavoritesSnapshot } from '../shared/favorites'
 import type { HistoryBridge } from '../shared/history'
 import type { DownloadsBridge } from '../shared/downloads'
+import type { ExtensionSettingsBridge, extensionChannels } from '../shared/extensions'
 
 // 与外壳 preload 一样保持单文件（sandboxed preload 不能 require Rollup 相对 chunk）。
 const historyChannels = {
@@ -114,6 +115,15 @@ const history: HistoryBridge = {
 }
 
 contextBridge.exposeInMainWorld('baoSettings', settings)
+// Keep the sandboxed preload self-contained.
+const settingsExtensionChannels = {
+  status: 'extensions:status', setEnabled: 'extensions:violentmonkey-enabled'
+} satisfies Pick<typeof extensionChannels, 'status' | 'setEnabled'>
+const extensions: ExtensionSettingsBridge = {
+  status: () => ipcRenderer.invoke(settingsExtensionChannels.status),
+  setEnabled: (enabled) => ipcRenderer.invoke(settingsExtensionChannels.setEnabled, enabled)
+}
+contextBridge.exposeInMainWorld('baoExtensionSettings', extensions)
 contextBridge.exposeInMainWorld('baoPasswords', passwords)
 contextBridge.exposeInMainWorld('baoPasswordsGate', passwordsGate)
 contextBridge.exposeInMainWorld('baoLocale', {

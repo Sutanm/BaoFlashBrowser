@@ -1,0 +1,84 @@
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.cc b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+index 70b8fe50cd..9b2bbbfc98 100644
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.cc
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+@@ -7,10 +7,13 @@
+ #include <string>
+ 
+ #include "base/strings/strcat.h"
++#include "chrome/browser/extensions/api/module/module.h"
+ #include "extensions/browser/api/i18n/i18n_api.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/extension_function_histogram_value.h"
+ #include "extensions/browser/extension_function_registry.h"
++#include "extensions/browser/extensions_browser_client.h"
++#include "extensions/common/extension.h"
+ #include "shell/browser/extensions/api/extension_action/extension_action_api.h"
+ #include "shell/browser/extensions/api/generated_api_registration.h"
+ #include "shell/browser/extensions/api/tabs/tabs_api.h"
+@@ -72,6 +75,20 @@ void OverrideUnsupportedFunctions(ExtensionFunctionRegistry* registry) {
+ 
+ }  // namespace
+ 
++ExtensionFunction::ResponseAction
++ExtensionIsAllowedIncognitoAccessFunction::Run() {
++  return RespondNow(WithArguments(
++      ExtensionsBrowserClient::Get()->IsExtensionIncognitoEnabled(
++          extension(), browser_context())));
++}
++
++ExtensionFunction::ResponseAction
++ExtensionIsAllowedFileSchemeAccessFunction::Run() {
++  // Electron controls file access through the loadExtension creation flags.
++  return RespondNow(WithArguments(
++      (extension()->creation_flags() & Extension::ALLOW_FILE_ACCESS) != 0));
++}
++
+ ElectronExtensionsBrowserAPIProvider::ElectronExtensionsBrowserAPIProvider() =
+     default;
+ ElectronExtensionsBrowserAPIProvider::~ElectronExtensionsBrowserAPIProvider() =
+diff --git a/shell/common/extensions/api/extension.json b/shell/common/extensions/api/extension.json
+index 4122a36b40..f1a787d99b 100644
+--- a/shell/common/extensions/api/extension.json
++++ b/shell/common/extensions/api/extension.json
+@@ -43,6 +43,40 @@
+           "type": "string",
+           "description": "The fully-qualified URL to the resource."
+         }
++      },
++      {
++        "name": "isAllowedIncognitoAccess",
++        "type": "function",
++        "description": "Retrieves the state of the extension's access to Incognito-mode. This corresponds to the user-controlled per-extension 'Allowed in Incognito' setting accessible via the chrome://extensions page.",
++        "min_version": "12.0.706.0",
++        "parameters": [],
++        "returns_async": {
++          "name": "callback",
++          "parameters": [
++            {
++              "name": "isAllowedAccess",
++              "type": "boolean",
++              "description": "True if the extension has access to Incognito mode, false otherwise."
++            }
++          ]
++        }
++      },
++      {
++        "name": "isAllowedFileSchemeAccess",
++        "type": "function",
++        "description": "Retrieves the state of the extension's access to the 'file://' scheme. This corresponds to the user-controlled per-extension 'Allow access to File URLs' setting accessible via the chrome://extensions page.",
++        "min_version": "12.0.706.0",
++        "parameters": [],
++        "returns_async": {
++          "name": "callback",
++          "parameters": [
++            {
++              "name": "isAllowedAccess",
++              "type": "boolean",
++              "description": "True if the extension can access the 'file://' scheme, false otherwise."
++            }
++          ]
++        }
+       }
+     ],
+     "events": [

@@ -67,18 +67,25 @@ test('输入回环：页面键盘、IME 组合、焦点交接与 F11 全屏', { 
     assert.equal(await viewEval(app, shell, "document.querySelector('input').value"), 'abc中文')
 
     // 3) IME 组合输入：composition 事件与提交文本都到达页面
-    await app.evaluate(async ({ webContents }, viewIdValue) => {
-      const target = webContents.fromId(viewIdValue)
-      target.debugger.attach('1.3')
+    const ime = await app.evaluate(async (_electron, viewIdValue) => {
+      const tab = globalThis.__baoEngineDiagnostics().flatMap(({ tabs }) => tabs)
+        .find(({ viewId }) => viewId === viewIdValue)
+      if (!tab) throw new Error('测试页面没有对应的标签绑定')
+      const [owner, contender] = await Promise.all([
+        globalThis.__baoOpenCdpSession(tab.id), globalThis.__baoOpenCdpSession(tab.id)
+      ])
       try {
-        await target.debugger.sendCommand('Input.imeSetComposition', {
-          text: 'pinyin', selectionStart: 6, selectionEnd: 6
-        })
-        await target.debugger.sendCommand('Input.insertText', { text: '拼音' })
+        const [, conflict] = await Promise.all([
+          owner.commitIme('pinyin', '拼音'),
+          contender.commitIme('collision', 'unexpected').then(() => 'committed', (error) => error.code)
+        ])
+        return conflict
       } finally {
-        target.debugger.detach()
+        await Promise.all([owner.close(), contender.close()])
       }
+
     }, id)
+    assert.equal(ime, 'busy')
     const afterIme = await waitFor(async () => {
       const facts = await viewEval(app, shell, `({
         value: document.querySelector('input').value,

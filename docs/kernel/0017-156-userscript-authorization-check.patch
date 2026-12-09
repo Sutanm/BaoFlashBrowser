@@ -1,0 +1,22 @@
+diff --git a/shell/common/extensions/electron_extensions_client.cc b/shell/common/extensions/electron_extensions_client.cc
+--- a/shell/common/extensions/electron_extensions_client.cc
++++ b/shell/common/extensions/electron_extensions_client.cc
+@@ -15,6 +15,7 @@
+ #include "extensions/common/features/simple_feature.h"
+ #include "extensions/common/permissions/permission_message_provider.h"
+ #include "extensions/common/url_pattern_set.h"
++#include "extensions/common/user_scripts_availability.h"
+ #include "shell/common/application_info.h"
+ #include "shell/common/extensions/electron_extensions_api_provider.h"
+ 
+@@ -67,6 +68,10 @@ ElectronExtensionsClient::ElectronExtensionsClient()
+       webstore_update_url_(extension_urls::kChromeWebstoreUpdateURL) {
+   AddAPIProvider(std::make_unique<extensions::CoreExtensionsAPIProvider>());
+   AddAPIProvider(std::make_unique<ElectronExtensionsAPIProvider>());
++  // Use Chromium's per-extension consent check. The API stays unavailable
++  // until user scripts are allowed in this browser context.
++  SetFeatureDelegatedAvailabilityCheckMap(
++      extensions::user_scripts_availability::CreateAvailabilityCheckMap());
+ }
+ 
+ ElectronExtensionsClient::~ElectronExtensionsClient() = default;

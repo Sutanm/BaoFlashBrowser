@@ -14,7 +14,7 @@ const suites = {
     'overlay-prewarm-hidden', 'overlay-prewarm-policy',
     'tab-discard', 'tab-duplicate-ruffle', 'session-restore', 'data-cleanup',
     'link-target', 'downloads', 'toolbar-pins', 'flash', 'isolation', 'engine-rules', 'tearoff', 'shell-crash-heal', 'heartbeat',
-    'devtools-dock-scroll', 'omnibox', 'zoom'].map((name) => `tests/smoke/${name}.test.cjs`),
+    'devtools-dock-scroll', 'omnibox', 'zoom', 'cdp-hub'].map((name) => `tests/smoke/${name}.test.cjs`),
   data: ['tests/data/settings-store.test.cjs', 'tests/data/session-store.test.cjs'],
   packaged: ['tests/smoke/packaged.test.cjs']
 }

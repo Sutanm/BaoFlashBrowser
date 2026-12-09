@@ -1,0 +1,315 @@
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.h b/shell/browser/extensions/electron_extensions_browser_api_provider.h
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.h
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.h
+@@ -9,6 +9,7 @@
+ 
+ namespace content {
+ class BrowserContext;
++class NavigationHandle;
+ }
+ 
+ namespace extensions {
+@@ -21,6 +22,9 @@
+ 
+   static bool RegisterBrowserWindow(content::BrowserContext* context,
+                                     int window_id);
++
++  static void DispatchNavigationCommitted(content::NavigationHandle* navigation,
++                                          int tab_id);
+ 
+   // disable copy
+   ElectronExtensionsBrowserAPIProvider(
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.cc b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.cc
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+@@ -17,12 +17,18 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/supports_user_data.h"
++#include "base/time/time.h"
+ #include "base/uuid.h"
+ #include "base/values.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "chrome/browser/extensions/api/module/module.h"
+ #include "extensions/browser/api/i18n/i18n_api.h"
+ #include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_api_frame_id_map.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/extension_function_histogram_value.h"
+ #include "extensions/browser/extension_function_registry.h"
+@@ -32,6 +38,8 @@
+ #include "extensions/browser/image_loader.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/file_util.h"
++#include "extensions/common/mojom/event_dispatcher.mojom.h"
++#include "extensions/common/permissions/permissions_data.h"
+ #include "shell/browser/electron_browser_client.h"
+ #include "shell/browser/extensions/api/extension_action/extension_action_api.h"
+ #include "shell/browser/extensions/api/generated_api_registration.h"
+@@ -41,6 +49,7 @@
+ #include "shell/browser/notifications/notification_delegate.h"
+ #include "shell/browser/notifications/notification_presenter.h"
+ #include "shell/browser/window_list.h"
++#include "ui/base/page_transition_types.h"
+ #include "ui/base/ui_base_types.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/image/image.h"
+@@ -470,6 +479,89 @@
+   return false;
+ }
+ 
++// static
++void ElectronExtensionsBrowserAPIProvider::DispatchNavigationCommitted(
++    content::NavigationHandle* navigation,
++    int tab_id) {
++  if (navigation->IsErrorPage() || navigation->IsSameDocument())
++    return;
++
++  const GURL& url = navigation->GetURL();
++  auto is_page_url = [](const GURL& candidate) {
++    return candidate.SchemeIsHTTPOrHTTPS() || candidate.SchemeIsFile();
++  };
++  if (!is_page_url(url))
++    return;
++
++  auto* contents = navigation->GetWebContents();
++  auto* context = contents->GetBrowserContext();
++  auto* frame = navigation->GetRenderFrameHost();
++  auto* main_frame = contents->GetPrimaryMainFrame();
++  if (context->IsOffTheRecord() || frame->GetMainFrame() != main_frame ||
++      !is_page_url(main_frame->GetLastCommittedURL())) {
++    return;
++  }
++
++  auto* registry = ExtensionRegistry::Get(context);
++  auto* router = EventRouter::Get(context);
++  if (!registry || !router)
++    return;
++
++  using FrameIds = ExtensionApiFrameIdMap;
++  auto details = base::DictValue()
++                     .Set("tabId", tab_id)
++                     .Set("url", url.spec())
++                     .Set("processId", frame->GetProcess()->GetID().GetUnsafeValue())
++                     .Set("frameId", FrameIds::GetFrameId(frame))
++                     .Set("parentFrameId", FrameIds::GetParentFrameId(frame))
++                     .Set("documentId", FrameIds::GetDocumentId(frame).ToString())
++                     .Set("documentLifecycle",
++                          api::extension_types::ToString(
++                              FrameIds::GetDocumentLifecycle(frame)))
++                     .Set("frameType", api::extension_types::ToString(
++                                           FrameIds::GetFrameType(frame)))
++                     .Set("timeStamp", base::Time::Now().InMillisecondsFSinceUnixEpoch());
++  if (auto* parent = frame->GetParentOrOuterDocument()) {
++    details.Set("parentDocumentId", FrameIds::GetDocumentId(parent).ToString());
++  }
++
++  const auto transition = navigation->GetPageTransition();
++  details.Set("transitionType",
++              ui::PageTransitionCoreTypeIs(transition,
++                                           ui::PAGE_TRANSITION_AUTO_TOPLEVEL)
++                  ? "start_page"
++                  : ui::PageTransitionGetCoreTransitionString(transition));
++  base::ListValue qualifiers;
++  if (transition & ui::PAGE_TRANSITION_CLIENT_REDIRECT)
++    qualifiers.Append("client_redirect");
++  if (navigation->WasServerRedirect() ||
++      (transition & ui::PAGE_TRANSITION_SERVER_REDIRECT)) {
++    qualifiers.Append("server_redirect");
++  }
++  if (transition & ui::PAGE_TRANSITION_FORWARD_BACK)
++    qualifiers.Append("forward_back");
++  if (transition & ui::PAGE_TRANSITION_FROM_ADDRESS_BAR)
++    qualifiers.Append("from_address_bar");
++  details.Set("transitionQualifiers", std::move(qualifiers));
++
++  base::ListValue args;
++  args.Append(std::move(details));
++  for (const auto& extension : registry->enabled_extensions()) {
++    const auto* permissions = extension->permissions_data();
++    if (!permissions->HasAPIPermission(mojom::APIPermissionID::kWebNavigation) ||
++        !permissions->CanAccessPage(url, tab_id, nullptr)) {
++      continue;
++    }
++
++    auto event = std::make_unique<Event>(
++        events::WEB_NAVIGATION_ON_COMMITTED, "webNavigation.onCommitted",
++        args.Clone(), context);
++    event->filter_info = mojom::EventFilteringInfo::New();
++    event->filter_info->url = url;
++    router->DispatchEventToExtension(extension->id(), std::move(event));
++  }
++}
++
+ ElectronExtensionsBrowserAPIProvider::ElectronExtensionsBrowserAPIProvider() =
+     default;
+ ElectronExtensionsBrowserAPIProvider::~ElectronExtensionsBrowserAPIProvider() =
+diff --git a/shell/browser/api/electron_api_web_contents.cc b/shell/browser/api/electron_api_web_contents.cc
+--- a/shell/browser/api/electron_api_web_contents.cc
++++ b/shell/browser/api/electron_api_web_contents.cc
+@@ -216,6 +216,7 @@
+ #include "extensions/browser/view_type_utils.h"
+ #include "extensions/common/mojom/view_type.mojom.h"
+ #include "shell/browser/extensions/electron_extension_web_contents_observer.h"
++#include "shell/browser/extensions/electron_extensions_browser_api_provider.h"
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_PRINTING)
+@@ -2893,6 +2894,13 @@
+ 
+   if (!navigation_handle->HasCommitted())
+     return;
++
++#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
++  if (type_ == Type::kBrowserWindow || type_ == Type::kBrowserView) {
++    extensions::ElectronExtensionsBrowserAPIProvider::DispatchNavigationCommitted(
++        navigation_handle, ID());
++  }
++#endif
+ 
+   base::AutoReset<bool> resetter(&is_emitting_event_, true);
+ 
+diff --git a/shell/common/extensions/electron_extensions_api_provider.cc b/shell/common/extensions/electron_extensions_api_provider.cc
+--- a/shell/common/extensions/electron_extensions_api_provider.cc
++++ b/shell/common/extensions/electron_extensions_api_provider.cc
+@@ -39,6 +39,8 @@
+     {mojom::APIPermissionID::kNotifications, "notifications",
+      APIPermissionInfo::kFlagDoesNotRequireManagedSessionFullLoginWarning},
+     {mojom::APIPermissionID::kTab, "tabs",
++     APIPermissionInfo::kFlagRequiresManagementUIWarning},
++    {mojom::APIPermissionID::kWebNavigation, "webNavigation",
+      APIPermissionInfo::kFlagRequiresManagementUIWarning},
+     {mojom::APIPermissionID::kScripting, "scripting",
+      APIPermissionInfo::kFlagRequiresManagementUIWarning},
+diff --git a/shell/common/extensions/api/BUILD.gn b/shell/common/extensions/api/BUILD.gn
+--- a/shell/common/extensions/api/BUILD.gn
++++ b/shell/common/extensions/api/BUILD.gn
+@@ -41,6 +41,7 @@
+     "browser_action.json",
+     "extension.json",
+     "notifications.json",
++    "web_navigation.json",
+     "windows.json",
+     "resources_private.idl",
+     "tabs.json",
+diff --git a/shell/common/extensions/api/_api_features.json b/shell/common/extensions/api/_api_features.json
+--- a/shell/common/extensions/api/_api_features.json
++++ b/shell/common/extensions/api/_api_features.json
+@@ -17,6 +17,10 @@
+   },
+   "notifications": {
+     "dependencies": ["permission:notifications"],
++    "contexts": ["privileged_extension"]
++  },
++  "webNavigation": {
++    "dependencies": ["permission:webNavigation"],
+     "contexts": ["privileged_extension"]
+   },
+   "windows": {
+diff --git a/shell/common/extensions/api/web_navigation.json b/shell/common/extensions/api/web_navigation.json
+new file mode 100644
+--- /dev/null
++++ b/shell/common/extensions/api/web_navigation.json
+@@ -0,0 +1,98 @@
++[
++  {
++    "namespace": "webNavigation",
++    "types": [
++      {
++        "id": "TransitionType",
++        "type": "string",
++        "enum": [
++          "link",
++          "typed",
++          "auto_bookmark",
++          "auto_subframe",
++          "manual_subframe",
++          "generated",
++          "start_page",
++          "form_submit",
++          "reload",
++          "keyword",
++          "keyword_generated"
++        ]
++      },
++      {
++        "id": "TransitionQualifier",
++        "type": "string",
++        "enum": [
++          "client_redirect",
++          "server_redirect",
++          "forward_back",
++          "from_address_bar"
++        ]
++      }
++    ],
++    "events": [
++      {
++        "name": "onCommitted",
++        "type": "function",
++        "filters": [
++          {
++            "name": "url",
++            "type": "array",
++            "items": {
++              "$ref": "events.UrlFilter"
++            }
++          }
++        ],
++        "parameters": [
++          {
++            "type": "object",
++            "name": "details",
++            "properties": {
++              "tabId": {
++                "type": "integer"
++              },
++              "url": {
++                "type": "string"
++              },
++              "processId": {
++                "type": "integer"
++              },
++              "frameId": {
++                "type": "integer"
++              },
++              "parentFrameId": {
++                "type": "integer"
++              },
++              "transitionType": {
++                "$ref": "TransitionType"
++              },
++              "transitionQualifiers": {
++                "type": "array",
++                "items": {
++                  "$ref": "TransitionQualifier"
++                }
++              },
++              "timeStamp": {
++                "type": "number"
++              },
++              "documentId": {
++                "type": "string"
++              },
++              "parentDocumentId": {
++                "type": "string",
++                "optional": true
++              },
++              "documentLifecycle": {
++                "$ref": "extensionTypes.DocumentLifecycle"
++              },
++              "frameType": {
++                "$ref": "extensionTypes.FrameType"
++              }
++            }
++          }
++        ]
++      }
++    ],
++    "description": "Observe committed navigations in accessible browser pages."
++  }
++]

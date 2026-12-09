@@ -15,6 +15,8 @@ import type { BrowserEngine, EngineSource } from '../shared/engine'
 import { HeartbeatMonitor } from './heartbeat'
 import { heartbeatChannels } from '../shared/heartbeat'
 import { getInternalSession, getPageSession, getShellSession } from './sessions'
+import { closeViolentmonkeyPopup, createViolentmonkeyView, isViolentmonkeyPage,
+  registerExtensionBrowserWindow, syncExtensionActiveTab, toggleViolentmonkeyPopup } from './violentmonkey'
 import { bindRuffleProtocol } from './ruffle'
 import { chooseResumableDownload } from './downloads'
 import { publicDownloadUrl } from './resumable-download'
@@ -53,7 +55,7 @@ import { isTabGroupColor, tabGroupName } from '../shared/tab-groups'
 import type { TabGroup } from '../shared/tab-groups'
 import { nextZoomLevel, zoomLevelOfFactor } from '../shared/zoom'
 import type { ZoomDirection } from '../shared/zoom'
-import { controllers, refreshAllWindows } from './browser-window/controllers'
+import { captureTabPage, controllers, openTabCdpSession, readTabFrameTree, refreshAllWindows } from './browser-window/controllers'
 import { createEngineSwitch } from './browser-window/engine-switch'
 import { createWindowFavicons, faviconForUrl, faviconProjection } from './browser-window/favicons'
 import { currentTheme, fail, nextNoticeId, safe } from './browser-window/helpers'
@@ -1151,7 +1153,9 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     bindDevToolsSupport(contents)
     // DevTools 停靠尺寸变化后摘挂一次页面视图（见 `bindDevToolsSurface` 的说明）。
     bindDevToolsSurface(tab, view)
-    guardContents(contents, {
+    // Extension views already route external window.open requests to normal tabs.
+    // Applying the webpage opener policy here would replace that handler.
+    if (!tab.extensionPage) guardContents(contents, {
       engine: () => tab.engine,
       openerUrl: () => safe(() => contents.getURL(), ''),
       live,
@@ -1365,6 +1369,32 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     const resolved = engineFor(url)
     const opened = addTab('新标签页', url, resolved.engine, resolved.source)
     select(opened, true)
+  }
+
+  function openExtensionTab(url: string): void {
+    if (!isViolentmonkeyPage(url)) { openUrlInNewTab(url); return }
+    if (closing || window.isDestroyed()) return
+    const existing = tabs.find(tab => tab.extensionPage &&
+      (tab.view?.webContents.getURL() === url || tab.requestedUrl === url))
+    if (existing) { select(existing); return }
+    const tab: Tab = {
+      id: nextTabId++, extensionPage: true, error: '', initialTitle: 'Violentmonkey',
+      engine: engineFor(undefined).engine, manualOverride: false, pinned: false, muted: false, host: controller
+    }
+    tab.view = createExtensionTabView(tab)
+    tabs.push(tab)
+    registerTab(tab)
+    bind(tab, tab.view)
+    load(tab, url)
+    select(tab)
+  }
+
+  function createExtensionTabView(tab: Tab): WebContentsView {
+    return createViolentmonkeyView({
+      popup: false,
+      openTab: (url) => (tab.host as WindowController | undefined)?.openExtensionTab(url),
+      close: () => (tab.host as WindowController | undefined)?.closeExtensionTab(tab)
+    })
   }
 
   /* ------------------------------------------------------------------ *
@@ -1619,6 +1649,10 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     }
     const url = resolveNavigation(address, engine)
     if (!url) return fail('invalid-address')
+    if (tab.extensionPage) {
+      openUrlInNewTab(url)
+      return { ok: true, state: state() }
+    }
     // 站点规则只决定「初始」引擎：用户在这个标签上手动切换过，就沿用他的选择。
     const resolved = tab.manualOverride
       ? { engine: tab.engine, source: 'manual' as EngineSource }
@@ -2064,7 +2098,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     // 视图被重建/移交（`tab.view` 换人）时，手上这个 contents 已经不是该睡的那个。
     if (!contents || tab.view?.webContents !== contents) return 'replaced'
     if (tab === active) return 'active'
-    if (tab.internal) return 'internal'
+    if (tab.internal || tab.extensionPage) return 'internal'
     if (tab.pinned) return 'pinned'
     if (tab.engineSwitch) return 'engine-switch'
     if (activityLeases.blocksDiscard(tab.id, now)) return 'lease'
@@ -2156,6 +2190,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   function select(tab: Tab, focus = true, expandGroup = true): void {
+    if (active !== tab) closeViolentmonkeyPopup(window)
     // 休眠标签先唤醒：重建视图 + 重新加载，再走正常的切换流程。
     if (!tab.view) revive(tab)
     const view = tab.view
@@ -2167,6 +2202,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         window.contentView.removeChildView(previous.view)
       }
       active = tab
+      if (window.isFocused()) syncExtensionActiveTab(view.webContents)
       // 新活动标签清零；刚离开的那个从此刻开始计「后台时间」。
       markBackground(tab)
       if (previous) previous.backgroundSince = Date.now()
@@ -2222,6 +2258,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   function rebuild(tab: Tab, url: string): void {
+    if (tab.extensionPage) {
+      closeTab(tab)
+      openExtensionTab(url)
+      return
+    }
     swapView(tab, tab.engine, tab.manualOverride ? 'manual' : 'default')
     load(tab, url)
   }
@@ -2276,6 +2317,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
   /** 复制标签页：同 URL、同引擎，作为新标签插到末尾并激活（架构 §3「标签操作」）。 */
   function duplicateTab(tab: Tab): void {
+    if (tab.extensionPage) {
+      const url = tab.view?.webContents.getURL()
+      if (url) openExtensionTab(url)
+      return
+    }
     // 内部页复制出同类内部页：用页面视图去加载 `bao://` 会直接失败（协议只在内部会话）。
     const copy = tab.internal
       ? openInternalTab(tab.internal)
@@ -2681,6 +2727,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   }
 
   function rememberClosed(tab: Tab): void {
+    if (tab.extensionPage) return
     // 休眠标签没有导航栈可留：只记引擎，撤销关闭时按 URL 重建。
     if (!tab.view) {
       if (tab.lastUrl && !isNewTabUrl(tab.lastUrl)) {
@@ -3070,6 +3117,11 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
   const controller: WindowController = {
     window,
+    resolveCdpPage(tabId) {
+      const tab = tabs.find((entry) => entry.id === tabId)
+      if (tab?.host !== controller || tab.internal) return undefined
+      return tab.view?.webContents
+    },
     /**
      * 推一条轻提示给外壳。
      *
@@ -3152,6 +3204,10 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     detachTab,
     adoptTab,
     openTab: (url) => openUrlInNewTab(url),
+    openExtensionTab,
+    closeExtensionTab: closeTab,
+    toggleExtensionPopup: (anchor) =>
+      toggleViolentmonkeyPopup(window, anchor, active?.view?.webContents, openExtensionTab),
     shortcut: handleShortcut,
     refreshSettings: () => {
       updateWindowControls()
@@ -3777,6 +3833,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
   try {
     await window.loadURL(shellUrl)
     if (options.adopt) adoptTab(options.adopt, options.adoptIndex ?? 0)
+    registerExtensionBrowserWindow(window)
     // 库里已有的收藏在启动时补一次站点图标（只影响横条/面板里的那一列图标，失败不阻断启动）。
     ensureBookmarkFavicons()
     // 预热飞窗（**在 show 之前**）：外壳文档已经加载完（上面的 await loadURL），此时窗口还不可见，
@@ -3940,6 +3997,9 @@ if (!app.isPackaged) {
   }))
   /** 统一能力层的调用记录（A1-c 的诊断面：断言外壳动作真的过了能力入口）。 */
   globals.__baoCapabilityCalls = () => capabilityCalls.list()
+  globals.__baoOpenCdpSession = openTabCdpSession
+  globals.__baoReadTabFrameTree = readTabFrameTree
+  globals.__baoCaptureTabPage = captureTabPage
   /**
    * 拖动期跟随会话（拖出 / 实时拖出共用）。没有会话时为 `null`。
    *

@@ -1,4 +1,4 @@
-import type { BrowserWindow, Input, IpcMainInvokeEvent, Rectangle, WebContentsView } from 'electron'
+import type { BrowserWindow, Input, IpcMainInvokeEvent, Rectangle, WebContents, WebContentsView } from 'electron'
 import type { BrowserCommand, BrowserResult, BrowserState, BrowserTab } from '../../shared/browser'
 import type { BrowserEngine, EngineSource } from '../../shared/engine'
 import type { HeartbeatStats } from '../heartbeat'
@@ -77,6 +77,7 @@ export interface Tab {
    * 内部页不参与引擎切换/站点规则/下载，也没有页面权限。
    */
   internal?: InternalKind
+  extensionPage?: true
   /** 休眠状态：视图已销毁，切回时重建。 */
   discarded?: boolean
   // 「保持活跃」不是标签字段：它是 `user` owner 的无期限活动租约（`activityLeases`）。
@@ -153,6 +154,9 @@ export interface WindowController extends TabHost {
   readonly window: BrowserWindow
   readonly shellUrl: string
   readonly flash: boolean
+  toggleExtensionPopup(anchor: { right: number; bottom: number }): Promise<boolean>
+  openExtensionTab(url: string): void
+  closeExtensionTab(tab: Tab): void
   snapshot(): BrowserState
   run(event: IpcMainInvokeEvent, command: BrowserCommand): BrowserResult | Promise<BrowserResult>
   readonly overlays: ReturnType<typeof createShellOverlays>
@@ -241,6 +245,8 @@ export interface WindowController extends TabHost {
   showHint(hint: BrowserHint): void
   /** 收藏夹被整体清除后刷新：外壳投影 + 本窗口管理页的新快照。 */
   refreshBookmarks(): void
+  /** Resolve only the committed external page view owned by this window. */
+  resolveCdpPage(tabId: number): WebContents | undefined
   /**
    * 冒烟诊断：每个标签的**实际**视图、绑定代际与未提交候选。
    *

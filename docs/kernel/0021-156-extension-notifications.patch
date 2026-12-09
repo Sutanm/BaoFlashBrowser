@@ -1,0 +1,480 @@
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.cc b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.cc
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+@@ -5,12 +5,19 @@
+ #include "shell/browser/extensions/electron_extensions_browser_api_provider.h"
+ 
+ #include <algorithm>
++#include <map>
+ #include <memory>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
++#include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/supports_user_data.h"
++#include "base/uuid.h"
+ #include "base/values.h"
+ #include "content/public/browser/browser_context.h"
+ #include "chrome/browser/extensions/api/module/module.h"
+@@ -19,14 +26,24 @@
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/extension_function_histogram_value.h"
+ #include "extensions/browser/extension_function_registry.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/browser/extensions_browser_client.h"
++#include "extensions/browser/image_loader.h"
+ #include "extensions/common/extension.h"
++#include "extensions/common/file_util.h"
++#include "shell/browser/electron_browser_client.h"
+ #include "shell/browser/extensions/api/extension_action/extension_action_api.h"
+ #include "shell/browser/extensions/api/generated_api_registration.h"
+ #include "shell/browser/extensions/api/tabs/tabs_api.h"
+ #include "shell/browser/native_window.h"
++#include "shell/browser/notifications/notification.h"
++#include "shell/browser/notifications/notification_delegate.h"
++#include "shell/browser/notifications/notification_presenter.h"
+ #include "shell/browser/window_list.h"
+ #include "ui/base/ui_base_types.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/image/image.h"
+ 
+ namespace extensions {
+ 
+@@ -95,6 +112,259 @@
+         windows.Append(DescribeBrowserWindow(*window));
+     }
+     return RespondNow(WithArguments(std::move(windows)));
++  }
++};
++
++constexpr char kExtensionNotifications[] = "electron.extension_notifications";
++
++class ExtensionNotifications;
++
++class ExtensionNotificationDelegate final
++    : public electron::NotificationDelegate {
++ public:
++  ExtensionNotificationDelegate(base::WeakPtr<ExtensionNotifications> owner,
++                                std::string extension_id,
++                                std::string notification_id)
++      : owner_(std::move(owner)),
++        extension_id_(std::move(extension_id)),
++        notification_id_(std::move(notification_id)) {}
++
++  void Disconnect() { owner_.reset(); }
++
++  void NotificationDestroyed() override { delete this; }
++  void NotificationClick() override;
++  void NotificationClosed(const std::string& reason) override;
++
++ private:
++  base::WeakPtr<ExtensionNotifications> owner_;
++  const std::string extension_id_;
++  const std::string notification_id_;
++  bool closed_ = false;
++};
++
++class ExtensionNotifications final : public base::SupportsUserData::Data,
++                                     public ExtensionRegistryObserver {
++ public:
++  static ExtensionNotifications* Get(content::BrowserContext* context,
++                                     bool create) {
++    auto* service = static_cast<ExtensionNotifications*>(
++        context->GetUserData(kExtensionNotifications));
++    if (!service && create) {
++      auto data = std::make_unique<ExtensionNotifications>(context);
++      service = data.get();
++      context->SetUserData(kExtensionNotifications, std::move(data));
++    }
++    return service;
++  }
++
++  explicit ExtensionNotifications(content::BrowserContext* context)
++      : context_(context) {
++    registry_.Observe(ExtensionRegistry::Get(context));
++  }
++
++  ~ExtensionNotifications() override { Shutdown(); }
++
++  bool Create(electron::NotificationPresenter* presenter,
++              const std::string& extension_id,
++              const std::string& id,
++              const electron::NotificationOptions& options) {
++    std::erase_if(notifications_,
++                  [](const auto& entry) { return !entry.second; });
++    Close(extension_id, id, false);
++
++    auto* delegate = new ExtensionNotificationDelegate(
++        weak_factory_.GetWeakPtr(), extension_id, id);
++    // The platform tag is independent of both the caller-provided ID and any
++    // previous notification for that ID.
++    auto notification = presenter->CreateNotification(
++        delegate, base::Uuid::GenerateRandomV4().AsLowercaseString());
++    notifications_.emplace(std::make_pair(extension_id, id), notification);
++    notification->Show(options);
++    return !!notification;
++  }
++
++  bool Close(const std::string& extension_id,
++             const std::string& id,
++             bool emit_event) {
++    auto entry = notifications_.extract(std::make_pair(extension_id, id));
++    if (entry.empty() || !entry.mapped())
++      return false;
++    Dismiss(entry.mapped(), emit_event);
++    return true;
++  }
++
++  void Dispatch(const std::string& extension_id,
++                events::HistogramValue histogram,
++                const char* event_name,
++                base::ListValue args) {
++    if (auto* router = EventRouter::Get(context_)) {
++      router->DispatchEventToExtension(
++          extension_id, std::make_unique<Event>(histogram, event_name,
++                                               std::move(args), context_));
++    }
++  }
++
++ private:
++  static void Dismiss(base::WeakPtr<electron::Notification> notification,
++                      bool emit_event) {
++    if (!notification)
++      return;
++    auto* delegate =
++        static_cast<ExtensionNotificationDelegate*>(notification->delegate());
++    if (emit_event)
++      delegate->NotificationClosed("applicationHidden");
++    delegate->Disconnect();
++    notification->Dismiss();
++    if (notification)
++      notification->Remove();
++    if (notification)
++      notification->Destroy();
++  }
++
++  void OnExtensionUnloaded(content::BrowserContext* context,
++                           const Extension* extension,
++                           UnloadedExtensionReason reason) override {
++    std::erase_if(notifications_, [&](const auto& entry) {
++      if (entry.first.first != extension->id())
++        return false;
++      Dismiss(entry.second, false);
++      return true;
++    });
++  }
++
++  void OnShutdown(ExtensionRegistry* registry) override { Shutdown(); }
++
++  void Shutdown() {
++    registry_.Reset();
++    weak_factory_.InvalidateWeakPtrs();
++    for (const auto& entry : notifications_)
++      Dismiss(entry.second, false);
++    notifications_.clear();
++  }
++
++  const raw_ptr<content::BrowserContext> context_;
++  std::map<std::pair<std::string, std::string>,
++           base::WeakPtr<electron::Notification>>
++      notifications_;
++  base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
++      registry_{this};
++  base::WeakPtrFactory<ExtensionNotifications> weak_factory_{this};
++};
++
++void ExtensionNotificationDelegate::NotificationClick() {
++  if (owner_) {
++    base::ListValue args;
++    args.Append(notification_id_);
++    owner_->Dispatch(extension_id_, events::NOTIFICATIONS_ON_CLICKED,
++                     "notifications.onClicked", std::move(args));
++  }
++}
++
++void ExtensionNotificationDelegate::NotificationClosed(
++    const std::string& reason) {
++  if (closed_ || !owner_)
++    return;
++  closed_ = true;
++  base::ListValue args;
++  args.Append(notification_id_);
++  args.Append(reason == "userCanceled");
++  owner_->Dispatch(extension_id_, events::NOTIFICATIONS_ON_CLOSED,
++                   "notifications.onClosed", std::move(args));
++}
++
++class ElectronNotificationsCreateFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("notifications.create", NOTIFICATIONS_CREATE)
++
++ private:
++  ~ElectronNotificationsCreateFunction() override = default;
++
++  ResponseAction Run() override {
++    EXTENSION_FUNCTION_VALIDATE(args().size() == 2u && args()[1].is_dict());
++    EXTENSION_FUNCTION_VALIDATE(args()[0].is_none() || args()[0].is_string());
++    const auto& params = args()[1].GetDict();
++    const auto* type = params.FindString("type");
++    const auto* title = params.FindString("title");
++    const auto* message = params.FindString("message");
++    const auto* icon_url = params.FindString("iconUrl");
++    EXTENSION_FUNCTION_VALIDATE(type && title && message);
++    if (*type != "basic")
++      return RespondNow(Error("Only basic notifications are supported."));
++
++    id_ = args()[0].is_string() ? args()[0].GetString() : std::string();
++    if (id_.empty())
++      id_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
++    if (id_.size() > 500u)
++      return RespondNow(Error("Notification ID exceeds 500 bytes."));
++
++    options_.title = base::UTF8ToUTF16(*title);
++    options_.msg = base::UTF8ToUTF16(*message);
++    options_.silent = params.FindBool("silent").value_or(false);
++    options_.has_reply = false;
++    if (params.FindBool("requireInteraction").value_or(false))
++      options_.timeout_type = u"never";
++
++    // Resolve the icon within this extension package. External URLs are never
++    // loaded by the browser process on behalf of an extension.
++    if (icon_url) {
++      const GURL url = extension()->GetResourceURL(*icon_url);
++      if (url.is_valid()) {
++        auto path = file_util::ExtensionURLToRelativeFilePath(url);
++        if (!path.empty()) {
++          if (auto* loader = ImageLoader::Get(browser_context())) {
++            loader->LoadImageAsync(
++                extension(), extension()->GetResource(path), gfx::Size(128, 128),
++                base::BindOnce(&ElectronNotificationsCreateFunction::OnIcon,
++                               this));
++            return did_respond() ? AlreadyResponded() : RespondLater();
++          }
++        }
++      }
++    }
++    return RespondNow(Show());
++  }
++
++  void OnIcon(const gfx::Image& image) {
++    if (!image.IsEmpty())
++      options_.icon = image.AsBitmap();
++    Respond(Show());
++  }
++
++  ResponseValue Show() {
++    auto* context = browser_context();
++    auto* registry = context ? ExtensionRegistry::Get(context) : nullptr;
++    if (!registry ||
++        registry->enabled_extensions().GetByID(extension_id()) != extension()) {
++      return Error("The extension is no longer enabled.");
++    }
++
++    auto* presenter = electron::ElectronBrowserClient::Get()
++                          ->GetNotificationPresenter();
++    if (!presenter)
++      return Error("Native notifications are unavailable.");
++    if (!ExtensionNotifications::Get(context, true)
++             ->Create(presenter, extension_id(), id_, options_)) {
++      return Error("The native notification could not be displayed.");
++    }
++    return WithArguments(id_);
++  }
++
++  std::string id_;
++  electron::NotificationOptions options_;
++};
++
++class ElectronNotificationsClearFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("notifications.clear", NOTIFICATIONS_CLEAR)
++
++ private:
++  ~ElectronNotificationsClearFunction() override = default;
++
++  ResponseAction Run() override {
++    EXTENSION_FUNCTION_VALIDATE(args().size() == 1u && args()[0].is_string());
++    auto* service = ExtensionNotifications::Get(browser_context(), false);
++    return RespondNow(WithArguments(
++        service && service->Close(extension_id(), args()[0].GetString(), true)));
+   }
+ };
+ 
+@@ -210,6 +480,8 @@
+   // Generated APIs from Electron.
+   api::ElectronGeneratedFunctionRegistry::RegisterAll(registry);
+   registry->RegisterFunction<ElectronWindowsGetAllFunction>();
++  registry->RegisterFunction<ElectronNotificationsCreateFunction>();
++  registry->RegisterFunction<ElectronNotificationsClearFunction>();
+ 
+   // This provider is added after CoreExtensionsBrowserAPIProvider, so this
+   // replaces the core registrations.
+diff --git a/shell/common/extensions/api/BUILD.gn b/shell/common/extensions/api/BUILD.gn
+--- a/shell/common/extensions/api/BUILD.gn
++++ b/shell/common/extensions/api/BUILD.gn
+@@ -40,6 +40,7 @@
+     "action.json",
+     "browser_action.json",
+     "extension.json",
++    "notifications.json",
+     "windows.json",
+     "resources_private.idl",
+     "tabs.json",
+diff --git a/shell/common/extensions/api/_api_features.json b/shell/common/extensions/api/_api_features.json
+--- a/shell/common/extensions/api/_api_features.json
++++ b/shell/common/extensions/api/_api_features.json
+@@ -13,6 +13,10 @@
+ {
+   "action": {
+     "dependencies": ["manifest:action"],
++    "contexts": ["privileged_extension"]
++  },
++  "notifications": {
++    "dependencies": ["permission:notifications"],
+     "contexts": ["privileged_extension"]
+   },
+   "windows": {
+diff --git a/shell/browser/notifications/win/windows_toast_notification.cc b/shell/browser/notifications/win/windows_toast_notification.cc
+--- a/shell/browser/notifications/win/windows_toast_notification.cc
++++ b/shell/browser/notifications/win/windows_toast_notification.cc
+@@ -564,7 +564,8 @@
+ void WindowsToastNotification::Dismiss() {
+   DebugLog("Hiding notification");
+ 
+-  (*toast_notifier_)->Hide(toast_notification_.Get());
++  if (toast_notification_)
++    (*toast_notifier_)->Hide(toast_notification_.Get());
+ }
+ 
+ std::u16string WindowsToastNotification::GetToastXml(
+diff --git a/shell/common/extensions/api/notifications.json b/shell/common/extensions/api/notifications.json
+new file mode 100644
+--- /dev/null
++++ b/shell/common/extensions/api/notifications.json
+@@ -0,0 +1,108 @@
++[
++  {
++    "namespace": "notifications",
++    "description": "Show native extension notifications.",
++    "types": [
++      {
++        "id": "NotificationOptions",
++        "type": "object",
++        "properties": {
++          "type": {
++            "type": "string"
++          },
++          "title": {
++            "type": "string"
++          },
++          "message": {
++            "type": "string"
++          },
++          "iconUrl": {
++            "type": "string",
++            "optional": true
++          },
++          "silent": {
++            "type": "boolean",
++            "optional": true
++          },
++          "requireInteraction": {
++            "type": "boolean",
++            "optional": true
++          }
++        }
++      }
++    ],
++    "functions": [
++      {
++        "name": "create",
++        "type": "function",
++        "nocompile": true,
++        "parameters": [
++          {
++            "name": "notificationId",
++            "type": "string",
++            "optional": true
++          },
++          {
++            "name": "options",
++            "$ref": "NotificationOptions"
++          }
++        ],
++        "returns_async": {
++          "name": "callback",
++          "parameters": [
++            {
++              "name": "notificationId",
++              "type": "string"
++            }
++          ]
++        }
++      },
++      {
++        "name": "clear",
++        "type": "function",
++        "nocompile": true,
++        "parameters": [
++          {
++            "name": "notificationId",
++            "type": "string"
++          }
++        ],
++        "returns_async": {
++          "name": "callback",
++          "parameters": [
++            {
++              "name": "wasCleared",
++              "type": "boolean"
++            }
++          ]
++        }
++      }
++    ],
++    "events": [
++      {
++        "name": "onClicked",
++        "type": "function",
++        "parameters": [
++          {
++            "name": "notificationId",
++            "type": "string"
++          }
++        ]
++      },
++      {
++        "name": "onClosed",
++        "type": "function",
++        "parameters": [
++          {
++            "name": "notificationId",
++            "type": "string"
++          },
++          {
++            "name": "byUser",
++            "type": "boolean"
++          }
++        ]
++      }
++    ]
++  }
++]
+diff --git a/shell/common/extensions/electron_extensions_api_provider.cc b/shell/common/extensions/electron_extensions_api_provider.cc
+--- a/shell/common/extensions/electron_extensions_api_provider.cc
++++ b/shell/common/extensions/electron_extensions_api_provider.cc
+@@ -36,6 +36,8 @@
+     {mojom::APIPermissionID::kPdfViewerPrivate, "pdfViewerPrivate"},
+ #endif
+     {mojom::APIPermissionID::kManagement, "management"},
++    {mojom::APIPermissionID::kNotifications, "notifications",
++     APIPermissionInfo::kFlagDoesNotRequireManagedSessionFullLoginWarning},
+     {mojom::APIPermissionID::kTab, "tabs",
+      APIPermissionInfo::kFlagRequiresManagementUIWarning},
+     {mojom::APIPermissionID::kScripting, "scripting",

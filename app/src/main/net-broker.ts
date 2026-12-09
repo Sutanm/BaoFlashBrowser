@@ -1,8 +1,9 @@
 import { ipcMain, net } from 'electron'
 import type { ClientRequest, IncomingMessage } from 'electron'
-import { brokerRefererMarker, BROKER_REFERER_HEADER } from './broker-token'
+import { brokerRefererMarker, BROKER_REFERER_HEADER, supportsBrokerRequestReferrer } from './broker-token'
 import { allowsCrossOrigin } from './crossdomain'
 import { isPageView } from './page-views'
+import { trimReferer } from '../shared/referer'
 
 /**
  * 引擎网络 broker（架构 §3 引擎「站点兼容规则」、§3 IPC）。
@@ -20,8 +21,8 @@ import { isPageView } from './page-views'
  * - 跨源读取要求目标站 `crossdomain.xml` 允许该来源；同源按完整 origin 比较。
  * - 逐跳处理重定向：每一跳都重新授权，不跨协议回退。
  * - Cookie 交给 Chromium（`useSessionCookies`），不再手工拼 header。
- * - `Referer` 用带随机令牌的私有标记，由页面会话的 `onBeforeSendHeaders` 还原，
- *   令牌不匹配的标记一律剥离（页面无法伪造 Referer）。
+ * - 每一跳先按目标裁剪 `Referer`，再由主进程写入单次请求。旧内核通过
+ *   页面会话的 `onBeforeSendHeaders` 还原带私有令牌的标记。
  */
 const MAX_BODY_BYTES = 32 * 1024 * 1024
 const MAX_REDIRECTS = 5
@@ -52,7 +53,8 @@ function requestOnce(
   url: string,
   headers: Record<string, string>,
   timeoutMs: number,
-  target: Electron.Session
+  target: Electron.Session,
+  referrer?: string
 ): Promise<BrokerBytes> {
   return new Promise((resolve, reject) => {
     let settled = false
@@ -64,14 +66,16 @@ function requestOnce(
       else resolve(value as BrokerBytes)
     }
 
-    const request: ClientRequest = net.request({
+    const options: Electron.ClientRequestConstructorOptions & { referrer?: string } = {
       method: 'GET',
       url,
       redirect: 'manual',
       session: target,
       // Cookie 由 Chromium 按会话与站点上下文附加，不再手工拼 header。
-      useSessionCookies: true
-    })
+      useSessionCookies: true,
+      referrer
+    }
+    const request: ClientRequest = net.request(options)
     const timer = setTimeout(() => {
       request.abort()
       finish(new Error('timeout'))
@@ -161,12 +165,15 @@ export function registerNetBroker(): void {
       Accept: '*/*'
     }
     // Referer：4399 的 CDN 缺它会返回 23KB 的「访问错误」内容（正版 2.7MB）。
-    if (initiator) headers[BROKER_REFERER_HEADER] = brokerRefererMarker(initiator)
+    if (initiator && !supportsBrokerRequestReferrer) {
+      headers[BROKER_REFERER_HEADER] = brokerRefererMarker(initiator)
+    }
 
     let current = url
     try {
       for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-        const bytes = await requestOnce(current, headers, FETCH_TIMEOUT_MS, event.sender.session)
+        const referrer = supportsBrokerRequestReferrer ? trimReferer(initiator, current) : undefined
+        const bytes = await requestOnce(current, headers, FETCH_TIMEOUT_MS, event.sender.session, referrer)
         if (bytes.status >= 300 && bytes.status < 400 && bytes.location) {
           const next = new URL(bytes.location, current).href
           // 逐跳授权：重定向到未授权目标一律拒绝，不跟随。

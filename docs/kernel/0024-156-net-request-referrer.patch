@@ -1,0 +1,33 @@
+diff --git a/lib/browser/api/net.ts b/lib/browser/api/net.ts
+index 10f6003ab0..8b00cb88e7 100644
+--- a/lib/browser/api/net.ts
++++ b/lib/browser/api/net.ts
+@@ -23,6 +23,7 @@ function resolveHost(host: string, options?: Electron.ResolveHostOptions): Promi
+ 
+ module.exports = {
+   request,
++  supportsRequestReferrer: true,
+   fetch,
+   resolveHost,
+   isOnline,
+diff --git a/lib/common/api/net-client-request.ts b/lib/common/api/net-client-request.ts
+index 25ef25dedc..95595c518c 100644
+--- a/lib/common/api/net-client-request.ts
++++ b/lib/common/api/net-client-request.ts
+@@ -296,6 +296,7 @@ function parseOptions(
+     useSessionCookies: options.useSessionCookies,
+     credentials: options.credentials,
+     origin: options.origin,
++    referrer: options.referrer,
+     referrerPolicy: options.referrerPolicy,
+     cache: options.cache,
+     allowNonHttpProtocols: Object.hasOwn(options, kAllowNonHttpProtocols),
+@@ -453,7 +454,7 @@ export class ClientRequest extends Writable implements Electron.ClientRequest {
+       }
+       return ret;
+     };
+-    this._urlLoaderOptions.referrer = this.getHeader('referer') || '';
++    this._urlLoaderOptions.referrer ??= this.getHeader('referer') || '';
+     this._urlLoaderOptions.origin = this._urlLoaderOptions.origin || this.getHeader('origin') || '';
+     this._urlLoaderOptions.hasUserActivation = this.getHeader('sec-fetch-user') === '?1';
+     this._urlLoaderOptions.mode = this.getHeader('sec-fetch-mode') || '';

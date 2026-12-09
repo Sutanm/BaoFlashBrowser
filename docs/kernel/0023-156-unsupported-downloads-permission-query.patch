@@ -1,0 +1,15 @@
+diff --git a/shell/common/extensions/electron_extensions_api_provider.cc b/shell/common/extensions/electron_extensions_api_provider.cc
+--- a/shell/common/extensions/electron_extensions_api_provider.cc
++++ b/shell/common/extensions/electron_extensions_api_provider.cc
+@@ -36,6 +36,11 @@
+     {mojom::APIPermissionID::kPdfViewerPrivate, "pdfViewerPrivate"},
+ #endif
+     {mojom::APIPermissionID::kManagement, "management"},
++    // Recognize downloads in permissions.contains() without granting an API
++    // that Electron does not provide. Manifest parsing excludes internal
++    // permissions, so neither required nor optional grants can include it.
++    {mojom::APIPermissionID::kDownloads, "downloads",
++     APIPermissionInfo::kFlagInternal},
+     {mojom::APIPermissionID::kNotifications, "notifications",
+      APIPermissionInfo::kFlagDoesNotRequireManagedSessionFullLoginWarning},
+     {mojom::APIPermissionID::kTab, "tabs",
