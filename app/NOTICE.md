@@ -11,6 +11,7 @@
 | Electron | 45.6.1（自编译） | 应用外壳与运行时 | MIT | ✅ `licenses/LICENSE.electron` 随包 |
 | Chromium | 156.0.8078.129（自编译，支持 PPAPI） | 浏览器内核 | BSD-style + 大量第三方许可 | ✅ 自编译源码树生成的 `licenses/LICENSES.chromium.html` 随包。见 [许可文件来源](licenses/README.md) |
 | Ruffle | 0.8.0 | Flash 模拟引擎（`vendor/ruffle/`） | MIT OR Apache-2.0 | ✅ 许可文本随包（`vendor/ruffle/LICENSE_MIT`、`LICENSE_APACHE`） |
+| [Violentmonkey](https://github.com/violentmonkey/violentmonkey/releases/tag/v2.50.0) | MV3 2.50.0 | 内置用户脚本扩展 | MIT | 许可文本随包（`vendor/violentmonkey/LICENSE`） |
 | Adobe Flash Player（PPAPI 插件） | 29.0.0.171 | 原生 Flash 引擎 | **Adobe 最终用户许可协议** | **BYOP**：公开包采用 BYOP，内部验证包可含插件。公开包用户自行把 `pepflashplayer64.dll` 放到 `<exe目录>\flash\`；用户没放时应用会**自动发现本机已安装的那一份**（系统 Macromed、Chrome/Chromium 的 PepperFlash 等，只读不复制），我们只负责加载本机已有文件，不提供来源与下载方式 |
 
 ## 已知缺口（对外发布门禁）
@@ -26,7 +27,7 @@
 
 `npm run pack:win` 会：
 
-1. 用 `scripts/runtime-manifest.json` 校验内核 EXE、PPAPI 插件与 Ruffle 运行时的 SHA-256；
+1. 用 `scripts/runtime-manifest.json` 校验内核 EXE、PPAPI 插件、Ruffle 和 Violentmonkey 资源的 SHA-256；
 2. 检查包内 Flash 插件有且只有一份；
 3. 用 **`licenses/PROVENANCE.json` 的来源锚**校验许可文件：两份文件的 SHA-256 必须与锚一致，
    锚里的内核版本必须同时等于运行时清单与**产物 EXE 实测版本**（只查"存在且非空"不算校验）；

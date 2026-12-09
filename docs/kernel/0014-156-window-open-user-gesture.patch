@@ -1,26 +1,26 @@
 diff --git a/docs/api/web-contents.md b/docs/api/web-contents.md
-index dcac97b489..472956d7db 100644
+index dcac97b489..f8b4886f66 100644
 --- a/docs/api/web-contents.md
 +++ b/docs/api/web-contents.md
-@@ -236,6 +236,18 @@ Returns:
-     * `new-window` - Corresponds to a shift + left click.
-     * `other` - A catch-all for the remaining Chromium dispositions not
-       handled by Electron.
-+  * `userGesture` boolean (optional) - Whether Chromium saw a transient user
-+    activation (`effective_transient_activation_state`) on the **initiating
-+    frame** when this window request was made. This is the authoritative signal
-+    for "did a user just click this?" and it is correct for cross-origin
-+    (out-of-process) iframes, which do not report input events to the
-+    `webContents` that hosts them.
-+    * `true` - a real user gesture (click, key press, tap) triggered the call.
-+    * `false` - no gesture: the page opened a window on its own, which is what
-+      popup blockers are meant to stop.
-+    * `undefined` - the runtime predates
-+      `0014-156-window-open-user-gesture.patch`; callers must treat this as
-+      "unknown" rather than `false`.
+@@ -1483,6 +1483,18 @@ Ignore application menu shortcuts while this web contents is focused.
+       will be sent to the new window, along with the appropriate headers that will
+       be set. If no post data is to be sent, the value will be `null`. Only defined
+       when the window is being created by a form that set `target=_blank`.
++    * `userGesture` boolean (optional) - Whether Chromium saw a transient user
++      activation (`effective_transient_activation_state`) on the **initiating
++      frame** when this window request was made. This is the authoritative signal
++      for "did a user just click this?" and it is correct for cross-origin
++      (out-of-process) iframes, which do not report input events to the
++      `webContents` that hosts them.
++      * `true` - a real user gesture (click, key press, tap) triggered the call.
++      * `false` - no gesture: the page opened a window on its own, which is what
++        popup blockers are meant to stop.
++      * `undefined` - the runtime predates
++        `0014-156-window-open-user-gesture.patch`; callers must treat this as
++        "unknown" rather than `false`.
  
- Emitted _after_ successful creation of a window via `window.open` in the renderer.
- Not emitted if the creation of the window is canceled from
+   Returns `WindowOpenHandlerResponse` - When set to `{ action: 'deny' }` cancels the creation of the new
+   window. `{ action: 'allow' }` will allow the new window to be created.
 diff --git a/lib/browser/api/web-contents.ts b/lib/browser/api/web-contents.ts
 index 1f7f125e3a..36a9f0c6bb 100644
 --- a/lib/browser/api/web-contents.ts

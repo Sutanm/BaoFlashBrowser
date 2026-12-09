@@ -2,7 +2,7 @@
 
 2026-12-05 更新。这里索引当前工程口径、决策和历史证据。
 
-**当前项目状态：M0 已通过，M1 已验收，M2 本机功能验收完成、整体待发布门禁，M3 尚未立项。**（口径来源见 [kickoff/README](kickoff/README.md)）
+**当前项目状态：M0 已通过，M1 已验收，M2 本机功能验收完成、内部工程验收待独立复建与依赖校验。M3 已立项，首轮为 A2 CDP Hub。**（口径来源见 [kickoff/README](kickoff/README.md)）
 
 ## 1. 文档分类
 
@@ -22,7 +22,7 @@
 | --- | --- | --- | --- |
 | 产品定位、Agent 与自动化 | [Agent 与自动化架构](agent-automation-architecture.md) | **现行权威** | 覆盖旧 §1、§5、F0–F10 |
 | 浏览器工程合同 | [11-22 提案](discussions/2026-11-22-bfb-next-architecture.md) | **部分现行** | §1、§5 及冲突的交付顺序已被专项文档替代 |
-| 交付顺序与阶段验收 | [Agent/自动化架构 §18](agent-automation-architecture.md#18-交付顺序) + [`kickoff/`](kickoff/README.md) | **现行** | M0 已通过、M1 已验收、M2 本机功能验收完成、M3 未立项 |
+| 交付顺序与阶段验收 | [Agent/自动化架构 §18](agent-automation-architecture.md#18-交付顺序) + [`kickoff/`](kickoff/README.md) | **现行** | M0 已通过、M1 已验收、M2 本机功能验收完成、M3 的 A2 已立项 |
 | 旧 Agent 架构 F0–F10 | [11-21 讨论稿 §F](discussions/2026-11-21-bfb-next-architecture.md) | **已归档（文内标注）** | 仅作历史依据，不再实施 |
 | 反需求与放权边界 | [11-23 边界文档](discussions/2026-11-23-bfb-next-agent-boundary.md) | **已吸收的讨论记录** | 有效原则已并入 SSOT §15/§20 |
 | 飞窗（叠加层）渲染进程与预热策略 | [overlay demo](discussions/2026-11-25-overlay-shared-process-demo.md) §5–§7 | **现行** | 共享外壳渲染进程（默认）+ `overlay.prewarm` 常驻预热；同主题的 review/question 两篇，question 已[归档](archive/2026-11-25-overlay-experience-question.md) |

@@ -88,7 +88,7 @@ function verifyProvenance() {
     // public 是 BYOP：运行时里本来就可以没有 Adobe 插件，产物反正会剔除。
     if (PROFILE === 'public' && relative.endsWith('pepflashplayer64.dll')) continue
     // 清单里混了两类路径：`.runtime/win-x64/...`（运行时输入，按实际目录解析）与
-    // `vendor/ruffle/...`（应用资源，按仓库根解析）。
+    // `vendor/...`（应用资源，按应用根目录解析）。
     const inRuntime = relative.startsWith('.runtime/win-x64/')
     const rel = inRuntime ? relative.slice('.runtime/win-x64/'.length) : relative
     const file = inRuntime ? join(runtimeDir, rel) : join(root, rel)
@@ -516,7 +516,10 @@ const manifest = {
     electron: '.runtime/win-x64/electron.exe',
     ruffle: Object.entries(manifestSource.files)
       .filter(([file]) => file.startsWith('vendor/ruffle/'))
-      .map(([file, hash]) => ({ file: file.replace('vendor/ruffle/', ''), sha256: hash }))
+      .map(([file, hash]) => ({ file: file.replace('vendor/ruffle/', ''), sha256: hash })),
+    violentmonkey: Object.entries(manifestSource.files)
+      .filter(([file]) => file.startsWith('vendor/violentmonkey/'))
+      .map(([file, hash]) => ({ file, sha256: hash }))
   },
   flash: PROFILE === 'public'
     ? {
@@ -530,7 +533,8 @@ const manifest = {
     electron: 'licenses/LICENSE.electron',
     chromium: 'licenses/LICENSES.chromium.html',
     chromiumNote: '由当前自编译内核源码树的 Chromium credits 生成',
-    ruffle: ['vendor/ruffle/LICENSE_MIT', 'vendor/ruffle/LICENSE_APACHE']
+    ruffle: ['vendor/ruffle/LICENSE_MIT', 'vendor/ruffle/LICENSE_APACHE'],
+    violentmonkey: 'vendor/violentmonkey/LICENSE'
   },
   releaseBlockers: [
     '代码签名未完成（未提供 WIN_CSC_LINK / CSC_LINK）',

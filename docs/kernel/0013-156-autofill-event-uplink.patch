@@ -1,8 +1,8 @@
 diff --git a/electron/shell/common/api/api.mojom b/electron/shell/common/api/api.mojom
-index 34e1bbf..4998462 100644
+index 3b3fd2c..4998462 100644
 --- a/electron/shell/common/api/api.mojom
 +++ b/electron/shell/common/api/api.mojom
-@@ -92,10 +92,67 @@ interface ElectronAutofillAgent {
+@@ -92,9 +92,67 @@ interface ElectronAutofillAgent {
    AcceptDataListSuggestion(mojo_base.mojom.String16 value);
  };
  
@@ -64,7 +64,6 @@ index 34e1bbf..4998462 100644
  interface ElectronAutofillDriver {
    ShowAutofillPopup(gfx.mojom.RectF bounds, array<mojo_base.mojom.String16> values, array<mojo_base.mojom.String16> labels);
    HideAutofillPopup();
--
 +  // 渲染 -> 浏览器：表单事件上行。方向与 ElectronAutofillAgent 相反，
 +  // 后者是浏览器 -> 渲染（AcceptDataListSuggestion）。
 +  NotifyAutofillEvent(AutofillEvent event);

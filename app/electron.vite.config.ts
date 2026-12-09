@@ -27,6 +27,7 @@ export default defineConfig({
           index: resolve(__dirname, 'src/preload/index.ts'),
           page: resolve(__dirname, 'src/preload/page.ts'),
           'popup-chrome': resolve(__dirname, 'src/preload/popup-chrome.ts'),
+          'extension-view': resolve(__dirname, 'src/preload/extension-view.ts'),
           // 页面侧 JSONP 捕获旁路（P1-d）。**所有**页面视图都要挂，
           // 包括 PPAPI 引擎的视图（7k7k 这类老站点默认走 PPAPI）。
           'page-capture': resolve(__dirname, 'src/preload/page-capture-entry.ts'),

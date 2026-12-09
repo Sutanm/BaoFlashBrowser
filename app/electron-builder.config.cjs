@@ -14,7 +14,7 @@ const canSign = Boolean(process.env.WIN_CSC_LINK || process.env.CSC_LINK)
 module.exports = {
   appId: 'com.baoflashbrowser.next',
   electronVersion: kernel.versions.electron,
-  // `vendor/` 里是版本固定的 Ruffle 运行时（见 vendor/ruffle/PROVENANCE.md），
+  // `vendor/` 包含版本固定的 Ruffle 运行时和 Violentmonkey 扩展，
   // 主进程按 app.getAppPath() 读取，必须打进 asar。
   // 原生插件（Windows Hello 门禁 A 档）只收 .node。
   //
