@@ -197,8 +197,8 @@ node scripts/probe-dnr-redirect-transform.cjs   # 实验 A：直接请求，当�
 
 - 主仓库 `D:\java_workspace\BaoFlashBrowserNext`，内核树 `D:\electron-build-156\cr\src`
   （注意 `cr\src\electron` 是**嵌套的独立 git 仓库**，`cr/src` 根是另一个）
-- 当前全部干净，运行时 `8AF0ABEF1BB5AEB6908E323862415005FCDF563FC11672FA4CA67D6C5F67D6F2`
-  （279,416,832 B）
+- 当前全部干净，运行时 `F4956D6C46F7BA79B2DD56E4CA5EEB8A1CBA09EEAA62C9F89A15304FC7C38804`
+  （279,427,072 B）
 - 已交付：`cookies`(0026) / `contextMenus`(0027) / `downloads`(0028) / `commands`(0029) /
   `identity.getRedirectURL`(0030)
 - `identity` 的完整排查记录在 `docs/reports/2026-12-10-identity-oauth-findings.md`

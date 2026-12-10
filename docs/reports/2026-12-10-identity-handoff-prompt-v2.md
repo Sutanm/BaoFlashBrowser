@@ -1,5 +1,16 @@
 # 交接提示词 v2：实现 `chrome.identity` 的通用 OAuth 半
 
+> ## ⛔ 已被否决（2026-12-10 晚，本文不要再用）
+>
+> 本文是 v2，曾被当作最新结论。它给出的方案（原生 hooks delegate + `RequestResult
+> ::return_value` 同步返回）**是对的，也已经落地**；但本文对 DNR 的判断是**错的**：
+> 它认定「DNR 的 `redirect.transform` 不作用于 302 目标」，实际上 DNR 没有问题——那
+> 是探针自己的 `urlFilter` 写成了 `|…/callback|`，尾部 `|` 锚定 URL 结尾，而 302
+> 目标带 `?code=X`，于是匹配不上。
+>
+> 见 [DNR 判定证伪报告](2026-12-10-dnr-302-verdict.md)。identity 已完成，见
+> [identity 交付报告](2026-12-10-identity-delivered.md)。
+
 > 用法：把下面整段（从「## 任务」开始）作为新会话的第一条消息。
 > **本文件取代 v1（`2026-12-10-identity-handoff-prompt.md`）**：v1 的「下一步：查谁
 > `require('contextMenus')`」是建立在一次**伪证**上的（见「已验证的事实 5」），作废。
