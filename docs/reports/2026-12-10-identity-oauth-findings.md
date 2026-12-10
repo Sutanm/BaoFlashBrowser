@@ -348,6 +348,14 @@ result.return_value = gin::StringToV8(
 
 ## 三补五、授权窗口的最后一公里：DNR 对 302 重定向不生效
 
+> **⛔ 本节的判定已被推翻（2026-12-10 晚）**：DNR 的 `redirect.transform` **确实**作用于
+> 302 目标；「实验 B 不改写」是因为探针的 `urlFilter` 写成了 `|…/callback|`（尾部 `|`
+> 锚定 URL 结尾），而 302 目标带 `?code=…`，于是匹配不上。暴力猴的真实规则是
+> `urlFilter: "|" + redirect_uri`（只有前导 `|`），不受影响。
+> 证据：[`2026-12-10-dnr-302-verdict.md`](2026-12-10-dnr-302-verdict.md)。
+> 授权窗口已交付：[`2026-12-10-identity-delivered.md`](2026-12-10-identity-delivered.md)。
+> 本节的排查过程保留作追溯，**结论不要引用**。
+
 授权窗口（B 方案）写完后跑全链路，卡在一个**新发现**上。
 
 ### 现象

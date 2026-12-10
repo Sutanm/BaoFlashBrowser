@@ -1,5 +1,20 @@
 # 交接提示词 v3：DNR `redirect.transform` 不作用于 302 重定向目标
 
+> ## ⛔ 已被否决（2026-12-10 晚，本文不要再用）
+>
+> 本文的问题前提**不成立**：DNR 的 `redirect.transform` **是**作用于 302 目标的，
+> 内核没有 bug，不需要修。上一轮的「实验 B 失败」是探针自己的 `urlFilter`
+> 写成了 `|…/callback|`（尾部 `|` 锚定 URL 结尾）而 302 目标带 `?code=…` 造成的假阴性。
+>
+> 证据与复现命令：[`2026-12-10-dnr-302-verdict.md`](2026-12-10-dnr-302-verdict.md)
+> （三个探针：`probe-dnr-redirect-matrix` / `probe-dnr-urlfilter-anchor` /
+> `probe-identity-oauth-chain`）。
+>
+> 现状：[`2026-12-10-identity-delivered.md`](2026-12-10-identity-delivered.md) ——
+> `identity` 的通用 OAuth 半（含授权窗口）已交付，内核一行没改。
+>
+> 下面保留原文仅作追溯，**不要照着做**。
+
 > 用法：把「## 任务」以下整段作为新会话的第一条消息。
 > **本文件取代 v1 / v2**：v1 的「查谁 `require('contextMenus')`」建立在一次伪证上，
 > v2 的「照 v2 方案实现 identity」其前提已被本轮实验否证——`launchWebAuthFlow`
