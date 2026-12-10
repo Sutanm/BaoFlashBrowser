@@ -10,9 +10,9 @@
 | --- | --- |
 | 内核 | **Chromium 156.0.8078.129 / Electron 45.6.1 / Node.js 24.23.0** |
 | 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels+session-default-zoom-level+userscript` |
-| 大小 / SHA-256 | 279,261,696 B / `0C560A7E02F98DF69EC261F44B3DB330D2663CB814FD4037B0E9BC51FA9E7DDE` |
-| 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c`。0017–0026 按清单记录应用到原构建树并增量编译。 |
-| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**、**0013-156–0026-156**。Userscript 变更见 [M3 专项记录](../kickoff/m3-specialized-capabilities.md#userscript-平台准备)。 |
+| 大小 / SHA-256 | 279,312,896 B / `30836970BD9AD8C42FFF3256DF8D24C7ABEA4D52007C91B8B960B64808B39243` |
+| 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c`。0017–0027 按清单记录应用到原构建树并增量编译。 |
+| 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**、**0013-156–0027-156**。Userscript 变更见 [M3 专项记录](../kickoff/m3-specialized-capabilities.md#userscript-平台准备)。 |
 | 未采用 | 142 谱系的 12 份，见 §9 |
 | 插件 | `pepflashplayer64.dll` 29.0.0.171，SHA-256 `85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F`（BYOP，与内核版本无关） |
 
