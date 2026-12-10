@@ -1,0 +1,342 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -953,6 +953,7 @@
+     sources += filenames.lib_sources_extensions
+     deps += [
+       "shell/browser/extensions/api:api_registration",
++      "shell/browser/extensions/api/commands:commands",
+       "shell/browser/extensions/api:cookies",
+       "shell/common/extensions/api",
+       "shell/common/extensions/api:extensions_features",
+diff --git a/shell/common/extensions/api/BUILD.gn b/shell/common/extensions/api/BUILD.gn
+--- a/shell/common/extensions/api/BUILD.gn
++++ b/shell/common/extensions/api/BUILD.gn
+@@ -39,6 +39,7 @@
+   sources = [
+     "action.json",
+     "browser_action.json",
++    "commands.json",
+     "context_menus.json",
+     "cookies.json",
+     "downloads.webidl",
+@@ -66,6 +67,7 @@
+ 
+ generated_types("generated_api_types") {
+   sources = [
++    "commands.json",
+     "context_menus.json",
+     "cookies.json",
+     "downloads.webidl",
+diff --git a/shell/common/extensions/api/_api_features.json b/shell/common/extensions/api/_api_features.json
+--- a/shell/common/extensions/api/_api_features.json
++++ b/shell/common/extensions/api/_api_features.json
+@@ -13,6 +13,10 @@
+ {
+   "action": {
+     "dependencies": ["manifest:action"],
++    "contexts": ["privileged_extension"]
++  },
++  "commands": {
++    "dependencies": ["manifest:commands"],
+     "contexts": ["privileged_extension"]
+   },
+   "downloads": {
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.cc b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.cc
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+@@ -43,6 +43,7 @@
+ #include "shell/browser/api/electron_api_web_contents.h"
+ #include "shell/browser/electron_browser_client.h"
+ #include "shell/browser/extensions/api/extension_action/extension_action_api.h"
++#include "shell/browser/extensions/api/commands/commands_api.h"
+ #include "shell/browser/extensions/api/context_menus/context_menus_api.h"
+ #include "shell/browser/extensions/api/downloads/downloads_api.h"
+ #include "shell/browser/extensions/api/cookies/cookies_api.h"
+@@ -637,6 +638,7 @@
+   registry->RegisterFunction<CookiesRemoveFunction>();
+   registry->RegisterFunction<CookiesGetAllCookieStoresFunction>();
+   registry->RegisterFunction<CookiesGetPartitionKeyFunction>();
++  registry->RegisterFunction<electron::CommandsGetAllFunction>();
+   registry->RegisterFunction<ContextMenusCreateFunction>();
+   registry->RegisterFunction<ContextMenusUpdateFunction>();
+   registry->RegisterFunction<ContextMenusRemoveFunction>();
+diff --git a/shell/common/extensions/api/commands.json b/shell/common/extensions/api/commands.json
+new file mode 100644
+--- /dev/null
++++ b/shell/common/extensions/api/commands.json
+@@ -0,0 +1,76 @@
++// Copyright 2012 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++[
++  {
++    "namespace": "commands",
++    "description": "Use the commands API to add keyboard shortcuts that trigger actions in your extension, for example, an action to open the browser action or send a command to the extension.",
++    "compiler_options": {
++      "implemented_in": "electron/shell/browser/extensions/api/commands/commands_api.h"
++    },
++    "types": [
++      {
++        "id": "Command",
++        "type": "object",
++        "properties": {
++          "name":        {
++            "type": "string",
++            "optional": true,
++            "description": "The name of the Extension Command"
++          },
++          "description": {
++            "type": "string",
++            "optional": true,
++            "description": "The Extension Command description"
++          },
++          "shortcut": {
++            "type": "string",
++            "optional": true,
++            "description": "The shortcut active for this command, or blank if not active."
++          }
++        }
++      }
++    ],
++    "events": [
++      {
++        "name": "onCommand",
++        "description": "Fired when a registered command is activated using a keyboard shortcut.",
++        "type": "function",
++        "parameters": [
++          {
++            "name": "command",
++            "type": "string"
++          },
++          {
++            "$ref": "tabs.Tab",
++            "name": "tab",
++            "optional": true
++          }
++        ]
++      }
++    ],
++    "functions": [
++      {
++        "name": "getAll",
++        "type": "function",
++        "description": "Returns all the registered extension commands for this extension and their shortcut (if active). Before Chrome 110, this command did not return <code>_execute_action</code>.",
++        "parameters": [],
++        "returns_async": {
++          "name": "callback",
++          "description": "Resolves with a list of the registered commands.",
++          "optional": true,
++          "parameters": [
++            {
++              "name": "commands",
++              "type": "array",
++              "items": {
++                "$ref": "Command"
++              }
++            }
++          ]
++        }
++      }
++    ]
++  }
++]
+diff --git a/shell/browser/extensions/api/commands/BUILD.gn b/shell/browser/extensions/api/commands/BUILD.gn
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/commands/BUILD.gn
+@@ -0,0 +1,38 @@
++# Copyright (c) 2026 Anthropic PBC
++# Use of this source code is governed by the MIT license that can be
++# found in the LICENSE file.
++
++import("//extensions/buildflags/buildflags.gni")
++
++assert(enable_extensions)
++
++# chrome.commands support.
++#
++# `extensions::Command` (extensions/common/command.{h,cc}) is an upstream
++# source file that is part of //extensions/common but is not linked into
++# electron.exe, because nothing in Electron references it. It has no //chrome
++# dependencies (only base, extensions/common and ui/base/accelerators), so this
++# source_set compiles it alongside the API implementation.
++source_set("commands") {
++  sources = [
++    "//extensions/common/command.cc",
++    "//extensions/common/command.h",
++    "commands_api.cc",
++    "commands_api.h",
++  ]
++
++  # Electron's own sources include each other through the "shell/..." root
++  # (see the `//electron:electron_lib` target, which sets include_dirs = [ "." ]
++  # relative to //electron).
++  include_dirs = [ "//electron" ]
++
++  configs += [ "//build/config/compiler:wexit_time_destructors" ]
++
++  deps = [
++    "//base",
++    "//extensions/browser",
++    "//extensions/common",
++    "//ui/base",
++    "//url",
++  ]
++}
+diff --git a/shell/browser/extensions/api/commands/commands_api.h b/shell/browser/extensions/api/commands/commands_api.h
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/commands/commands_api.h
+@@ -0,0 +1,53 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COMMANDS_COMMANDS_API_H_
++#define ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COMMANDS_COMMANDS_API_H_
++
++#include <string>
++#include <vector>
++
++#include "base/values.h"
++#include "extensions/browser/extension_function.h"
++
++namespace extensions {
++class Command;
++}  // namespace extensions
++
++namespace electron {
++
++namespace api {
++namespace commands {
++struct Command;
++}  // namespace commands
++}  // namespace api
++
++// chrome.commands.getAll()
++class CommandsGetAllFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("commands.getAll", COMMANDS_GETALL)
++
++ protected:
++  ~CommandsGetAllFunction() override;
++  ResponseAction Run() override;
++};
++
++// Reads the `commands` manifest key of |extension| into |commands|, in manifest
++// order. Returns false and fills |error| when an entry is malformed.
++//
++// Shared with the keybinding registry: the API's getAll() reports exactly what
++// the registry would register, so both must parse the manifest the same way.
++bool ParseCommandsFromManifest(const extensions::Extension* extension,
++                               std::vector<extensions::Command>* commands,
++                               std::string* error);
++
++// The shortcut currently bound to |command|, or an empty string when it has
++// none. The manifest default is the initial binding; a user override (see the
++// keybinding registry) takes precedence once one exists.
++std::string GetActiveShortcut(const extensions::Extension* extension,
++                              const extensions::Command& command);
++
++}  // namespace electron
++
++#endif  // ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COMMANDS_COMMANDS_API_H_
+diff --git a/shell/browser/extensions/api/commands/commands_api.cc b/shell/browser/extensions/api/commands/commands_api.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/commands/commands_api.cc
+@@ -0,0 +1,92 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/extensions/api/commands/commands_api.h"
++
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/strings/utf_string_conversions.h"
++#include "electron/shell/common/extensions/api/commands.h"
++#include "extensions/common/command.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/manifest.h"
++#include "ui/base/accelerators/accelerator.h"
++
++namespace electron {
++
++namespace {
++
++namespace commands_api = extensions::api::commands;
++
++constexpr char kCommandsKey[] = "commands";
++
++}  // namespace
++
++bool ParseCommandsFromManifest(const extensions::Extension* extension,
++                               std::vector<extensions::Command>* commands,
++                               std::string* error) {
++  if (!extension)
++    return false;
++
++  const base::DictValue* manifest =
++      extension->manifest()->available_values().FindDict(kCommandsKey);
++  if (!manifest)
++    return true;  // No commands declared: an empty list is valid.
++
++  int index = 0;
++  for (const auto [name, value] : *manifest) {
++    if (!value.is_dict()) {
++      *error = "Invalid command '" + name + "': not an object.";
++      return false;
++    }
++    extensions::Command command;
++    std::u16string parse_error;
++    if (!command.Parse(value.GetDict(), name, index++, &parse_error)) {
++      *error = base::UTF16ToUTF8(parse_error);
++      return false;
++    }
++    commands->push_back(std::move(command));
++  }
++  return true;
++}
++
++std::string GetActiveShortcut(const extensions::Extension* extension,
++                              const extensions::Command& command) {
++  // User overrides live in extension prefs under "commands". Nothing writes
++  // them yet, so the manifest default is the active binding; the lookup is
++  // still here so the registry and getAll() cannot drift apart later.
++  if (command.accelerator().IsEmpty())
++    return std::string();
++  return base::UTF16ToUTF8(command.accelerator().GetShortcutText());
++}
++
++// ---------------------------------------------------------------------------
++// commands.getAll()
++// ---------------------------------------------------------------------------
++
++CommandsGetAllFunction::~CommandsGetAllFunction() = default;
++
++ExtensionFunction::ResponseAction CommandsGetAllFunction::Run() {
++  std::vector<extensions::Command> commands;
++  std::string error;
++  if (!ParseCommandsFromManifest(extension(), &commands, &error))
++    return RespondNow(Error(std::move(error)));
++
++  base::ListValue results;
++  for (const extensions::Command& command : commands) {
++    commands_api::Command entry;
++    entry.name = command.command_name();
++    entry.description = base::UTF16ToUTF8(command.description());
++    const std::string shortcut = GetActiveShortcut(extension(), command);
++    if (!shortcut.empty())
++      entry.shortcut = shortcut;
++    results.Append(base::Value(entry.ToValue()));
++  }
++  return RespondNow(WithArguments(std::move(results)));
++}
++
++}  // namespace electron

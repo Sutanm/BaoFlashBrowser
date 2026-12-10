@@ -1,7 +1,7 @@
 {
   "说明": "打包门禁：编译/准备阶段产物的期望 SHA-256。pack-win.cjs 在打包前逐项校验，不匹配即失败。更新内核或插件后必须同步更新本文件并在提交信息里写明来源。",
   "kernel": {
-    "tag": "bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels+session-default-zoom-level+userscript+extension-cookies+extension-context-menus+extension-downloads",
+    "tag": "bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels+session-default-zoom-level+userscript+extension-cookies+extension-context-menus+extension-downloads+extension-commands",
     "commit": "b24d26ab2e72a",
     "versions": {
       "electron": "45.6.1",
@@ -27,7 +27,8 @@
       "docs/kernel/0025-156-extension-active-tab.patch",
       "docs/kernel/0026-156-extension-cookies.patch",
       "docs/kernel/0027-156-extension-context-menus.patch",
-      "docs/kernel/0028-156-extension-downloads.patch"
+      "docs/kernel/0028-156-extension-downloads.patch",
+      "docs/kernel/0029-156-extension-commands.patch"
     ],
     "pendingPatches": [],
     "补记": "0009 是**已经在这个二进制里**的（`cr/src` 的 HEAD 就是 `ab3f164c9d704 fix(ppapi): restore Flash font pipeline`，0010 又是在同一棵树上增量编译的），旧版清单漏记了它——于是「这个二进制由哪些补丁构成」不可复核（2026-11-28 审计 P2）。",
@@ -63,10 +64,10 @@
       "rightDockSwitch": "（156 起不再需要命令行开关：0001 把 WCO 覆写挪进 if (dock_state_.empty())，显式 mode 直接生效）"
     },
     "156 PPAPI": "PPAPI 的三份 142 补丁（0001 插件路径、0002 进程沙箱、0009 字体管线）没有以 .patch 形式记录在 156 上——156 的 PPAPI 是**重新移植**（约 60 个文件，见 docs/reports/port/），不属于「补丁」范畴。",
-    "156 构建记录": "Electron 45.6.1 上游基线 5be310e6f2，本地构建修复 ba7963b4b8，Chromium 156.0.8078.129 基线 b24d26ab2e72a。2026-12-10 在同一构建树增量编译应用 0017–0028 的 Windows x64 运行时，内核 279,395,328 B。0026 cookies；0027 contextMenus；0028 downloads（WebIDL schema 管线 + DownloadsEventRouter + 14 个函数 + 4 个事件）。"
+    "156 构建记录": "Electron 45.6.1 上游基线 5be310e6f2，本地构建修复 ba7963b4b8，Chromium 156.0.8078.129 基线 b24d26ab2e72a。2026-12-10 在同一构建树增量编译应用 0017–0029 的 Windows x64 运行时，内核 279,401,472 B。0026 cookies；0027 contextMenus；0028 downloads；0029 commands（命名空间 getAll 已完成）。"
   },
   "files": {
-    ".runtime/win-x64/electron.exe": "5BBE254FD4871D495E2D4AD32B76D25EA82C6EDB5AF946986D8C3D24A6B02E0C",
+    ".runtime/win-x64/electron.exe": "90F4C2D241C9220152270DCE9153400C67AFE34877FA4AABE1FF57E664116090",
     ".runtime/win-x64/pepflashplayer64.dll": "85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F",
     "vendor/ruffle/ruffle.js": "3ABFDEEE9373E3AD654973D31CBB255D75DFDCBF44124D5D9882F026D99BC8B7",
     "vendor/ruffle/ruffle_web_bg.QDRSAAAZ.wasm": "AB23C8D226603425F4F4B620AA035C64DF46DBA9E8149E7E33EF54E0A25547CB",
