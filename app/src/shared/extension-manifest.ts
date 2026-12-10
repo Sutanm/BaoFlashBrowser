@@ -46,7 +46,6 @@
  * 行为级验收见 `app/scripts/probe-extension-cookies.cjs`。
  */
 export const unavailableExtensionPermissions = ['identity'] as const
-
 export type UnavailablePermission = (typeof unavailableExtensionPermissions)[number]
 
 /** 承载权限名字的两个清单键（MV3 里 `host_permissions` 只放 URL 模式，不在适配范围内）。 */

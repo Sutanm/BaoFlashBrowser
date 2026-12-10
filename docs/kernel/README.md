@@ -10,7 +10,7 @@
 | --- | --- |
 | 内核 | **Chromium 156.0.8078.129 / Electron 45.6.1 / Node.js 24.23.0** |
 | 内核 tag | `bao-v156-129-ppapi-core+devtools-explicit-dock+devtools-dock-keeps-scroll+sharedimage-refcount+autofill-event-uplink+window-open-user-gesture+session-clear-zoom-levels+session-default-zoom-level+userscript` |
-| 大小 / SHA-256 | 279,401,472 B / `90F4C2D241C9220152270DCE9153400C67AFE34877FA4AABE1FF57E664116090` |
+| 大小 / SHA-256 | 279,406,592 B / `D34BACEF3D549247B62CD8945628FC94C81E096585D0D189836AD713D202CBC8` |
 | 构建提交 | Electron `ba7963b4b8` 基于上游 `5be310e6f2`，Chromium `b24d26ab2e72a` 基于 PPAPI 移植 `73eba81ae524c`。0017–0028 按清单记录应用到原构建树并增量编译。 |
 | 已进入二进制的补丁 | **0001-156**、**0002-156**、**0003-156**、**0013-156–0029-156**。Userscript 变更见 [M3 专项记录](../kickoff/m3-specialized-capabilities.md#userscript-平台准备)。 |
 | 未采用 | 142 谱系的 12 份，见 §9 |

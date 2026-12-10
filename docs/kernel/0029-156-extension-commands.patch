@@ -61,6 +61,31 @@ diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.c
    registry->RegisterFunction<ContextMenusCreateFunction>();
    registry->RegisterFunction<ContextMenusUpdateFunction>();
    registry->RegisterFunction<ContextMenusRemoveFunction>();
+diff --git a/shell/browser/extensions/electron_extension_system.cc b/shell/browser/extensions/electron_extension_system.cc
+--- a/shell/browser/extensions/electron_extension_system.cc
++++ b/shell/browser/extensions/electron_extension_system.cc
+@@ -1,8 +1,10 @@
+ // Copyright 2014 The Chromium Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
++
+ #include "shell/browser/extensions/electron_extension_system.h"
+ 
++#include "shell/browser/extensions/api/commands/commands_registry.h"
+ 
+ #include <memory>
+ #include <string>
+@@ -61,6 +63,10 @@
+   dynamic_user_scripts_store_ = std::make_unique<StateStore>(
+       browser_context, store_factory_, StateStore::BackendType::SCRIPTS, false);
+ 
++  // chrome.commands observes the ExtensionRegistry, so it has to exist before
++  // any extension loads — creating it lazily from commands.getAll() would miss
++  // every extension that was already loaded.
++  electron::CommandsRegistry::Get(browser_context);
+ }
+ 
+ ElectronExtensionSystem::~ElectronExtensionSystem() = default;
 diff --git a/shell/common/extensions/api/commands.json b/shell/common/extensions/api/commands.json
 new file mode 100644
 --- /dev/null
@@ -146,7 +171,7 @@ diff --git a/shell/browser/extensions/api/commands/BUILD.gn b/shell/browser/exte
 new file mode 100644
 --- /dev/null
 +++ b/shell/browser/extensions/api/commands/BUILD.gn
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,40 @@
 +# Copyright (c) 2026 Anthropic PBC
 +# Use of this source code is governed by the MIT license that can be
 +# found in the LICENSE file.
@@ -168,6 +193,8 @@ new file mode 100644
 +    "//extensions/common/command.h",
 +    "commands_api.cc",
 +    "commands_api.h",
++    "commands_registry.cc",
++    "commands_registry.h",
 +  ]
 +
 +  # Electron's own sources include each other through the "shell/..." root
@@ -337,6 +364,304 @@ new file mode 100644
 +    results.Append(base::Value(entry.ToValue()));
 +  }
 +  return RespondNow(WithArguments(std::move(results)));
++}
++
++}  // namespace electron
+diff --git a/shell/browser/extensions/api/commands/commands_registry.h b/shell/browser/extensions/api/commands/commands_registry.h
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/commands/commands_registry.h
+@@ -0,0 +1,107 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COMMANDS_COMMANDS_REGISTRY_H_
++#define ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COMMANDS_COMMANDS_REGISTRY_H_
++
++#include <map>
++#include <string>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/supports_user_data.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/common/command.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
++
++namespace content {
++class BrowserContext;
++}  // namespace content
++
++namespace electron {
++
++// Binds `commands` manifest entries to real keyboard accelerators and dispatches
++// `chrome.commands.onCommand` when one fires.
++//
++// Chrome does this with ExtensionCommandService + ExtensionKeybindingRegistry +
++// ExtensionCommandsGlobalRegistry (about 67 KB across five //chrome files). Those
++// layers mostly exist to route accelerators into Chrome's views-based UI; this
++// product has no such UI, so the registry talks to
++// ui::GlobalAcceleratorListener directly — the same entry point Electron's
++// globalShortcut module uses.
++//
++// One instance per BrowserContext, stored as SupportsUserData.
++class CommandsRegistry : public base::SupportsUserData::Data,
++                         public ui::GlobalAcceleratorListener::Observer,
++                         public extensions::ExtensionRegistryObserver {
++ public:
++  ~CommandsRegistry() override;
++
++  CommandsRegistry(const CommandsRegistry&) = delete;
++  CommandsRegistry& operator=(const CommandsRegistry&) = delete;
++
++  explicit CommandsRegistry(content::BrowserContext* context);
++
++  // Returns the registry for |context|, creating it on first use. Null when the
++  // context has no extension registry (e.g. during shutdown).
++  static CommandsRegistry* Get(content::BrowserContext* context);
++
++  // Registers every command of |extension| that declares a shortcut. Safe to
++  // call for an already-registered extension (it re-registers).
++  void RegisterCommandsForExtension(const extensions::Extension* extension);
++
++  // Unregisters everything owned by |extension_id|.
++  void UnregisterCommandsForExtension(const std::string& extension_id);
++
++  // The accelerators currently bound on behalf of |extension_id|, in manifest
++  // order. Used by commands.getAll() so it reports exactly what is bound.
++  std::vector<std::string> GetRegisteredShortcuts(
++      const std::string& extension_id) const;
++
++  // ui::GlobalAcceleratorListener::Observer:
++  void OnKeyPressed(const ui::Accelerator& accelerator) override;
++  void ExecuteCommand(const std::string& accelerator_group_id,
++                      const std::string& command_id) override;
++
++  // extensions::ExtensionRegistryObserver:
++  void OnExtensionLoaded(content::BrowserContext* browser_context,
++                         const extensions::Extension* extension) override;
++  void OnExtensionUnloaded(content::BrowserContext* browser_context,
++                           const extensions::Extension* extension,
++                           extensions::UnloadedExtensionReason reason) override;
++
++ private:
++  struct Binding {
++    std::string extension_id;
++    std::string command_name;
++    ui::Accelerator accelerator;
++  };
++
++  void DispatchOnCommand(const std::string& extension_id,
++                         const std::string& command_name);
++
++  // Resolved on every use: Electron initialises the platform listener after
++  // the extension system, so caching it in the constructor would pin nullptr.
++  static ui::GlobalAcceleratorListener* Listener();
++
++  raw_ptr<content::BrowserContext> context_;
++
++  // Accelerator -> binding. One accelerator can only be bound once, which is
++  // also what ui::GlobalAcceleratorListener enforces.
++  std::map<ui::Accelerator, Binding> bindings_;
++
++  // extension id -> accelerators we successfully registered for it.
++  std::map<std::string, std::vector<ui::Accelerator>> by_extension_;
++
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver>
++      registry_observation_{this};
++};
++
++}  // namespace electron
++
++#endif  // ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COMMANDS_COMMANDS_REGISTRY_H_
+diff --git a/shell/browser/extensions/api/commands/commands_registry.cc b/shell/browser/extensions/api/commands/commands_registry.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/commands/commands_registry.cc
+@@ -0,0 +1,181 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/extensions/api/commands/commands_registry.h"
++
++#include <memory>
++#include <utility>
++
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++#include "content/public/browser/browser_context.h"
++#include "electron/shell/common/extensions/api/commands.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_event_histogram_value.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/manifest.h"
++
++namespace electron {
++
++namespace {
++
++// User data key for the per-BrowserContext registry.
++constexpr char kCommandsRegistryKey[] = "electron.extension_commands_registry";
++
++constexpr char kCommandsKey[] = "commands";
++
++}  // namespace
++
++CommandsRegistry::CommandsRegistry(content::BrowserContext* context)
++    : context_(context) {
++  if (auto* registry = extensions::ExtensionRegistry::Get(context))
++    registry_observation_.Observe(registry);
++}
++
++// static
++ui::GlobalAcceleratorListener* CommandsRegistry::Listener() {
++  return ui::GlobalAcceleratorListener::GetInstance();
++}
++
++CommandsRegistry::~CommandsRegistry() {
++  if (auto* listener = Listener()) {
++    for (const auto& entry : by_extension_) {
++      for (const ui::Accelerator& accelerator : entry.second)
++        listener->UnregisterAccelerator(accelerator, this);
++    }
++  }
++  bindings_.clear();
++  by_extension_.clear();
++}
++
++// static
++CommandsRegistry* CommandsRegistry::Get(content::BrowserContext* context) {
++  if (!context)
++    return nullptr;
++  auto* existing = static_cast<CommandsRegistry*>(
++      context->GetUserData(kCommandsRegistryKey));
++  if (existing)
++    return existing;
++
++  if (!extensions::ExtensionRegistry::Get(context))
++    return nullptr;
++
++  auto owned = std::make_unique<CommandsRegistry>(context);
++  auto* raw = owned.get();
++  context->SetUserData(kCommandsRegistryKey, std::move(owned));
++  return raw;
++}
++
++void CommandsRegistry::RegisterCommandsForExtension(
++    const extensions::Extension* extension) {
++  auto* listener = Listener();
++  if (!extension || !listener)
++    return;
++
++  UnregisterCommandsForExtension(extension->id());
++
++  const base::DictValue* commands =
++      extension->manifest()->available_values().FindDict(kCommandsKey);
++  if (!commands)
++    return;
++
++  int index = 0;
++  for (const auto [name, value] : *commands) {
++    if (!value.is_dict())
++      continue;
++    extensions::Command command;
++    std::u16string error;
++    if (!command.Parse(value.GetDict(), name, index++, &error))
++      continue;
++
++    const ui::Accelerator& accelerator = command.accelerator();
++    if (accelerator.IsEmpty())
++      continue;
++
++    // A shortcut already claimed by another extension (or by the app's own
++    // globalShortcut) fails here. Chrome surfaces this in its shortcuts UI;
++    // without one, log it rather than silently binding nothing.
++    const bool registered = listener->RegisterAccelerator(accelerator, this);
++    if (!registered) {
++      LOG(WARNING) << "commands: shortcut already in use for '"
++                   << extension->id() << "' command '" << name << "'";
++      continue;
++    }
++
++    bindings_[accelerator] = Binding{extension->id(), name, accelerator};
++    by_extension_[extension->id()].push_back(accelerator);
++  }
++}
++
++void CommandsRegistry::UnregisterCommandsForExtension(
++    const std::string& extension_id) {
++  auto it = by_extension_.find(extension_id);
++  if (it == by_extension_.end())
++    return;
++  for (const ui::Accelerator& accelerator : it->second) {
++    if (auto* listener = Listener())
++      listener->UnregisterAccelerator(accelerator, this);
++    bindings_.erase(accelerator);
++  }
++  by_extension_.erase(it);
++}
++
++std::vector<std::string> CommandsRegistry::GetRegisteredShortcuts(
++    const std::string& extension_id) const {
++  std::vector<std::string> shortcuts;
++  auto it = by_extension_.find(extension_id);
++  if (it == by_extension_.end())
++    return shortcuts;
++  for (const ui::Accelerator& accelerator : it->second)
++    shortcuts.push_back(base::UTF16ToUTF8(accelerator.GetShortcutText()));
++  return shortcuts;
++}
++
++void CommandsRegistry::OnKeyPressed(const ui::Accelerator& accelerator) {
++  auto it = bindings_.find(accelerator);
++  if (it == bindings_.end())
++    return;
++  DispatchOnCommand(it->second.extension_id, it->second.command_name);
++}
++
++void CommandsRegistry::ExecuteCommand(const std::string& accelerator_group_id,
++                                      const std::string& command_id) {
++  // Commands registered through the command-map path are not used here; the
++  // accelerator path above covers every manifest-declared shortcut.
++  (void)accelerator_group_id;
++  (void)command_id;
++}
++
++void CommandsRegistry::DispatchOnCommand(const std::string& extension_id,
++                                         const std::string& command_name) {
++  extensions::EventRouter* router = extensions::EventRouter::Get(context_);
++  if (!router)
++    return;
++
++  // `commands.onCommand` takes (command, tab). The tab is optional and this
++  // dispatch is not tied to a specific tab, so it is omitted.
++  base::ListValue args;
++  args.Append(base::Value(command_name));
++
++  auto event = std::make_unique<extensions::Event>(
++      extensions::events::COMMANDS_ON_COMMAND, "commands.onCommand",
++      std::move(args), context_);
++  router->DispatchEventToExtension(extension_id, std::move(event));
++}
++
++void CommandsRegistry::OnExtensionLoaded(
++    content::BrowserContext* browser_context,
++    const extensions::Extension* extension) {
++  RegisterCommandsForExtension(extension);
++}
++
++void CommandsRegistry::OnExtensionUnloaded(
++    content::BrowserContext* browser_context,
++    const extensions::Extension* extension,
++    extensions::UnloadedExtensionReason reason) {
++  UnregisterCommandsForExtension(extension->id());
 +}
 +
 +}  // namespace electron
