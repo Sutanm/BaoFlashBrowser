@@ -7,10 +7,26 @@ export const extensionChannels = {
   setCommandShortcut: 'extensions:command-shortcut'
 } as const
 
+/** chrome.action 的按标签页状态（工具栏据此画徽标与动态图标）。 */
+export interface ExtensionActionState {
+  /** 徽标文字；空串表示不显示。 */
+  badgeText: string
+  /** 徽标底色，RGBA 各 0-255。 */
+  badgeColor: [number, number, number, number]
+  /** 悬停标题。 */
+  title: string
+  /** chrome.action.enable/disable 的启用态。 */
+  isEnabled: boolean
+  /** setIcon 设置的图标（data URL）；未设置时缺省，回退到清单图标。 */
+  iconUrl?: string
+}
+
 export interface ExtensionStatus {
   supported: boolean
   enabled: boolean
   icon?: string
+  /** 当前标签页的 action 状态；扩展未启用或缺省。 */
+  action?: ExtensionActionState
 }
 
 export type ExtensionChange = 'changed' | 'unavailable'

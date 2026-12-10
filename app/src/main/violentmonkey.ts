@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import type { ExtensionChange, ExtensionStatus } from '../shared/extensions'
+import type { ExtensionActionState, ExtensionChange, ExtensionStatus } from '../shared/extensions'
 import {
   adaptExtensionManifest, isPlainObject, serializeManifest, unadaptedPermissions
 } from '../shared/extension-manifest'
@@ -46,17 +46,54 @@ function extensions() {
   }
 }
 
+/**
+ * 读取扩展在某个标签页上的 chrome.action 状态。
+ *
+ * 工具栏据此画徽标（脚本计数）与动态图标（已启用/已禁用/本页被排除）。
+ * tab_id 传 -1 表示「非标签页专属的全局状态」。
+ */
+export function actionState(tabId: number): ExtensionActionState | undefined {
+  const api = extensions() as unknown as {
+    getExtensionActionState?: (id: string, tabId: number) => unknown
+  } | undefined
+  if (!api?.getExtensionActionState) return undefined
+  const id = enabledExtension?.id
+  if (!id) return undefined
+  return api.getExtensionActionState(id, tabId) as ExtensionActionState | undefined
+}
+
 export function registerExtensionBrowserWindow(window: BrowserWindow): void {
   if (!window.isDestroyed()) extensions().registerBrowserWindow?.(window.id)
 }
 
 export function syncExtensionActiveTab(contents: WebContents | undefined): void {
   const page = contents && !contents.isDestroyed() && contents.session === getPageSession() ? contents : undefined
-  extensions().setActiveBrowserTab?.(page?.id ?? -1)
+  lastActiveTabId = page?.id ?? -1
+  extensions().setActiveBrowserTab?.(lastActiveTabId)
+}
+
+let lastActiveTabId = -1
+
+/** 最近一次同步过来的活动标签页 id（-1 表示没有）。 */
+function activeBrowserTabId(): number {
+  return lastActiveTabId
 }
 
 export function extensionStatus(): ExtensionStatus {
-  return { supported: typeof extensions().setUserScriptsAllowed === 'function', enabled: Boolean(enabledExtension), icon }
+  const status: ExtensionStatus = {
+    supported: typeof extensions().setUserScriptsAllowed === 'function',
+    enabled: Boolean(enabledExtension),
+    icon
+  }
+  // 当前标签页的 action 状态。取不到就缺省，渲染层回退到清单图标。
+  if (enabledExtension) {
+    try {
+      status.action = actionState(activeBrowserTabId())
+    } catch {
+      // 扩展或标签页正在销毁，忽略——工具栏回退到静态图标。
+    }
+  }
+  return status
 }
 
 async function install(): Promise<boolean> {

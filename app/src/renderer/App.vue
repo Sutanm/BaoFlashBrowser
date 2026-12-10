@@ -30,6 +30,24 @@ import type { TabMetrics } from './tab-drag'
 const DRAG_THRESHOLD = 6
 const extension = ref<ExtensionStatus>()
 let detachExtensions: (() => void) | undefined
+// chrome.action 的按标签页状态。图标优先用 setIcon 设的那张，
+// 没设过就回退到清单图标。
+const extensionActionIcon = computed(() => extension.value?.action?.iconUrl || extension.value?.icon || '')
+
+const extensionActionTitle = computed(() => {
+  const custom = extension.value?.action?.title
+  return custom && custom.length > 0 ? custom : t('Violentmonkey 脚本管理')
+})
+
+const extensionBadgeText = computed(() => extension.value?.action?.badgeText ?? '')
+
+const extensionBadgeColor = computed(() => {
+  const color = extension.value?.action?.badgeColor
+  if (!color || color.length < 4) return 'var(--accent)'
+  const [r, g, b, a] = color
+  return `rgba(${r}, ${g}, ${b}, ${a / 255})`
+})
+
 async function openViolentmonkey(event: MouseEvent): Promise<void> {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   if (!await window.baoExtensions.open({ right: rect.right, bottom: rect.bottom })) {
@@ -2248,11 +2266,20 @@ onBeforeUnmount(() => {
           <ShellIcon name="check" />
         </span>
       </button>
-      <button v-if="extension?.enabled" type="button" class="icon-button"
-        :aria-label="t('Violentmonkey 脚本管理')" :title="t('Violentmonkey 脚本管理')"
+      <button v-if="extension?.enabled" type="button" class="icon-button extension-action-button"
+        :aria-label="t('Violentmonkey 脚本管理')" :title="extensionActionTitle"
+        :class="{ 'is-action-disabled': extension.action && !extension.action.isEnabled }"
         @click="openViolentmonkey">
-        <img v-if="extension.icon" :src="extension.icon" alt="" width="18" height="18" />
+        <img v-if="extensionActionIcon" :src="extensionActionIcon" alt="" width="18" height="18" />
         <ShellIcon v-else name="puzzle" />
+        <!-- chrome.action 的徽标：脚本计数，或「本页被排除」之类的短标记。
+             背景色与文字都来自扩展，不要在这里写死。 -->
+        <span
+          v-if="extensionBadgeText"
+          class="extension-action-badge"
+          :style="{ backgroundColor: extensionBadgeColor }"
+          aria-hidden="true"
+        >{{ extensionBadgeText }}</span>
       </button>
       <!-- 引擎按钮：与齿轮同一尺寸/同一套 hover，图标表示当前引擎，点击展开飞窗。
            内部页禁用（灰）而不是隐藏——隐藏会让工具栏宽度随标签来回变。 -->
@@ -2750,6 +2777,33 @@ button:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offs
 @keyframes download-ring-turn {
   to { transform: rotate(1turn); }
 }
+.extension-action-button {
+  position: relative;
+}
+
+.extension-action-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 11px;
+  height: 11px;
+  padding: 0 2px;
+  border-radius: 6px;
+  /* 角标可能压在深色图标上，用描边保证可读性。 */
+  box-shadow: 0 0 0 1px var(--toolbar-bg, rgb(0 0 0 / 12%));
+  color: #fff;
+  font-size: 8px;
+  font-weight: 600;
+  line-height: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.extension-action-button.is-action-disabled {
+  /* chrome.action.disable() 的语义是「本页不可用」，用降透明表达，不隐藏。 */
+  opacity: 0.45;
+}
+
 .download-complete-badge {
   position: absolute;
   inset-inline-end: 2px;
