@@ -45,10 +45,7 @@
  * （非内部权限注册 + 本地 schema + 6 个函数 + onChanged 事件），
  * 行为级验收见 `app/scripts/probe-extension-cookies.cjs`。
  */
-export const unavailableExtensionPermissions = [
-  'identity',
-  'downloads'
-] as const
+export const unavailableExtensionPermissions = ['identity'] as const
 
 export type UnavailablePermission = (typeof unavailableExtensionPermissions)[number]
 

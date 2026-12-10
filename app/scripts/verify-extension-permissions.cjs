@@ -28,7 +28,7 @@ const archiveHash = '72f1de5a2edc4bc3cd3b3ca06c2b3631cdde4f06f8ed9e8b2b565bf7725
 const archiveSize = 720927
 // cookies is implemented by kernel patch 0026, so it must now stay declared
 // and be usable; the other three are still unavailable.
-const unsupported = ['identity', 'downloads']
+const unsupported = ['identity']
 const toggle = 'document.querySelector("#extensions-title").closest("section").querySelector("[role=switch]")'
 const expectedPermissions = [
   'tabs', 'webRequest', 'notifications', 'storage', 'unlimitedStorage', 'clipboardWrite',
@@ -96,7 +96,7 @@ function permissionSurface(app, dashboard) {
   return app.evaluate(({ webContents }, { dashboard, unsupported }) => {
     const view = webContents.getAllWebContents().find((contents) => contents.getURL() === dashboard)
     return view.executeJavaScript(`(async () => {
-      const names = ${JSON.stringify([...unsupported, 'cookies', 'contextMenus'])}
+      const names = ${JSON.stringify([...unsupported, 'cookies', 'contextMenus', 'downloads'])}
       const namespaces = {}
       for (const name of names) namespaces[name] = typeof chrome[name]
       const contains = {}
@@ -142,7 +142,8 @@ async function main() {
 
     const freshManifest = await installedManifest(browser.profilePath)
     assert.deepEqual(freshManifest.permissions, expectedPermissions)
-    assert.deepEqual(freshManifest.optional_permissions, [])
+    // downloads 已在 0028 实现，不再被剥离。
+    assert.deepEqual(freshManifest.optional_permissions, ['downloads'])
     assert.equal(freshManifest.manifest_version, 3)
     assert.deepEqual(freshManifest.host_permissions, ['<all_urls>'])
     for (const name of unsupported) {
@@ -154,13 +155,17 @@ async function main() {
       assert.equal(freshSurface.namespaces[name], 'undefined', `${name} 命名空间不该存在`)
     }
     assert.equal(freshSurface.contains.downloads, false, 'downloads 必须仍然返回 false（0023 的启动行为）')
-    assert.ok(!freshSurface.permissions.includes('downloads'))
     assert.ok(!freshSurface.permissions.includes('identity'))
     // cookies（0026）与 contextMenus（0027）由内核实现：必须被授予，且命名空间真实可用。
     assert.ok(freshSurface.permissions.includes('cookies'), 'cookies 应当已被授予')
     assert.equal(freshSurface.namespaces.cookies, 'object', 'chrome.cookies 应当存在')
     assert.ok(freshSurface.permissions.includes('contextMenus'), 'contextMenus 应当已被授予')
     assert.equal(freshSurface.namespaces.contextMenus, 'object', 'chrome.contextMenus 应当存在')
+    // downloads 在暴力猴清单里是 optional_permissions：未请求前命名空间不出现，
+    // 这正是 Chrome 的语义（API feature 依赖 permission:downloads）。
+    // 必选权限下的可用性由 probe-extension-downloads.cjs 覆盖。
+    assert.equal(freshSurface.namespaces.downloads, 'undefined',
+      'optional 的 downloads 在请求前不应暴露命名空间')
 
     // 脚本导入 + 执行（权限适配不能伤到用户脚本通道）
     const imported = await command(browser.app, dashboard, 'ParseScript', { code: script, config: { enabled: 1 } })
@@ -203,7 +208,8 @@ async function main() {
 
     const migratedManifest = await installedManifest(browser.profilePath)
     assert.deepEqual(migratedManifest.permissions, expectedPermissions)
-    assert.deepEqual(migratedManifest.optional_permissions, [])
+    // downloads 已在 0028 实现，不再被剥离。
+    assert.deepEqual(migratedManifest.optional_permissions, ['downloads'])
     // 官方 ZIP 本体不受迁移影响
     assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'), archiveHash)
     assert.equal((await readFile(archive)).length, archiveSize)

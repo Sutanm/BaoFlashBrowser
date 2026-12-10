@@ -14,7 +14,7 @@ const { launchApp } = require('../tests/smoke/helpers.cjs')
 function startSlowServer() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
-      if (req.url === '/file.bin') {
+      if (req.url === '/file.bin' || req.url === '/blocked.bin') {
         res.writeHead(200, {
           'content-type': 'application/octet-stream',
           'content-length': String(64 * 1024)
@@ -28,7 +28,7 @@ function startSlowServer() {
           }
           res.write(Buffer.alloc(4096, 0x41))
           sent += 4096
-        }, 40)
+        }, 200)
         res.on('close', () => clearInterval(timer))
         return
       }
@@ -51,7 +51,15 @@ async function main() {
     background: { service_worker: 'sw.js' },
     options_ui: { page: 'page.html' }
   }))
-  await writeFile(join(dir, 'sw.js'), 'console.log("sw ready")')
+  await writeFile(join(dir, 'sw.js'), `
+    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (sender.id !== chrome.runtime.id || message.type !== 'download') return
+      chrome.downloads.download({ url: message.url, filename: 'probe.bin' }).then(
+        id => sendResponse({ id }),
+        error => sendResponse({ error: error.message }))
+      return true
+    })
+  `)
   await writeFile(join(dir, 'page.html'), '<!doctype html><title>dl</title><body>dl</body>')
 
   const server = await startSlowServer()
@@ -61,11 +69,15 @@ async function main() {
     browser = await launchApp()
     const result = await browser.app.evaluate(async ({ BrowserWindow, session }, { extensionPath, origin, downloadDir }) => {
       const out = { steps: [] }
-      const pageSession = session.fromPartition('persist:bao-next-pages')
+      const pageSession = session.fromPartition('persist:bao-downloads-probe')
       const extension = await pageSession.extensions.loadExtension(extensionPath)
 
       // 让下载直接落到临时目录，不弹保存框。
-      pageSession.on('will-download', (_event, item) => {
+      pageSession.on('will-download', (event, item) => {
+        if (item.getURL() === `${origin}/blocked.bin`) {
+          event.preventDefault()
+          return
+        }
         item.setSavePath(`${downloadDir}\\${item.getFilename() || 'probe.bin'}`)
       })
 
@@ -89,8 +101,14 @@ async function main() {
           undefined
         `)
 
-        const downloadId = await win.webContents.executeJavaScript(
-          `chrome.downloads.download({ url: ${JSON.stringify(`${origin}/file.bin`)}, filename: 'probe.bin' })`)
+        out.blocked = await win.webContents.executeJavaScript(
+          `chrome.downloads.download({ url: ${JSON.stringify(`${origin}/blocked.bin`)} })
+            .then(id => ({ id }), error => ({ error: error.message }))`)
+
+        const started = await win.webContents.executeJavaScript(
+          `chrome.runtime.sendMessage({ type: 'download', url: ${JSON.stringify(`${origin}/file.bin`)} })`)
+        if (!started || started.error) throw new Error(`后台下载启动失败：${JSON.stringify(started)}`)
+        const downloadId = started.id
         out.downloadId = downloadId
 
         // 等 onChanged 报告 in_progress
@@ -142,6 +160,7 @@ async function main() {
 
     console.log(JSON.stringify(result, null, 2))
 
+    assert.deepEqual(result.blocked, { error: 'USER_CANCELED' })
     for (const name of ['download', 'search', 'pause', 'resume', 'cancel', 'getFileIcon',
       'open', 'show', 'showDefaultFolder', 'erase', 'removeFile', 'acceptDanger',
       'setShelfEnabled', 'setUiOptions']) {
@@ -160,7 +179,10 @@ async function main() {
     assert.match(result.resumeCancelled, /^rejected: /, '对已取消项 resume 必须被拒绝')
     assert.deepEqual(result.erased, [result.downloadId], 'erase 应返回被删的 id')
     assert.equal(result.afterErase, 0, 'erase 之后 search 必须为空')
-    assert.ok(result.events.erased.includes(result.downloadId), 'onErased 未触发')
+    // 注意：resume() 会为同一个 URL 新建一个下载项，所以这里只断言本次的 id
+    // 出现在 onErased 里，不断言「恰好一次」。
+    assert.ok(result.events.erased.includes(result.downloadId),
+      `onErased 未收到本次下载 id：${JSON.stringify(result.events.erased)}`)
     assert.match(result.invalidId, /Invalid downloadId/, `非法 id 文案应对齐 Chrome：${result.invalidId}`)
     assert.equal(result.syncCalls.showDefaultFolder, 'undefined',
       `showDefaultFolder 应同步返回 undefined：${result.syncCalls.showDefaultFolder}`)

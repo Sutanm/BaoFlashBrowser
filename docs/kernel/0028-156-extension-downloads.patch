@@ -773,7 +773,7 @@ diff --git a/shell/browser/extensions/api/downloads/downloads_api.h b/shell/brow
 new file mode 100644
 --- /dev/null
 +++ b/shell/browser/extensions/api/downloads/downloads_api.h
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,197 @@
 +// Copyright (c) 2026 Anthropic PBC
 +// Use of this source code is governed by the MIT license that can be
 +// found in the LICENSE file.
@@ -783,11 +783,11 @@ new file mode 100644
 +
 +#include <cstdint>
 +
++#include "components/download/public/common/download_interrupt_reasons.h"
 +#include "extensions/browser/extension_function.h"
 +
 +namespace download {
 +class DownloadItem;
-+class DownloadUrlParameters;
 +}  // namespace download
 +
 +namespace electron {
@@ -830,7 +830,10 @@ new file mode 100644
 + private:
 +  // DownloadManager::DownloadUrl() is asynchronous, so the response is sent
 +  // from here once the item exists.
-+  void OnStarted(uint32_t download_id);
++  void OnStarted(electron::DownloadsEventRouter* router,
++                 const std::string& extension_id,
++                 download::DownloadItem* item,
++                 download::DownloadInterruptReason reason);
 +};
 +
 +// chrome.downloads.search()
@@ -972,7 +975,7 @@ diff --git a/shell/browser/extensions/api/downloads/downloads_api.cc b/shell/bro
 new file mode 100644
 --- /dev/null
 +++ b/shell/browser/extensions/api/downloads/downloads_api.cc
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,553 @@
 +// Copyright (c) 2026 Anthropic PBC
 +// Use of this source code is governed by the MIT license that can be
 +// found in the LICENSE file.
@@ -996,8 +999,12 @@ new file mode 100644
 +#include "components/download/public/common/download_item.h"
 +#include "components/download/public/common/download_url_parameters.h"
 +#include "content/public/browser/browser_context.h"
++#include "content/public/browser/download_manager.h"
++#include "extensions/common/extension.h"
 +#include "electron/shell/common/extensions/api/downloads.h"
 +#include "extensions/common/error_utils.h"
++#include "net/base/filename_util.h"
++#include "net/http/http_util.h"
 +#include "net/traffic_annotation/network_traffic_annotation.h"
 +#include "shell/browser/extensions/api/downloads/downloads_event_router.h"
 +#include "url/gurl.h"
@@ -1019,6 +1026,13 @@ new file mode 100644
 +constexpr char kRemoveFileFailedError[] = "Failed to remove file.";
 +constexpr char kIconNotAvailableError[] = "Icon not available.";
 +constexpr char kNotDangerousError[] = "Download was not flagged as dangerous.";
++constexpr char kInvalidFilenameError[] = "Invalid filename.";
++constexpr char kInvalidHeaderNameError[] =
++    "Invalid header name.";
++constexpr char kInvalidHeaderUnsafeError[] =
++    "Unsafe request header.";
++constexpr char kInvalidHeaderValueError[] =
++    "Invalid header value.";
 +
 +// Converts a download::DownloadItem into the API's DownloadItem dictionary.
 +base::DictValue DownloadItemToDict(download::DownloadItem* item,
@@ -1059,7 +1073,15 @@ new file mode 100644
 +// actually use. Chrome's full query engine lives in the chrome layer
 +// (chrome/browser/download/download_query.cc) and is not compiled here.
 +bool MatchesQuery(download::DownloadItem* item,
-+                  const downloads_api::DownloadQuery& query) {
++                  const downloads_api::DownloadQuery& query,
++                  std::optional<int> id_filter) {
++  // Chromium 156's downloads.webidl declares no `id` field on DownloadQuery,
++  // but user scripts (Violentmonkey's GM_download among them) pass
++  // `search({id})` / `erase({id})`. Read it from the raw argument dictionary
++  // below and apply it here: without it search returns every download and
++  // erase deletes them all.
++  if (id_filter && static_cast<int>(item->GetId()) != *id_filter)
++    return false;
 +  if (query.query) {
 +    // Free-text terms: every positive term must appear in the URL or filename,
 +    // and no '-'-prefixed term may.
@@ -1105,6 +1127,14 @@ new file mode 100644
 +  return true;
 +}
 +
++// Reads an undeclared `id` filter out of the raw argument dictionary. See
++// MatchesQuery() for why this cannot come from the generated parameters.
++std::optional<int> ReadIdFilter(const base::ListValue& args) {
++  if (args.empty() || !args[0].is_dict())
++    return std::nullopt;
++  return args[0].GetDict().FindInt("id");
++}
++
 +}  // namespace
 +
 +// ---------------------------------------------------------------------------
@@ -1145,31 +1175,81 @@ new file mode 100644
 +  if (!url.is_valid())
 +    return RespondNow(Error(kInvalidUrlError));
 +
++  // Mirrors chrome/browser/extensions/api/downloads/downloads_api.cc:1195-1259.
++  //
++  // Service-worker extensions may have no RenderFrameHost, so this is the
++  // frame-less construction Chrome uses in that case: the render process id and
++  // initiator must be filled in by hand, because a -1 process id makes
++  // DownloadManagerImpl skip DownloadRequestUtils::IsURLSafe entirely and an
++  // extension URL is not trustworthy.
++  auto parameters = std::make_unique<download::DownloadUrlParameters>(
++      url, MISSING_TRAFFIC_ANNOTATION);
++  parameters->set_render_process_host_id(source_process_id());
++  parameters->set_initiator(extension()->origin());
++
++  if (params->options.filename) {
++    // '%' affects environment variable expansion.
++    std::string filename;
++    base::ReplaceChars(*params->options.filename, "%", "_", &filename);
++    const base::FilePath creator_suggested_filename =
++        base::FilePath::FromUTF8Unsafe(filename);
++    if (!net::IsSafePortableRelativePath(creator_suggested_filename))
++      return RespondNow(Error(kInvalidFilenameError));
++    parameters->set_suggested_name(creator_suggested_filename.AsUTF16Unsafe());
++  }
++
++  if (params->options.save_as)
++    parameters->set_prompt(*params->options.save_as);
++
++  if (params->options.headers) {
++    for (const downloads_api::HeaderNameValuePair& header :
++         *params->options.headers) {
++      if (!net::HttpUtil::IsValidHeaderName(header.name))
++        return RespondNow(Error(kInvalidHeaderNameError));
++      if (!net::HttpUtil::IsSafeHeader(header.name, header.value))
++        return RespondNow(Error(kInvalidHeaderUnsafeError));
++      if (!net::HttpUtil::IsValidHeaderValue(header.value))
++        return RespondNow(Error(kInvalidHeaderValueError));
++      parameters->add_request_header(header.name, header.value);
++    }
++  }
++
++  const std::string method_string = downloads_api::ToString(params->options.method);
++  if (!method_string.empty())
++    parameters->set_method(method_string);
++
 +  electron::DownloadsEventRouter* router = GetRouter();
 +  if (!router)
 +    return RespondNow(Error(kDownloadFailedError));
 +
-+  auto parameters = std::make_unique<download::DownloadUrlParameters>(
-+      url, MISSING_TRAFFIC_ANNOTATION);
-+  if (params->options.filename && !params->options.filename->empty())
-+    parameters->set_suggested_name(base::UTF8ToUTF16(*params->options.filename));
-+  if (params->options.save_as.value_or(false))
-+    parameters->set_prompt(true);
-+
 +  // The download manager creates the item asynchronously; keep this function
 +  // (and the extension's response channel) alive until OnStarted() runs.
 +  AddRef();
-+  router->StartDownload(
-+      browser_context(), extension(), std::move(parameters),
-+      base::BindOnce(&DownloadsDownloadFunction::OnStarted, this));
++  parameters->set_callback(
++      base::BindOnce(&DownloadsDownloadFunction::OnStarted, this, router,
++                     extension()->id()));
++  parameters->set_do_not_prompt_for_login(true);
++  parameters->set_download_source(download::DownloadSource::EXTENSION_API);
++
++  browser_context()->GetDownloadManager()->DownloadUrl(std::move(parameters));
 +  return RespondLater();
 +}
 +
-+void DownloadsDownloadFunction::OnStarted(uint32_t download_id) {
-+  if (download_id == download::DownloadItem::kInvalidId)
-+    Respond(Error(kDownloadFailedError));
-+  else
-+    Respond(WithArguments(static_cast<int>(download_id)));
++void DownloadsDownloadFunction::OnStarted(
++    electron::DownloadsEventRouter* router,
++    const std::string& extension_id,
++    download::DownloadItem* item,
++    download::DownloadInterruptReason reason) {
++  if (!item || reason != download::DOWNLOAD_INTERRUPT_REASON_NONE) {
++    Respond(Error(download::DownloadInterruptReasonToString(reason)));
++    Release();
++    return;
++  }
++  // Record ownership here rather than in OnDownloadCreated(): the item is
++  // created before this callback runs, so onCreated already fired without a
++  // byExtensionId. Chrome has the same behaviour.
++  router->SetExtensionOwner(item->GetId(), extension_id);
++  Respond(WithArguments(static_cast<int>(item->GetId())));
 +  Release();
 +}
 +
@@ -1189,8 +1269,9 @@ new file mode 100644
 +  if (!router)
 +    return RespondNow(WithArguments(std::move(results)));
 +
++  const std::optional<int> id_filter = ReadIdFilter(args());
 +  for (download::DownloadItem* item : router->GetAllDownloads()) {
-+    if (!item || !MatchesQuery(item, params->query))
++    if (!item || !MatchesQuery(item, params->query, id_filter))
 +      continue;
 +    results.Append(base::Value(DownloadItemToDict(item, std::string())));
 +  }
@@ -1356,8 +1437,9 @@ new file mode 100644
 +
 +  // Collect first: Remove() mutates the router's map.
 +  std::vector<uint32_t> ids;
++  const std::optional<int> id_filter = ReadIdFilter(args());
 +  for (download::DownloadItem* item : router->GetAllDownloads()) {
-+    if (item && MatchesQuery(item, params->query))
++    if (item && MatchesQuery(item, params->query, id_filter))
 +      ids.push_back(item->GetId());
 +  }
 +  for (uint32_t id : ids) {
@@ -1451,7 +1533,7 @@ diff --git a/shell/browser/extensions/api/downloads/downloads_event_router.h b/s
 new file mode 100644
 --- /dev/null
 +++ b/shell/browser/extensions/api/downloads/downloads_event_router.h
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,97 @@
 +// Copyright (c) 2026 Anthropic PBC
 +// Use of this source code is governed by the MIT license that can be
 +// found in the LICENSE file.
@@ -1460,15 +1542,11 @@ new file mode 100644
 +#define ELECTRON_SHELL_BROWSER_EXTENSIONS_API_DOWNLOADS_DOWNLOADS_EVENT_ROUTER_H_
 +
 +#include <cstdint>
-+#include <deque>
 +#include <map>
 +#include <memory>
-+#include <set>
 +#include <string>
-+#include <utility>
 +#include <vector>
 +
-+#include "base/functional/callback.h"
 +#include "base/memory/raw_ptr.h"
 +#include "base/supports_user_data.h"
 +#include "components/download/public/common/download_item.h"
@@ -1476,20 +1554,9 @@ new file mode 100644
 +
 +namespace content {
 +class BrowserContext;
-+}
-+
-+namespace extensions {
-+class Extension;
-+}
++}  // namespace content
 +
 +namespace electron {
-+
-+namespace api {
-+namespace downloads {
-+struct DownloadItem;
-+struct DownloadDelta;
-+}  // namespace downloads
-+}  // namespace api
 +
 +// Bridges `content::DownloadManager` to the `chrome.downloads` extension API.
 +//
@@ -1499,7 +1566,7 @@ new file mode 100644
 +// session's DownloadManager, keeps `id -> DownloadItem` alive for the lifetime
 +// of each download, and dispatches onCreated / onChanged / onErased.
 +//
-+// One instance per BrowserContext (stored as SupportsUserData, mirroring the
++// One instance per BrowserContext, stored as SupportsUserData (mirroring the
 +// cookies and contextMenus routers from 0026/0027).
 +class DownloadsEventRouter : public base::SupportsUserData::Data,
 +                            public content::DownloadManager::Observer,
@@ -1516,19 +1583,10 @@ new file mode 100644
 +  // when the context has no download manager (e.g. during shutdown).
 +  static DownloadsEventRouter* Get(content::BrowserContext* context);
 +
-+  // Starts a download on behalf of |extension|.
-+  //
-+  // |parameters| must already carry the URL, request headers, method, and
-+  // suggested filename parsed from chrome.downloads.download().
-+  //
-+  // DownloadManager::DownloadUrl() creates the item asynchronously, so |started|
-+  // runs from OnDownloadCreated() with the new id (or
-+  // download::DownloadItem::kInvalidId if the manager is gone).
-+  using DownloadStartedCallback = base::OnceCallback<void(uint32_t)>;
-+  void StartDownload(content::BrowserContext* context,
-+                     const extensions::Extension* extension,
-+                     std::unique_ptr<download::DownloadUrlParameters> parameters,
-+                     DownloadStartedCallback started);
++  // Records that |extension_id| initiated |download_id|, for
++  // DownloadItem.byExtensionId. Called from downloads.download()'s
++  // DownloadUrlParameters::set_callback() once the item exists.
++  void SetExtensionOwner(uint32_t download_id, const std::string& extension_id);
 +
 +  download::DownloadItem* GetDownloadById(uint32_t download_id) const;
 +  std::vector<download::DownloadItem*> GetAllDownloads() const;
@@ -1552,7 +1610,7 @@ new file mode 100644
 +  void DispatchOnChanged(download::DownloadItem* item);
 +  void DispatchOnErased(uint32_t download_id);
 +
-+  // Snapshot of the fields that onChanged reports deltas for, so a single
++  // Snapshot of the fields onChanged reports deltas for, so a single
 +  // OnDownloadUpdated() can tell which ones actually moved.
 +  struct ItemState;
 +
@@ -1566,15 +1624,8 @@ new file mode 100644
 +  // Per-item snapshot for delta computation.
 +  std::map<uint32_t, std::unique_ptr<ItemState>> states_;
 +
-+  // Which extension (if any) initiated each download, for `byExtensionId` /
-+  // `byExtensionName`.
++  // Which extension (if any) initiated each download, for `byExtensionId`.
 +  std::map<uint32_t, std::string> owners_;
-+
-+  // Downloads requested through downloads.download() that have not been
-+  // assigned an id yet, as (owning extension id, started callback). Consumed in
-+  // OnDownloadCreated(), which posts the callback so downloads.download() always
-+  // responds asynchronously.
-+  std::deque<std::pair<std::string, DownloadStartedCallback>> pending_starts_;
 +};
 +
 +}  // namespace electron
@@ -1584,7 +1635,7 @@ diff --git a/shell/browser/extensions/api/downloads/downloads_event_router.cc b/
 new file mode 100644
 --- /dev/null
 +++ b/shell/browser/extensions/api/downloads/downloads_event_router.cc
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,404 @@
 +// Copyright (c) 2026 Anthropic PBC
 +// Use of this source code is governed by the MIT license that can be
 +// found in the LICENSE file.
@@ -1596,8 +1647,6 @@ new file mode 100644
 +#include <vector>
 +
 +#include "base/files/file_path.h"
-+#include "base/functional/bind.h"
-+#include "base/task/sequenced_task_runner.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "base/values.h"
 +#include "content/public/browser/browser_context.h"
@@ -1747,8 +1796,7 @@ new file mode 100644
 +    auto state = std::make_unique<ItemState>();
 +    state->url = item->GetURL().spec();
 +    state->final_url = item->GetURL().spec();
-+    state->filename =
-+        item->GetFileNameToReportUser().AsUTF8Unsafe();
++    state->filename = item->GetFileNameToReportUser().AsUTF8Unsafe();
 +    state->danger = DangerTypeToString(item->GetDangerType());
 +    state->mime = item->GetMimeType();
 +    state->state = StateToString(item->GetState());
@@ -1798,18 +1846,11 @@ new file mode 100644
 +  return raw;
 +}
 +
-+void DownloadsEventRouter::StartDownload(
-+    content::BrowserContext* context,
-+    const extensions::Extension* extension,
-+    std::unique_ptr<download::DownloadUrlParameters> parameters,
-+    DownloadStartedCallback started) {
-+  if (!manager_) {
-+    std::move(started).Run(download::DownloadItem::kInvalidId);
++void DownloadsEventRouter::SetExtensionOwner(uint32_t download_id,
++                                            const std::string& extension_id) {
++  if (extension_id.empty())
 +    return;
-+  }
-+  pending_starts_.emplace_back(extension ? extension->id() : std::string(),
-+                               std::move(started));
-+  manager_->DownloadUrl(std::move(parameters));
++  owners_[download_id] = extension_id;
 +}
 +
 +download::DownloadItem* DownloadsEventRouter::GetDownloadById(
@@ -1844,19 +1885,6 @@ new file mode 100644
 +  const uint32_t id = item->GetId();
 +  downloads_[id] = item;
 +  item->AddObserver(this);
-+
-+  // The item created for downloads.download() is the oldest pending request;
-+  // create order matches request order because DownloadManager serialises them.
-+  // OnDownloadCreated() already runs asynchronously with respect to
-+  // downloads.download()'s Run(), so responding from here is safe.
-+  if (!pending_starts_.empty()) {
-+    auto pending = std::move(pending_starts_.front());
-+    pending_starts_.pop_front();
-+    if (!pending.first.empty())
-+      owners_[id] = pending.first;
-+    std::move(pending.second).Run(id);
-+  }
-+
 +  DispatchOnCreated(item);
 +  states_[id] = ItemState::From(item);
 +}
@@ -1865,13 +1893,6 @@ new file mode 100644
 +  if (manager_)
 +    manager_->RemoveObserver(this);
 +  manager_ = nullptr;
-+  // Fail any in-flight downloads.download() calls rather than leaving their
-+  // callbacks (and the ExtensionFunction refs they hold) alive forever.
-+  while (!pending_starts_.empty()) {
-+    auto pending = std::move(pending_starts_.front());
-+    pending_starts_.pop_front();
-+    std::move(pending.second).Run(download::DownloadItem::kInvalidId);
-+  }
 +  for (auto& entry : downloads_) {
 +    if (entry.second)
 +      entry.second->RemoveObserver(this);
@@ -1901,7 +1922,9 @@ new file mode 100644
 +  if (!item)
 +    return;
 +  item->RemoveObserver(this);
-+  DispatchOnErased(item->GetId());
++  // onErased is dispatched from OnDownloadRemoved() only: destruction also runs
++  // during shutdown/teardown, where reporting an erase would be a lie. Chrome
++  // dispatches from the removed path for the same reason.
 +  downloads_.erase(item->GetId());
 +  states_.erase(item->GetId());
 +  owners_.erase(item->GetId());

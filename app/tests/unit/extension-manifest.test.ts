@@ -26,15 +26,16 @@ const officialManifest = {
 }
 
 describe('adaptExtensionManifest：只去掉内核没有实现的权限', () => {
-  it('删掉两项并在两个权限键上同时生效', () => {
+  it('删掉未实现的权限并在两个权限键上同时生效', () => {
     const { manifest, removed } = adaptExtensionManifest(officialManifest)
-    expect(removed).toEqual(['identity', 'downloads'])
+    expect(removed).toEqual(['identity'])
     expect(manifest.permissions).toEqual([
       'tabs', 'webRequest', 'notifications', 'storage', 'unlimitedStorage', 'clipboardWrite',
-      'contextMenus', 'cookies', 'alarms', 'declarativeNetRequestWithHostAccess', 'offscreen',
-      'userScripts', 'webNavigation'
+      'contextMenus', 'cookies', 'alarms', 'declarativeNetRequestWithHostAccess',
+      'offscreen', 'userScripts', 'webNavigation'
     ])
-    expect(manifest.optional_permissions).toEqual([])
+    // downloads 已在 0028 实现，不再被剥离。
+    expect(manifest.optional_permissions).toEqual(['downloads'])
   })
 
   it('不碰无关字段（name/version/manifest_version/host_permissions）', () => {
@@ -61,9 +62,9 @@ describe('adaptExtensionManifest：只去掉内核没有实现的权限', () => 
 
   it('重复声明只记录一次、其余条目顺序不变', () => {
     const { manifest, removed } = adaptExtensionManifest({
-      permissions: ['identity', 'tabs', 'identity', 'downloads']
+      permissions: ['identity', 'tabs', 'identity']
     })
-    expect(removed).toEqual(['identity', 'downloads'])
+    expect(removed).toEqual(['identity'])
     expect(manifest.permissions).toEqual(['tabs'])
   })
 
