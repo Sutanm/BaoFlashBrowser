@@ -385,6 +385,34 @@ Chrome 里没有超时，但一个关不掉的窗口本身就是 bug——用户
    （例如只允许扩展自己在清单里声明的域）。这不需要 DNR，但偏离 Chrome 语义，
    且白名单从哪来需要设计。
 
+### 定位结果：不是 webRequest 的干扰，是 DNR 本身
+
+排除了「Electron 的 `webRequest.onBeforeRequest` 会绕过 DNR」这个假设——用一个
+**完全不注册 webRequest** 的最小实验（扩展页加规则，另一个 BrowserWindow 导航到
+`/authorize`，由服务端 302 到 `/callback`）：
+
+```
+[{"host":"127.0.0.1:2028","url":"/authorize"},
+ {"host":"127.0.0.1:2028","url":"/callback?code=X"}]   ← 302 目标仍是原始 host
+```
+
+对照：同一规则、**直接导航**到 `/callback` 时收到的是 `Host: localhost:3905`（被改写）。
+
+**结论：在我们这套构建里，DNR 的 `redirect.transform` 作用于直接请求，但不作用于
+302 重定向的目标。**
+
+这不是授权窗口的错，也不是 webRequest 的干扰。要么是 Electron 对 DNR 拦截器的接线
+只覆盖初始请求，要么是这一版 Chromium 的既有行为——两者都需要单独进内核查
+`RulesetManager` / 请求拦截层的接入点。
+
+### 这对 identity 意味着什么
+
+暴力猴的 OAuth 流程**必须**改写 302 目标。在 DNR 修好之前：
+
+- 方案 1（修 DNR）是唯一能让 VM 正常工作的路；
+- 方案 2（`launchWebAuthFlow` 接受任意 `redirect_uri` 白名单）绕开 DNR，但偏离
+  Chrome 语义，且白名单来源要设计。
+
 **先做 1 的定位**——它决定了 2 是否有必要。
 
 ## 四、下一步（建议顺序）
