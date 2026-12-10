@@ -3,10 +3,10 @@
 日期：2026-12-10
 前置：[0028 downloads 交付报告](2026-12-10-downloads-delivered.md)
 
-**状态：第 ①② 项已完成并验收；第 ③ 项（快捷键配置 UI）未做。**
+**状态：① ② 已完成；③ 的**功能核心**（覆盖存储 + 改绑）已完成，设置页 UI 面板未做。**
 
 内核补丁 [0029-156-extension-commands.patch](../kernel/0029-156-extension-commands.patch)，
-正式运行时 `D34BACEF3D549247B62CD8945628FC94C81E096585D0D189836AD713D202CBC8`（279,406,592 B）。
+正式运行时 `6C7BC8317C5FAFC28B5B5E5BF3140EF4452CBBA9CA8FF5BBEF1C43EF9C3B3501`（279,412,736 B）。
 
 ---
 
@@ -118,19 +118,40 @@
 单测 797/797、typecheck 0、commands/downloads/contextMenus/cookies/权限/平台
 六个探针全绿、**全量冒烟 43 文件 0 失败**、两个门禁通过。
 
-## 五、未完成：第 ③ 项（快捷键配置 UI）
+## 五、第 ③ 项：覆盖存储与改绑（已完成）
 
-暴力猴没有默认快捷键，所以**现在这 8 条命令仍然不可用**——用户无法分配按键。
-第 ③ 项要做的：
+用户改绑存进扩展 prefs 的 `commands` 字典（与 Chrome 的键布局一致，已有 profile 可读）：
+
+- `CommandsRegistry::ReadOverride(extension_id, command_name)` —— 读覆盖；
+- `CommandsRegistry::SetShortcut(...)` —— 校验 accelerator（`StringToAccelerator`
+  解析失败直接拒绝，避免存进一个永远绑不上的值）、写 prefs、**立即重绑**，
+  不需要重载扩展；
+- `RegisterCommandsForExtension()` 现在**覆盖值优先于清单默认**；
+- `getAll()` 改走 `CommandsRegistry::GetShortcut()`，保证「报告的」与「实际绑的」不会漂移；
+- 对应用暴露 `session.extensions.setCommandShortcut(extensionId, commandName, accelerator)`。
+
+### 实测
+
+```text
+initial     → [{"name":"probe-one","shortcut":"Ctrl+Shift+Y"}]
+set         → true                      （改绑到 Ctrl+Shift+K）
+afterSet    → [{"name":"probe-one","shortcut":"Ctrl+Shift+K"}]
+oldFree     → true                      （旧键已释放）
+newTaken    → false                     （新键被扩展占住）
+clear       → true                      （清空覆盖）
+afterClear  → [{"name":"probe-one","shortcut":"Ctrl+Shift+Y"}]
+```
+
+## 六、未完成：设置页 UI 面板
+
+功能核心已经通了，但**还没有界面**让用户点。剩下的是：
 
 1. 设置页的「扩展 → 快捷键」面板，等价于 `chrome://extensions/shortcuts`；
-2. 分配结果存进扩展 prefs（Chrome 存在 `extensions.commands` 下，
-   `DictionaryPrefUpdate`），`CommandsRegistry` 加载时优先读覆盖、回退到清单默认；
-3. `getAll()` 的 `shortcut` 要反映覆盖值；
-4. 冲突检测：两个扩展抢同一个键时，后者失败但不静默——UI 里标红。
+2. 输入框录键 → 调 `session.extensions.setCommandShortcut()`；
+3. 冲突时在 UI 里标红（内核已经会拒绝并把原因写进 warning，但没暴露给 UI）。
 
-`GetActiveShortcut()` 现在只返回清单默认，并在注释里留了「覆盖值优先」的挂点。
+暴力猴没有声明任何 `suggested_key`，所以**在这块 UI 做出来之前，那 8 条命令仍然不可用**。
 
-## 六、剩余
+## 七、剩余
 
-`identity`（永不实现）。第 ③ 项完成后本系列收尾。
+设置页 UI 面板（第六节），之后是 `identity`（永不实现）。
