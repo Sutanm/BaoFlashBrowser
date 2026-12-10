@@ -46,7 +46,6 @@
  * 行为级验收见 `app/scripts/probe-extension-cookies.cjs`。
  */
 export const unavailableExtensionPermissions = [
-  'contextMenus',
   'identity',
   'downloads'
 ] as const

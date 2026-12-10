@@ -754,17 +754,25 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       })
     }
     view.webContents.on('context-menu', (_event, params) => {
-      if (closing || active?.view !== view || !isWebAddress(params.frameURL || params.pageURL)) return
-      const url = publicDownloadUrl(params.linkURL)
-      if (!url) return
-      Menu.buildFromTemplate([{
-        label: uiText('可续传下载'),
-        click: () => {
-          if (closing || active?.view !== view) return
-          void chooseResumableDownload(window, url, params.pageURL)
-            .catch((error: unknown) => console.error('[downloads] 无法打开保存对话框。', error))
+      if (closing || active?.view !== view) return
+      const template: Electron.MenuItemConstructorOptions[] = []
+      if (isWebAddress(params.frameURL || params.pageURL)) {
+        const url = publicDownloadUrl(params.linkURL)
+        if (url) {
+          template.push({
+            label: uiText('可续传下载'),
+            click: () => {
+              if (closing || active?.view !== view) return
+              void chooseResumableDownload(window, url, params.pageURL)
+                .catch((error: unknown) => console.error('[downloads] 无法打开保存对话框。', error))
+            }
+          })
         }
-      }]).popup({ window })
+      }
+      // chrome.contextMenus 注册的项接在内置项之后（见 buildExtensionMenuItems）。
+      template.push(...buildExtensionMenuItems(pageSession, view.webContents.id))
+      if (template.length === 0) return
+      Menu.buildFromTemplate(template).popup({ window })
     })
     return view
   }
@@ -3890,6 +3898,85 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
  * 兜底 1500 ms：隐藏窗口的首帧在个别环境会被节流，绝不能让窗口永远不出现——
  * 一个"等不到首帧就永远不显示"的浏览器比一次白闪严重得多。
  */
+/** `chrome.contextMenus` 条目在内核侧的表示（见 `GetContextMenuItemsForPage`）。 */
+interface ExtensionContextMenuItem {
+  id: string | number
+  parentId?: string | number
+  title: string
+  type: 'normal' | 'checkbox' | 'radio' | 'separator'
+  checked: boolean
+  enabled: boolean
+  visible: boolean
+}
+
+/**
+ * 把扩展注册的 `chrome.contextMenus` 条目转成 Electron 菜单模板。
+ *
+ * 内核在每次 `context-menu` 请求时缓存权威的 `content::ContextMenuParams`，
+ * 这里只按 WebContents 取回已按 contexts / documentUrlPatterns / targetUrlPatterns
+ * 过滤好的项；点击时再回调内核执行 `contextMenus.onClicked`。
+ *
+ * 出现任何异常都退化成「没有扩展项」——右键菜单弹不出来比少一项严重得多。
+ */
+function buildExtensionMenuItems(
+  session: Electron.Session,
+  webContentsId: number
+): Electron.MenuItemConstructorOptions[] {
+  const bridge = (session as unknown as {
+    extensions?: {
+      getContextMenuItems?: (id: number) => ExtensionContextMenuItem[]
+      executeContextMenuCommand?: (id: number, itemId: string) => void
+    }
+  }).extensions
+  if (!bridge?.getContextMenuItems || !bridge.executeContextMenuCommand) return []
+
+  let items: ExtensionContextMenuItem[]
+  try {
+    items = bridge.getContextMenuItems(webContentsId) ?? []
+  } catch (error) {
+    console.error('[extensions] 无法读取右键菜单项。', error)
+    return []
+  }
+  if (items.length === 0) return []
+
+  // 内核返回的是带 parentId 的扁平列表，这里还原成树（根项的 parentId 缺省）。
+  const childrenOf = new Map<string, ExtensionContextMenuItem[]>()
+  for (const item of items) {
+    const parentKey = item.parentId === undefined || item.parentId === null ? '' : String(item.parentId)
+    const siblings = childrenOf.get(parentKey)
+    if (siblings) siblings.push(item)
+    else childrenOf.set(parentKey, [item])
+  }
+
+  const build = (parentKey: string): Electron.MenuItemConstructorOptions[] =>
+    (childrenOf.get(parentKey) ?? []).map((item) => {
+      if (item.type === 'separator') return { type: 'separator' as const }
+
+      const id = String(item.id)
+      const entry: Electron.MenuItemConstructorOptions = {
+        label: item.title,
+        enabled: item.enabled !== false,
+        visible: item.visible !== false,
+        click: () => {
+          try {
+            bridge.executeContextMenuCommand?.(webContentsId, id)
+          } catch (error) {
+            console.error('[extensions] 右键菜单项执行失败。', error)
+          }
+        }
+      }
+      if (item.type === 'checkbox' || item.type === 'radio') {
+        entry.type = item.type
+        entry.checked = item.checked === true
+      }
+      const children = build(id)
+      if (children.length > 0) entry.submenu = children
+      return entry
+    })
+
+  return build('')
+}
+
 function showWhenPainted(target: BrowserWindow, painted: boolean): void {
   if (target.isDestroyed()) return
   if (painted) {
@@ -4008,3 +4095,4 @@ if (!app.isPackaged) {
    */
   globals.__baoTearoffDiagnostics = diagnostics
 }
+

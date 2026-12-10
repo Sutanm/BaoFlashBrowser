@@ -137,6 +137,230 @@ diff --git a/shell/browser/extensions/electron_extension_tab_util.cc b/shell/bro
  }
  
  }  // namespace extensions
+diff --git a/shell/browser/api/electron_api_web_contents.h b/shell/browser/api/electron_api_web_contents.h
+--- a/shell/browser/api/electron_api_web_contents.h
++++ b/shell/browser/api/electron_api_web_contents.h
+@@ -1,6 +1,7 @@
+ // Copyright (c) 2014 GitHub, Inc.
+ // Use of this source code is governed by the MIT license that can be
+ // found in the LICENSE file.
++
+ #ifndef ELECTRON_SHELL_BROWSER_API_ELECTRON_API_WEB_CONTENTS_H_
+ #define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_WEB_CONTENTS_H_
+ 
+@@ -432,6 +433,15 @@
+   bool HandleContextMenu(content::RenderFrameHost& render_frame_host,
+                          const content::ContextMenuParams& params) override;
+ 
++  // The parameters of the most recent context-menu request, or null when none
++  // has been seen yet. Extensions use this to decide which of their
++  // chrome.contextMenus items apply to the current right-click without the app
++  // having to marshal content::ContextMenuParams across the JS boundary.
++  const content::ContextMenuParams* last_context_menu_params() const {
++    return last_context_menu_params_.get();
++  }
++  // The frame the menu was requested in, or null if it has since gone away.
++  content::RenderFrameHost* last_context_menu_frame() const;
+ 
+   // Properties.
+   int32_t ID() const { return id_; }
+@@ -985,6 +995,10 @@
+   // directly in this WebContents (e.g. via setDevToolsWebContents()).
+   std::unique_ptr<DevToolsContextMenu> devtools_context_menu_;
+ 
++  // Last context-menu request, kept so extension menus can be evaluated
++  // against authoritative browser-side parameters.
++  std::unique_ptr<content::ContextMenuParams> last_context_menu_params_;
++  content::GlobalRenderFrameHostId last_context_menu_frame_id_;
+ 
+   std::optional<GURL> pending_unload_url_ = std::nullopt;
+ 
+diff --git a/shell/browser/api/electron_api_web_contents.cc b/shell/browser/api/electron_api_web_contents.cc
+--- a/shell/browser/api/electron_api_web_contents.cc
++++ b/shell/browser/api/electron_api_web_contents.cc
+@@ -1,7 +1,9 @@
+ // Copyright (c) 2014 GitHub, Inc.
+ // Use of this source code is governed by the MIT license that can be
+ // found in the LICENSE file.
++
+ #include "shell/browser/api/electron_api_web_contents.h"
++
+ #include <algorithm>
+ #include <cmath>
+ #include <limits>
+@@ -476,6 +478,7 @@
+   g_caret_browsing_count = std::max(0, g_caret_browsing_count + delta);
+   const bool any_enabled = g_caret_browsing_count > 0;
+   ui::AXPlatform::GetInstance().SetCaretBrowsingState(any_enabled);
++}
+ 
+ #if BUILDFLAG(ENABLE_PRINTING)
+ // Constants we use for printing.
+@@ -1721,6 +1724,7 @@
+       }
+     }
+     OpenURLInNewWebContents(source, params, inherited_sandbox_flags);
++    return nullptr;
+   }
+ 
+   if (!weak_this || !web_contents())
+@@ -2076,6 +2080,10 @@
+ 
+ bool WebContents::HandleContextMenu(content::RenderFrameHost& render_frame_host,
+                                     const content::ContextMenuParams& params) {
++  // Remember the request so chrome.contextMenus can be evaluated against the
++  // browser-side parameters (the app builds the menu from a later JS call).
++  last_context_menu_params_ = std::make_unique<content::ContextMenuParams>(params);
++  last_context_menu_frame_id_ = render_frame_host.GetGlobalId();
+ 
+   // A WebContents hosting a DevTools frontend directly (e.g. one passed to
+   // webContents.setDevToolsWebContents()) keeps its own delegate, so menu
+@@ -2107,7 +2115,10 @@
+   return true;
+ }
+ 
++content::RenderFrameHost* WebContents::last_context_menu_frame() const {
++  if (!last_context_menu_frame_id_)
+     return nullptr;
++  return content::RenderFrameHost::FromID(last_context_menu_frame_id_);
+ }
+ 
+ void WebContents::OnReadAvailableTypes(
+diff --git a/shell/browser/api/electron_api_extensions.h b/shell/browser/api/electron_api_extensions.h
+--- a/shell/browser/api/electron_api_extensions.h
++++ b/shell/browser/api/electron_api_extensions.h
+@@ -1,6 +1,7 @@
+ // Copyright (c) 2019 Slack Technologies, Inc.
+ // Use of this source code is governed by the MIT license that can be
+ // found in the LICENSE file.
++
+ #ifndef ELECTRON_SHELL_BROWSER_API_ELECTRON_API_EXTENSIONS_H_
+ #define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_EXTENSIONS_H_
+ 
+@@ -45,6 +46,15 @@
+                                     const std::string& extension_id);
+   v8::Local<v8::Value> GetAllExtensions(v8::Isolate* isolate);
+ 
++  // chrome.contextMenus support. `web_contents_id` identifies the WebContents
++  // whose most recent context-menu request should be matched; returns the items
++  // (with parentId) that apply, so the app can splice them into its own menu.
++  v8::Local<v8::Value> GetContextMenuItems(v8::Isolate* isolate,
++                                           int web_contents_id);
++  // Runs the click handler for |menu_item_id| and dispatches
++  // chrome.contextMenus.onClicked.
++  void ExecuteContextMenuCommand(int web_contents_id,
++                                 const std::string& menu_item_id);
+ 
+   // extensions::ExtensionRegistryObserver:
+   void OnExtensionLoaded(content::BrowserContext* browser_context,
+diff --git a/shell/browser/api/electron_api_extensions.cc b/shell/browser/api/electron_api_extensions.cc
+--- a/shell/browser/api/electron_api_extensions.cc
++++ b/shell/browser/api/electron_api_extensions.cc
+@@ -1,7 +1,9 @@
+ // Copyright (c) 2019 Slack Technologies, Inc.
+ // Use of this source code is governed by the MIT license that can be
+ // found in the LICENSE file.
++
+ #include "shell/browser/api/electron_api_extensions.h"
++
+ #include "chrome/browser/browser_process.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/user_script_manager.h"
+@@ -10,27 +12,34 @@
+ #include "gin/converter.h"
+ #include "gin/object_template_builder.h"
+ #include "shell/browser/electron_browser_context.h"
++#include "shell/browser/extensions/api/context_menus/context_menus_api.h"
+ #include "shell/browser/extensions/electron_extension_system.h"
+ #include "shell/browser/extensions/electron_extensions_browser_api_provider.h"
+ #include "shell/browser/javascript_environment.h"
+ #include "shell/common/gin_converters/extension_converter.h"
+ #include "shell/common/gin_converters/file_path_converter.h"
+ #include "shell/common/gin_converters/gurl_converter.h"
++#include "shell/browser/api/electron_api_web_contents.h"
+ #include "shell/common/gin_converters/value_converter.h"
+ #include "shell/common/gin_helper/dictionary.h"
+ #include "shell/common/gin_helper/promise.h"
+ #include "shell/common/gin_helper/wrappable_pointer_tags.h"
+ #include "shell/common/node_util.h"
+ #include "v8/include/cppgc/allocation.h"
++
+ namespace electron::api {
++
+ const gin::WrapperInfo Extensions::kWrapperInfo =
+     electron::MakeWrapperInfo(electron::kElectronExtensions);
++
+ Extensions::Extensions(ElectronBrowserContext* browser_context)
+     : browser_context_{browser_context} {
+   extensions::ExtensionRegistry::Get(browser_context)->AddObserver(this);
++}
+ 
+ Extensions::~Extensions() {
+   extensions::ExtensionRegistry::Get(browser_context())->RemoveObserver(this);
++}
+ 
+ // static
+ Extensions* Extensions::Create(v8::Isolate* isolate,
+@@ -40,6 +49,7 @@
+ }
+ 
+ v8::Local<v8::Promise> Extensions::LoadExtension(
++    v8::Isolate* isolate,
+     const base::FilePath& extension_path,
+     gin::Arguments* args) {
+   gin_helper::Promise<const extensions::Extension*> promise(isolate);
+@@ -152,12 +162,36 @@
+   return gin::ConvertToV8(isolate, extensions_vector);
+ }
+ 
++v8::Local<v8::Value> Extensions::GetContextMenuItems(
+     v8::Isolate* isolate,
+-
+-
+-}
+-
+-
++    int web_contents_id) {
++  auto* web_contents = api::WebContents::FromID(web_contents_id);
++  if (!web_contents)
++    return v8::Array::New(isolate);
++
++  const content::ContextMenuParams* params =
++      web_contents->last_context_menu_params();
++  if (!params)
++    return v8::Array::New(isolate);
++
++  base::ListValue items = extensions::GetContextMenuItemsForPage(
++      browser_context(), web_contents->web_contents(), *params);
++  return gin::ConvertToV8(isolate, items);
++}
++
++void Extensions::ExecuteContextMenuCommand(int web_contents_id,
++                                           const std::string& menu_item_id) {
++  auto* web_contents = api::WebContents::FromID(web_contents_id);
++  if (!web_contents)
++    return;
++  const content::ContextMenuParams* params =
++      web_contents->last_context_menu_params();
++  if (!params)
++    return;
++
++  extensions::ExecuteContextMenuCommand(
++      browser_context(), web_contents->web_contents(),
++      web_contents->last_context_menu_frame(), *params, menu_item_id);
+ }
+ 
+ void Extensions::OnExtensionLoaded(content::BrowserContext* browser_context,
+@@ -189,6 +223,9 @@
+       .SetMethod("setActiveBrowserTab", &Extensions::SetActiveBrowserTab)
+       .SetMethod("getExtension", &Extensions::GetExtension)
+       .SetMethod("getAllExtensions", &Extensions::GetAllExtensions)
++    .SetMethod("getContextMenuItems", &Extensions::GetContextMenuItems)
++    .SetMethod("executeContextMenuCommand",
++               &Extensions::ExecuteContextMenuCommand);
+ }
+ 
+ const gin::WrapperInfo* Extensions::wrapper_info() const {
 diff --git a/shell/common/extensions/api/context_menus.json b/shell/common/extensions/api/context_menus.json
 new file mode 100644
 --- /dev/null
@@ -1954,7 +2178,7 @@ diff --git a/shell/browser/extensions/menu_manager.cc b/shell/browser/extensions
 new file mode 100644
 --- /dev/null
 +++ b/shell/browser/extensions/menu_manager.cc
-@@ -0,0 +1,974 @@
+@@ -0,0 +1,996 @@
 +// Copyright 2012 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2581,6 +2805,23 @@ new file mode 100644
 +    dictionary.Set(key, url.possibly_invalid_spec());
 +}
 +
++// Dispatches |event_name| to the extension that owns |item|.
++void DispatchEvent(const MenuItem& item,
++                   const events::HistogramValue& event_type,
++                   const std::string& event_name,
++                   base::ListValue* args,
++                   content::BrowserContext* context,
++                   EventRouter* event_router) {
++  auto event = std::make_unique<Event>(event_type, event_name, std::move(*args),
++                                       context);
++  event->user_gesture = EventRouter::UserGestureState::kEnabled;
++
++  // Electron only implements the extension case; webview/Controlled Frame
++  // targets do not exist here (see the guest_view removal in the patch header).
++  DCHECK(!item.extension_id().empty());
++  event_router->DispatchEventToExtension(item.extension_id(), std::move(event));
++}
++
 +void MenuManager::ExecuteCommand(content::BrowserContext* context,
 +                                 WebContents* web_contents,
 +                                 content::RenderFrameHost* render_frame_host,
@@ -2676,9 +2917,14 @@ new file mode 100644
 +    // Dispatch to menu item's .onclick handler (this is the legacy API, from
 +    // before chrome.contextMenus.onClicked existed).
 +    auto args_cloned = args.Clone();
++    DispatchEvent(*item, events::CONTEXT_MENUS, kOnContextMenus, &args_cloned,
++                  context, event_router);
 +  }
 +  {
 +    // Dispatch to .contextMenus.onClicked handler.
++    DispatchEvent(*item, events::CONTEXT_MENUS_ON_CLICKED,
++                  api::context_menus::OnClicked::kEventName, &args, context,
++                  event_router);
 +  }
 +}
 +

@@ -28,12 +28,12 @@ const archiveHash = '72f1de5a2edc4bc3cd3b3ca06c2b3631cdde4f06f8ed9e8b2b565bf7725
 const archiveSize = 720927
 // cookies is implemented by kernel patch 0026, so it must now stay declared
 // and be usable; the other three are still unavailable.
-const unsupported = ['contextMenus', 'identity', 'downloads']
+const unsupported = ['identity', 'downloads']
 const toggle = 'document.querySelector("#extensions-title").closest("section").querySelector("[role=switch]")'
 const expectedPermissions = [
   'tabs', 'webRequest', 'notifications', 'storage', 'unlimitedStorage', 'clipboardWrite',
-  'cookies', 'alarms', 'declarativeNetRequestWithHostAccess', 'offscreen', 'userScripts',
-  'webNavigation'
+  'contextMenus', 'cookies', 'alarms', 'declarativeNetRequestWithHostAccess', 'offscreen',
+  'userScripts', 'webNavigation'
 ]
 const script = `// ==UserScript==
 // @name        Bao permission acceptance
@@ -96,7 +96,7 @@ function permissionSurface(app, dashboard) {
   return app.evaluate(({ webContents }, { dashboard, unsupported }) => {
     const view = webContents.getAllWebContents().find((contents) => contents.getURL() === dashboard)
     return view.executeJavaScript(`(async () => {
-      const names = ${JSON.stringify([...unsupported, 'cookies'])}
+      const names = ${JSON.stringify([...unsupported, 'cookies', 'contextMenus'])}
       const namespaces = {}
       for (const name of names) namespaces[name] = typeof chrome[name]
       const contains = {}
@@ -156,10 +156,11 @@ async function main() {
     assert.equal(freshSurface.contains.downloads, false, 'downloads 必须仍然返回 false（0023 的启动行为）')
     assert.ok(!freshSurface.permissions.includes('downloads'))
     assert.ok(!freshSurface.permissions.includes('identity'))
-    assert.ok(!freshSurface.permissions.includes('contextMenus'))
-    // cookies 由内核补丁 0026 实现：必须被授予，且命名空间真实可用。
+    // cookies（0026）与 contextMenus（0027）由内核实现：必须被授予，且命名空间真实可用。
     assert.ok(freshSurface.permissions.includes('cookies'), 'cookies 应当已被授予')
     assert.equal(freshSurface.namespaces.cookies, 'object', 'chrome.cookies 应当存在')
+    assert.ok(freshSurface.permissions.includes('contextMenus'), 'contextMenus 应当已被授予')
+    assert.equal(freshSurface.namespaces.contextMenus, 'object', 'chrome.contextMenus 应当存在')
 
     // 脚本导入 + 执行（权限适配不能伤到用户脚本通道）
     const imported = await command(browser.app, dashboard, 'ParseScript', { code: script, config: { enabled: 1 } })

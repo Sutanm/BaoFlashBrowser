@@ -4,13 +4,10 @@
 前置：[0026 cookies 交付报告](2026-12-10-cookies-delivered.md) ·
 [四项权限的补全评估](2026-12-09-extension-permission-completion-assessment.md)
 
-**状态：API 层已交付；菜单展示接线未完成。** 内核补丁
+**状态：已完成。** 内核补丁
 [0027-156-extension-context-menus.patch](../kernel/0027-156-extension-context-menus.patch)，
-正式运行时 `30836970BD9AD8C42FFF3256DF8D24C7ABEA4D52007C91B8B960B64808B39243`（279,312,896 B）。
-
-> `contextMenus` **仍在**清单适配白名单里。原因见文末「未完成的部分」——
-> 在菜单真正能弹出来之前把它从白名单移除，会让扩展以为功能可用而实际不显示，
-> 正是本系列一直在避免的「空壳实现」。
+正式运行时 `7384E1B258210053885740120C0E3E96A4456C2DBBF7BFC863258B24A98237A1`（279,325,184 B）。
+`contextMenus` 已从清单适配白名单移除，`chrome.contextMenus` 对扩展真实可用。
 
 ## 交付了什么
 
@@ -76,28 +73,49 @@ OnClickData / CreateProperties + create/update/remove/removeAll + onClicked）�
 | `remove` → 同名 `create` | 成功（证明真的删掉了） |
 | `onClicked` | `function` |
 
-回归：cookies 鉴别、权限/警告验收、平台验收、**单测 797/797** 全部通过。
+回归：cookies 鉴别、权限/警告验收、平台验收、**单测 797/797**、
+**全量冒烟 43 文件 0 失败** 全部通过。
 
-## 未完成的部分（下一步）
+## 菜单展示接线
 
-**菜单还没有真正弹出来。** 内核侧已经提供两个函数：
+内核侧两个 helper 已暴露给 JS：
 
 - `GetContextMenuItemsForPage(context, webContents, params)` —— 按 contexts /
   documentUrlPatterns / targetUrlPatterns 过滤，返回带父子关系的扁平列表
 - `ExecuteContextMenuCommand(context, webContents, renderFrameHost, params, id)` ——
   执行点击并派发 `contextMenus.onClicked`
 
-但它们还没有暴露给 JS。Electron 的菜单是在主进程 TypeScript 里用
-`Menu.buildFromTemplate` 组的（`browser-window.ts:756` 已有现成用法），所以正确的
-接线方式是：
+**参数怎么过 JS 边界**：`content::ContextMenuParams` 不适合逐字段搬运。改为在
+`api::WebContents::HandleContextMenu()` 里把权威的 `ContextMenuParams` 与
+`RenderFrameHost` 的 GlobalId 缓存下来，JS 只按 WebContents id 询问——
+既不用翻译结构体，也不会拿到渲染进程伪造的参数。
 
-1. 在 `session.extensions` 上开两个方法，把上面两个函数包出去；
-2. `browser-window.ts` 的 `context-menu` 处理器里把这些项转成 `MenuItem` 模板，
-   接在应用自己的菜单项之后；
-3. 点击时回调 `ExecuteContextMenuCommand`；
-4. 端到端探针：建项 → 真实右键 → 点中项 → 断言 `onClicked` 收到 `menuItemId` 与 `tab.id`。
+接线：
 
-完成之后才把 `contextMenus` 从 `unavailableExtensionPermissions` 里移除。
+1. `electron_api_web_contents.{h,cc}`：缓存 `last_context_menu_params_` /
+   `last_context_menu_frame_id_`，提供 `last_context_menu_frame()`；
+2. `electron_api_extensions.{h,cc}`：新增 `getContextMenuItems(webContentsId)` 与
+   `executeContextMenuCommand(webContentsId, itemId)`；
+3. `browser-window.ts` 的 `context-menu` 处理器：把内核返回的扁平列表按 `parentId`
+   还原成树，转成 `MenuItemConstructorOptions`（含 checkbox/radio/separator 与
+   嵌套 `submenu`），接在内置项之后；点击回调内核；
+4. 扩展项为空且没有内置项时不弹菜单（保持原行为）。
+
+### 端到端验收（`app/scripts/probe-extension-context-menus-e2e.cjs`）
+
+```text
+createRoot / createChild            → ACCEPTED
+右键之前 getContextMenuItems       → 0        （contexts/URL 过滤必须生效）
+sendInputEvent 真实右键            → context-menu 触发
+右键之后 getContextMenuItems       → [e2eRoot, e2eChild(parentId=e2eRoot)]
+executeContextMenuCommand('e2eChild') → onClicked 收到 { menuItemId: "e2eChild" }
+```
+
+## 清单适配
+
+`unavailableExtensionPermissions` 现在只剩 `identity` 与 `downloads`。
+`verify-extension-permissions.cjs` 的对照组期望、命名空间探针与
+`tests/unit/extension-manifest.test.ts` 同步更新（官方清单里未识别的权限从 4 项降到 2 项）。
 
 ## 剩余两项
 
