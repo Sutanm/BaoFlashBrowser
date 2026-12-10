@@ -1,0 +1,153 @@
+# `identity` 通用 OAuth 半：调研、验证与实现结论
+
+日期：2026-12-10
+前置：[0029 commands 交付报告](2026-12-10-commands-delivered.md)
+
+**结论：方向成立且值得做，但当前被两块“新基础设施”卡住，本轮未启用。**
+仓库已恢复到 0029 的绿色状态（运行时 `8670AD93…7634`），`chrome.identity` 仍不存在。
+
+---
+
+## 一、前提已用证据确认
+
+### 暴力猴只用通用半，而且必须同步
+
+`sw.js` 里：
+
+```js
+// 1) getRedirectURL 的 **host**，喂给 declarativeNetRequest 做重写
+{ type: 'redirect',
+  redirect: { transform: { host: O.identity.getRedirectURL().split('/')[2], port: '', scheme: 'https' } } }
+// 2) 开授权窗口
+await O.identity.launchWebAuthFlow({ interactive: true, url: e })
+```
+
+它拿到返回的 URL 后**自己做 token 交换**（`fetch` 打 `/oauth2/token`）。
+所以 `getAuthToken`（Chrome 帮扩展做 Gaia 交换）对它是多余的——
+**通用半对 VM 是充分的**。
+
+注意 `getRedirectURL()` 是**同步调用**且立即 `.split()`，这一点很关键（见第三节）。
+
+### 别家也不是全量
+
+| 浏览器 | `identity` 暴露的面 |
+| --- | --- |
+| **Firefox** | **只有** `getRedirectURL` + `launchWebAuthFlow` —— [MDN Functions 一节](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/identity#functions)就这两条 |
+| Chrome / Edge | 7 函数 + 1 事件，其余 6 个全是 Google 账号专用 |
+
+Chrome 那 6 个（`getAuthToken` / `getProfileUserInfo` / `getAccounts` /
+`onSignInChanged` / `removeCachedAuthToken` / `clearAllCachedAuthTokens`）
+在**没有账号体系时没有可实现的语义**。Firefox 早就得出同一结论。
+
+**所以“只声明两个”不是我们的妥协，是照抄一个已上线多年的设计。**
+
+### DNR 那条链路验证通过
+
+`app/scripts/probe-dnr-redirect-transform.cjs`（已提交）：
+
+```text
+/rewrite（命中 filter） → 服务端收到 Host: localhost:<port>   ← host 被改写，path 保留
+/plain  （不命中）      → 服务端收到 Host: 127.0.0.1:<port>   ← 未误伤
+```
+
+`redirect.transform` 在运行时**真的生效**，不是只有 schema 合法。
+所以 VM 把各家 provider 的回调（`violentmonkey.github.io/auth_*.html`、
+`127.0.0.1:45678/`）重写到 `https://<id>.chromiumapp.org/<原 path>` 这条路是通的。
+
+---
+
+## 二、已经写通的部分（本轮已回滚，代码形态记录在此）
+
+回滚原因见第三节——半成品会让 `chrome.identity` 出现但不可用，比不存在更糟。
+
+1. **本地 schema 只声明两个函数**（`identity.json`），类型 `WebAuthFlowDetails`
+   带 `url` 与 `interactive`；`getRedirectURL` 用同步 `returns`，
+   `launchWebAuthFlow` 用 `returns_async` 回 `responseUrl`。
+2. **`kIdentity` 权限从“完全没注册”改为普通可授予**（此前
+   `extensions/common/mojom/api_permission_id.mojom` 里有 `kIdentity = 85`，
+   但 provider 里没登记，所以一直是 “Permission 'identity' is unknown.”）。
+3. **API feature** 依赖 `permission:identity`。
+4. **`launchWebAuthFlow` 的 C++ 骨架**：只接受 `https`（`http` 仅放行
+   `127.0.0.1` / `::1` / `localhost`，RFC 8252 环回）、拒绝
+   `interactive: false`、对返回值做**前缀校验**（必须是
+   `https://<id>.chromiumapp.org/`，绝不信任应用层给的任意字符串）。
+5. **请求 id 协议**代替嵌套回调：gin 没有
+   `base::RepeatingCallback<void(..., base::OnceCallback<...>)>` 的转换器
+   （实测报 `no member named 'FromV8'`），所以改成
+   `handler(request_id, auth_url, redirect_prefix)` +
+   `session.extensions.completeWebAuthFlow(id, url)`。
+
+实测确认过 API 面是干净的：
+
+```text
+typeof chrome.identity  => "object"
+keys                    => "getRedirectURL,launchWebAuthFlow"   ← 恰好两个
+```
+
+---
+
+## 三、两个卡点（都需要新基础设施）
+
+### 卡点 1：同步 `returns` 拿不到值 —— 需要渲染进程 custom binding
+
+`chrome.identity.getRedirectURL()` 返回 `undefined`。
+
+原因：Chromium 的 JSON schema `returns`（同步返回）只能由**渲染进程的
+custom binding** 提供。扩展函数走 mojo 异步响应，通用绑定拿不到同步值。
+
+**这正是 Chrome 把它写成 `[nocompile]` 并在
+`chrome/renderer/resources/extensions/identity_custom_bindings.js`
+里用 `apiFunctions.setHandleRequest` 自己算的原因**——那个实现只有六行：
+
+```js
+apiFunctions.setHandleRequest('getRedirectURL', function(path) {
+  if (path === null || path === undefined) path = '/';
+  else path = String(path);
+  if (path[0] !== '/') path = '/' + path;
+  return 'https://' + id + '.chromiumapp.org' + path;
+});
+```
+
+**而 VM 是同步调用后立刻 `.split('/')[2]`**，所以这条不能退化成 Promise。
+
+要在我们这边做，需要给 Electron 的渲染进程补一套 custom binding 注册
+（`core_extensions_renderer_api_provider.cc` 里有先例：
+`RegisterCustomBinding("context_menus", ...)` + GRD 资源 ID 映射）。
+这是一块**新的、可复用的**基础设施，不止为 identity 服务。
+
+### 卡点 2：`launchWebAuthFlow` 崩渲染进程
+
+调用后浏览器进程被杀。症状与 0027 `contextMenus` 的经历一致：
+`Params::Create` 失败 → `EXTENSION_FUNCTION_VALIDATE` → `BadMessage()` →
+渲染进程以 `RESULT_CODE_KILLED_BAD_MESSAGE` 结束。
+
+需要按 0027 的结论处理：**不用生成的 `Params::Create` 手工逐字段解析**
+（或确认 schema 与生成代码的偏差）。
+
+---
+
+## 四、下一步（建议顺序）
+
+1. **先补渲染进程 custom binding 能力**（卡点 1）
+   这是通用基础设施：注册表 + GRD 资源 + `setHandleRequest`。
+   做完 `getRedirectURL` 就是六行 JS。
+2. **再修 `launchWebAuthFlow` 的解析崩溃**（卡点 2），照 0027 的手工解析法。
+3. **然后做授权窗口**（B 方案）：
+   - 独立小窗（约 480×640、固定尺寸）
+   - 顶部**只读来源条**由外壳渲染：`🔒 host` + 右侧扩展名，不显示 path
+   - 该 `WebContents` **不挂 page preload、不注入扩展**（这是 B 相对 A 的核心收益）
+   - `WillStartRequest` 层拦 `https://<id>.chromiumapp.org/*`，
+     **必须在发网络请求前**（那个域不是我们的）
+   - 用户关闭 → 空字符串 → `The user did not approve access.`
+4. **验收**：假 OAuth 服务 + DNR 重写 + 真实走完「拦截 → 拿到 code」全链路。
+
+粗估：卡点 1 约 1 轮，卡点 2 半天，授权窗口 + 验收约 1–2 轮。
+
+---
+
+## 五、一句话总结
+
+**方向对、前提已证、API 形状照 Firefox 是对的**——但“同步返回”和“授权窗口”
+这两件事各自需要我们补一块基础设施，不是照抄 Chrome 的几个文件就能完成。
+在补完之前，`chrome.identity` 保持不存在是正确的：**声明了却返回 `undefined`
+或崩渲染进程，比没有更糟**。
