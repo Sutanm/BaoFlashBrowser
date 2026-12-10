@@ -7,6 +7,7 @@ import { flushDownloads, initDownloads } from './downloads'
 import { configureFlashPlugin } from './plugins'
 import { ruffleSchemePrivileges, registerRuffleIpc } from './ruffle'
 import { registerPopupChromeIpc } from './popup-chrome'
+import { abortExtensionAuthFlows, installExtensionAuthFlow } from './extension-auth-window'
 import { registerWindowControlIpc } from './window-control'
 import { registerNetBroker } from './net-broker'
 import { internalSchemePrivileges } from './internal-pages'
@@ -413,6 +414,14 @@ const started = app.whenReady()
     // 建窗由第一实例在 `second-instance` 里完成。
     if (!primaryInstance) return
     await initStorage()
+    /**
+     * 扩展登录窗口（`chrome.identity.launchWebAuthFlow` 的应用层半）。
+     *
+     * 必须**早于**任何扩展加载：暴力猴恢复（`restoreViolentmonkey()`）之后，
+     * 用户的同步配置一旦触发 OAuth 就会立刻用到这里注册的 handler；
+     * 没注册时内核只会返回「launchWebAuthFlow is not available」。
+     */
+    installExtensionAuthFlow()
     await restoreViolentmonkey()
     /**
      * 默认缩放是**会话级**的（内核补丁 0016）：必须在建第一个页面视图之前下发，
@@ -523,7 +532,11 @@ app.on('before-quit', (event) => {
    */
   markSessionExit(sessionRestorePending() ? 'pending' : 'clean')
 })
-app.on('will-quit', () => closeStorage())
+app.on('will-quit', () => {
+  // 退出时把还挂着的扩展登录流程按取消收场，不给内核留下永不回调的 Promise。
+  abortExtensionAuthFlows()
+  closeStorage()
+})
 
 /**
  * 新建窗口请求。当前默认生命周期仍是单窗口，此事件留给多窗口入口与真实产物冒烟：

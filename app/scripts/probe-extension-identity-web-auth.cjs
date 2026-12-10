@@ -33,6 +33,10 @@ const { join } = require('node:path')
       logs.push('extId=' + e.id)
       await run('keys', `Object.keys(chrome.identity).sort().join(',')`)
 
+      // 应用层启动时已经装好真正的授权窗口 handler（`main/extension-auth-window.ts`），
+      // 所以这里先清掉，才能验证「内核侧没有 handler」时的干净报错路径。
+      s.extensions.setWebAuthFlowHandler(null)
+
       // 未注册 handler：必须干净报错，不能崩
       await run('noHandler', `chrome.identity.launchWebAuthFlow({url:'https://example.com/a'}).then(v=>'ok:'+v, e=>'rej:'+e.message)`)
       await run('nonHttps', `chrome.identity.launchWebAuthFlow({url:'http://evil.example/x'}).then(v=>'ok', e=>'rej:'+e.message)`)
