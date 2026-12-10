@@ -1,0 +1,67 @@
+diff --git a/shell/browser/extensions/electron_browser_context_keyed_service_factories.cc b/shell/browser/extensions/electron_browser_context_keyed_service_factories.cc
+--- a/shell/browser/extensions/electron_browser_context_keyed_service_factories.cc
++++ b/shell/browser/extensions/electron_browser_context_keyed_service_factories.cc
+@@ -1,8 +1,10 @@
+ // Copyright 2014 The Chromium Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
++
+ #include "shell/browser/extensions/electron_browser_context_keyed_service_factories.h"
+ 
++#include "extensions/browser/process_manager_factory.h"
+ #include "extensions/browser/updater/update_service_factory.h"
+ #include "shell/browser/extensions/electron_extension_system_factory.h"
+ 
+@@ -15,6 +17,14 @@
+ 
+   ElectronExtensionSystemFactory::GetInstance();
+ 
++  // chrome.runtime.getContexts() 需要 ProcessManager 来枚举扩展的 service worker
++  // 与各渲染帧。Electron 提供了 ElectronProcessManagerDelegate，但一直没有注册这个
++  // 工厂，于是 ProcessManager::Get() 返回 null：
++  //   - RuntimeAPI 的构造函数会 Observe(nullptr)；
++  //   - RuntimeGetContextsFunction::GetFrameContexts() 里的 CHECK(process_manager)
++  //     在 release 下直接终止进程。
++  // 后者可被任意扩展用一次 getContexts({}) 触发，是个内核崩溃面。
++  ProcessManagerFactory::GetInstance();
+ }
+ 
+ }  // namespace extensions::electron
+diff --git a/shell/browser/extensions/electron_extension_web_contents_observer.cc b/shell/browser/extensions/electron_extension_web_contents_observer.cc
+--- a/shell/browser/extensions/electron_extension_web_contents_observer.cc
++++ b/shell/browser/extensions/electron_extension_web_contents_observer.cc
+@@ -1,8 +1,11 @@
+ // Copyright 2014 The Chromium Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
++
+ #include "shell/browser/extensions/electron_extension_web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
++#include "extensions/browser/view_type_utils.h"
++#include "extensions/common/mojom/view_type.mojom.h"
+ 
+ namespace extensions {
+ 
+@@ -23,6 +26,22 @@
+   // Initialize this instance if necessary.
+   FromWebContents(web_contents)->Initialize();
+ 
++  // Give the WebContents a view type.
++  //
++  // 上游 Chrome 在各类扩展视图创建时调用 SetViewType（TabHelpers 设
++  // kTabContents，ExtensionPopup 设 kExtensionPopup 等）。Electron 从来没有设过，
++  // 于是 GetViewType() 一律返回 kInvalid，而
++  // RuntimeGetContextsFunction::GetFrameContexts() 对 kInvalid 走
++  // DUMP_WILL_BE_NOTREACHED —— 在 release 下就是 NOTREACHED 直接终止进程。
++  //
++  // Electron 里扩展页面就是普通窗口/标签页，没有 Chrome 那种独立的扩展弹窗载体，
++  // 所以统一记为 kTabContents。注意**不能**记成 kExtensionBackgroundPage：
++  // getContexts 把那种视图当作不应出现的输入，照样会崩。
++  //
++  // 只在尚未设置时写，给将来更精确的判定（例如真正的 popup）留出覆盖机会。
++  if (GetViewType(web_contents) == mojom::ViewType::kInvalid) {
++    SetViewType(web_contents, mojom::ViewType::kTabContents);
++  }
+ }
+ 
+ WEB_CONTENTS_USER_DATA_KEY_IMPL(ElectronExtensionWebContentsObserver);

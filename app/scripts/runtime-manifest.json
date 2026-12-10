@@ -65,10 +65,10 @@
       "rightDockSwitch": "（156 起不再需要命令行开关：0001 把 WCO 覆写挪进 if (dock_state_.empty())，显式 mode 直接生效）"
     },
     "156 PPAPI": "PPAPI 的三份 142 补丁（0001 插件路径、0002 进程沙箱、0009 字体管线）没有以 .patch 形式记录在 156 上——156 的 PPAPI 是**重新移植**（约 60 个文件，见 docs/reports/port/），不属于「补丁」范畴。",
-    "156 构建记录": "Electron 45.6.1 上游基线 5be310e6f2，本地构建修复 ba7963b4b8，Chromium 156.0.8078.129 基线 b24d26ab2e72a。2026-12-10 在同一构建树增量编译应用 0017–0030 的 Windows x64 运行时，内核 279,427,072 B。0026 cookies；0027 contextMenus；0028 downloads；0029 commands；0030 identity（通用 OAuth 半，getRedirectURL 已完成）。"
+    "156 构建记录": "Electron 45.6.1 上游基线 5be310e6f2，本地构建修复 ba7963b4b8，Chromium 156.0.8078.129 基线 b24d26ab2e72a。2026-12-10 在同一构建树增量编译应用 0017–0030 的 Windows x64 运行时，内核 279,427,072 B。0026 cookies；0027 contextMenus；0028 downloads；0029 commands；0030 identity（通用 OAuth 半完成）；0031 runtime.getContexts 崩溃修复（注册 ProcessManagerFactory + 补 ViewType）。"
   },
   "files": {
-    ".runtime/win-x64/electron.exe": "F4956D6C46F7BA79B2DD56E4CA5EEB8A1CBA09EEAA62C9F89A15304FC7C38804",
+    ".runtime/win-x64/electron.exe": "013BA69AAB6C3DB11ED29E5B7ED4175DA89132D45F59D893BE911EEAE475DF30",
     ".runtime/win-x64/pepflashplayer64.dll": "85A836F347D7B3EB06DDDA6573A70C2BC46D03F4B52FDEB4D884E2D71A20B51F",
     "vendor/ruffle/ruffle.js": "3ABFDEEE9373E3AD654973D31CBB255D75DFDCBF44124D5D9882F026D99BC8B7",
     "vendor/ruffle/ruffle_web_bg.QDRSAAAZ.wasm": "AB23C8D226603425F4F4B620AA035C64DF46DBA9E8149E7E33EF54E0A25547CB",
