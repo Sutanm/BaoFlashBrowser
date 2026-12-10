@@ -205,6 +205,41 @@ native 模块，**并不会让绑定系统去执行 `identity_custom_bindings.js
 确认脚本是否随之执行；若仍不执行，再顺着 `APIBindingHooks::InitializeTemplate`
 → `delegate_->InitializeTemplate` 往 `binding.js` 里找脚本被 `require` 的地方。
 
+## 三补三、激活点找到了
+
+完整的加载链：
+
+```
+CoreExtensionsRendererAPIProvider::PopulateSourceMap()
+  → 填 ResourceBundleSourceMap（API 名 → 资源 ID）
+        ↓
+APIBinding 创建
+        ↓
+ModuleSystem::OnNativeBindingCreated(api_name, api_bridge_value)
+  → if (source_map_->Contains(api_name))
+        LoadModuleWithNativeAPIBridge(api_name, api_bridge_value)   ← 执行脚本
+        SetPrivateProperty(modules, api_name, exports)
+        ↓
+identity_custom_bindings.js 里的 apiBridge.registerCustomHook(...)
+  → apiFunctions.setHandleRequest('getRedirectURL', ...)
+```
+
+关键代码在 `extensions/renderer/module_system.cc:504-526`，注释写得很直白：
+「We need to load the custom bindings and store them in our modules」。
+
+两个已排除的干扰项：
+
+- **不是排序问题**：`kSources` 是 `base::MakeFixedFlatMap`，它在**编译期排序**
+  （`base/containers/fixed_flat_map.h:100-103` 的示例就接受乱序输入），所以我把
+  `{"identity", ...}` 插在 `contextMenus` 旁边不会导致查不到。
+- **不是资源缺失**：`IDR_..._IDENTITY_CUSTOM_BINDINGS_JS 45919` 已生成。
+- **不是缺 native handler**：已注册。
+
+**所以剩下的可能是**：`OnNativeBindingCreated` 对 identity 根本没被调用，或
+`api_name` 传进来的不是 `"identity"`。下一步应当**在这个函数里加一次临时埋点**
+（打印 `api_name` + `source_map_->Contains()` 的结果），一次编译即可定位——
+这是纯诊断，不需要再猜。
+
 ## 四、下一步（建议顺序）
 
 1. **先补渲染进程 custom binding 能力**（卡点 1）
