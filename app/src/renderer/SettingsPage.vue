@@ -8,6 +8,7 @@ import {
 import type { SanitizedSetting, SessionStartupMode, SettingsSnapshot, ThemeMode } from '../shared/settings'
 import { BOOKMARK_BAR_MODES } from '../shared/bookmarks'
 import type { BookmarkBarMode } from '../shared/bookmarks'
+import type { ExtensionCommandGroup } from '../shared/extensions'
 import type { FlashPluginState } from '../shared/settings'
 import type { ExtensionStatus } from '../shared/extensions'
 import { DEFAULT_SEARCH_ENGINE, SEARCH_ENGINES, searchEngineLabels } from '../shared/search'
@@ -93,6 +94,72 @@ async function readExtension(): Promise<void> {
   extension.value = await window.baoExtensionSettings.status()
 }
 
+// ---------------------------------------------------------------------------
+// 扩展快捷键（chrome.commands）
+//
+// 录入方式是「点一下 → 按下组合键 → 松手保存」，与 Chrome 的
+// chrome://extensions/shortcuts 一致：没有下拉框可选，因为合法组合是开放的。
+// ---------------------------------------------------------------------------
+
+const extensionCommands = ref<ExtensionCommandGroup[]>([])
+const recordingCommand = ref('')          // `${extensionId}\u0000${name}`，空表示未在录制
+const shortcutError = ref('')
+
+function commandKey(extensionId: string, name: string): string {
+  return `${extensionId}\u0000${name}`
+}
+
+async function readExtensionCommands(): Promise<void> {
+  extensionCommands.value = await window.baoExtensionCommands.list()
+}
+
+/** 把 KeyboardEvent 转成 Chrome 的 accelerator 文案（如 `Ctrl+Shift+Y`）。 */
+function acceleratorFromEvent(event: KeyboardEvent): string | undefined {
+  const key = event.key
+  // 修饰键本身不是有效的主键。
+  if (key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Meta') return undefined
+  const parts: string[] = []
+  if (event.ctrlKey) parts.push('Ctrl')
+  if (event.altKey) parts.push('Alt')
+  if (event.shiftKey) parts.push('Shift')
+  if (event.metaKey) parts.push('Meta')
+  // 扩展快捷键必须有修饰键，否则会抢走正常输入。
+  if (parts.length === 0) return undefined
+  const main = key.length === 1 ? key.toUpperCase() : key
+  // 空白键名在 accelerator 里写作 Space。
+  parts.push(main === ' ' ? 'Space' : main)
+  return parts.join('+')
+}
+
+async function startRecording(extensionId: string, name: string): Promise<void> {
+  shortcutError.value = ''
+  recordingCommand.value = commandKey(extensionId, name)
+  await nextTick()
+}
+
+async function saveShortcut(extensionId: string, name: string, accelerator: string): Promise<void> {
+  recordingCommand.value = ''
+  const ok = await window.baoExtensionCommands.setShortcut(extensionId, name, accelerator)
+  if (!ok) shortcutError.value = '无法保存这个组合键（可能已被占用或格式无效）。'
+  await readExtensionCommands()
+}
+
+function onRecordKeydown(extensionId: string, name: string, event: KeyboardEvent): void {
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.key === 'Escape') {
+    recordingCommand.value = ''
+    return
+  }
+  if (event.key === 'Backspace' || event.key === 'Delete') {
+    void saveShortcut(extensionId, name, '')
+    return
+  }
+  const accelerator = acceleratorFromEvent(event)
+  if (!accelerator) return   // 还没按出合法组合，继续等
+  void saveShortcut(extensionId, name, accelerator)
+}
+
 async function toggleViolentmonkey(): Promise<void> {
   if (!extension.value?.supported || extensionBusy.value) return
   extensionBusy.value = true
@@ -109,7 +176,9 @@ async function toggleViolentmonkey(): Promise<void> {
 }
 
 watch(section, (value) => {
-  if (value === 'extensions') void readExtension().catch(() => { extensionError.value = '无法更改扩展状态。' })
+  if (value !== 'extensions') return
+  void readExtension().catch(() => { extensionError.value = '无法更改扩展状态。' })
+  void readExtensionCommands().catch(() => { shortcutError.value = '无法读取扩展快捷键。' })
 })
 
 /** 按 `group` 切成视觉组（空行由模板里的 `.nav-gap` 画）。 */
@@ -1204,6 +1273,43 @@ function goFlashSection(): void {
           </div>
           <p v-if="extensionError" class="error" role="status">{{ t(extensionError) }}</p>
         </div>
+
+        <!--
+          扩展快捷键：与 chrome://extensions/shortcuts 等价，但放在设置页里而不是
+          隐藏的内部页——那个入口三家浏览器都藏得深，是公认的找不到。
+        -->
+        <div class="setting-card">
+          <h3 class="shortcut-heading">{{ t('扩展快捷键') }}</h3>
+          <p class="section-caption">
+            {{ t('点击某项后按下组合键即可改绑；Backspace 清除，Esc 取消。仅在浏览器窗口聚焦时生效。') }}
+          </p>
+          <p v-if="shortcutError" class="error" role="status">{{ t(shortcutError) }}</p>
+          <p v-if="extensionCommands.length === 0" class="section-caption">
+            {{ t('当前扩展没有声明任何快捷键。') }}
+          </p>
+          <div v-for="group in extensionCommands" :key="group.extensionId" class="shortcut-group">
+            <h4 class="shortcut-group-name">{{ group.extensionName }}</h4>
+            <div v-for="command in group.commands" :key="command.name" class="shortcut-row">
+              <div class="shortcut-copy">
+                <span class="shortcut-name">{{ command.name }}</span>
+                <span v-if="command.description" class="shortcut-description">{{ command.description }}</span>
+              </div>
+              <button type="button" class="shortcut-input"
+                :class="{ recording: recordingCommand === commandKey(group.extensionId, command.name) }"
+                :aria-label="t('修改') + ' ' + command.name"
+                @click="startRecording(group.extensionId, command.name)"
+                @keydown="recordingCommand === commandKey(group.extensionId, command.name)
+                  ? onRecordKeydown(group.extensionId, command.name, $event)
+                  : undefined">
+                {{
+                  recordingCommand === commandKey(group.extensionId, command.name)
+                    ? t('按下组合键…')
+                    : (command.shortcut || t('未设置'))
+                }}
+              </button>
+            </div>
+          </div>
+        </div>
       </section>
       <p v-if="error" class="error" role="status">{{ error }}</p>
       <section class="setting-section" :hidden="section !== 'passwords'" aria-labelledby="passwords-title">
@@ -1349,6 +1455,63 @@ button:disabled { cursor: default; opacity: 0.6; }
   overflow: hidden;
 }
 .settings-content h2 { font-size: 16px; line-height: 1.3; font-weight: 650; }
+
+/* 扩展快捷键：一行一条命令，右侧是可点击录制的组合键按钮。 */
+.shortcut-heading {
+  margin: 0 0 2px;
+  font-size: 14px;
+  line-height: 1.35;
+  font-weight: 620;
+}
+.shortcut-group { margin-top: 14px; }
+.shortcut-group-name {
+  margin: 0 0 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+  border-top: 1px solid color-mix(in srgb, var(--stroke-control) 45%, transparent);
+}
+.shortcut-row:first-of-type { border-top: 0; }
+.shortcut-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.shortcut-name {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shortcut-description {
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shortcut-input {
+  flex: none;
+  min-width: 132px;
+  padding: 5px 12px;
+  border: 1px solid var(--stroke-control);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.shortcut-input:hover { background: color-mix(in srgb, var(--surface-toolbar) 70%, transparent); }
+.shortcut-input.recording {
+  border-color: var(--accent, #3b82f6);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 12%, transparent);
+}
 .settings-content .section-caption {
   margin-top: 3px;
   color: var(--text-secondary);

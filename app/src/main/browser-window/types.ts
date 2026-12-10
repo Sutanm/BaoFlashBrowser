@@ -199,6 +199,14 @@ export interface WindowController extends TabHost {
   openHistoryPage(confirmClear?: boolean): void
   openDownloadsPage(): void
   openDownloadSettings(): void
+  /** chrome.commands：所有已启用扩展声明的命令，供设置页列出。 */
+  listExtensionCommands(): Promise<unknown[]>
+  /** chrome.commands：给某条命令改绑；空串清除覆盖。 */
+  setExtensionCommandShortcut(
+    extensionId: string,
+    commandName: string,
+    accelerator: string
+  ): Promise<boolean>
   downloadsSender(event: IpcMainInvokeEvent): boolean
   /** 内部页读到的设置快照（含解析后的亮/暗）。 */
   internalSnapshot(): SettingsSnapshot

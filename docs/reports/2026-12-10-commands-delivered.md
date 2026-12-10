@@ -3,10 +3,14 @@
 日期：2026-12-10
 前置：[0028 downloads 交付报告](2026-12-10-downloads-delivered.md)
 
-**状态：① ② 已完成；③ 的**功能核心**（覆盖存储 + 改绑）已完成，设置页 UI 面板未做。**
+**状态：① ② ③ 全部完成。**
+
+范围定为**仅浏览器内**（用户选定），因此快捷键从
+`content::WebContentsDelegate::HandleKeyboardEvent` 匹配，**不注册到 OS**——
+不抢占系统级组合键，语义与 Chrome 对扩展命令的默认一致。
 
 内核补丁 [0029-156-extension-commands.patch](../kernel/0029-156-extension-commands.patch)，
-正式运行时 `6C7BC8317C5FAFC28B5B5E5BF3140EF4452CBBA9CA8FF5BBEF1C43EF9C3B3501`（279,412,736 B）。
+正式运行时 `8670AD93E25A06DEA14F8FF09CA90316566B7E061E5154606A342B47BE1D7634`（279,415,296 B）。
 
 ---
 
@@ -142,16 +146,35 @@ clear       → true                      （清空覆盖）
 afterClear  → [{"name":"probe-one","shortcut":"Ctrl+Shift+Y"}]
 ```
 
-## 六、未完成：设置页 UI 面板
+## 六、设置页 UI 面板（已完成）
 
-功能核心已经通了，但**还没有界面**让用户点。剩下的是：
+放在 `bao://settings` → 「扩展」分区里的第二张卡（不是隐藏内部页）。
 
-1. 设置页的「扩展 → 快捷键」面板，等价于 `chrome://extensions/shortcuts`；
-2. 输入框录键 → 调 `session.extensions.setCommandShortcut()`；
-3. 冲突时在 UI 里标红（内核已经会拒绝并把原因写进 warning，但没暴露给 UI）。
+**为什么不做成 `chrome://extensions/shortcuts` 那种独立页**：三家浏览器都把它藏在
+汉堡菜单或齿轮后面，是公认的「找不到」入口；设置页本来就有搜索，放这里更容易被发现。
 
-暴力猴没有声明任何 `suggested_key`，所以**在这块 UI 做出来之前，那 8 条命令仍然不可用**。
+交互与 Chrome 一致：点一下进入录制态 → 按下组合键 → 松手保存；
+`Backspace` 清除覆盖、`Esc` 取消；没有修饰键的组合被拒绝（否则会抢走正常输入）。
 
-## 七、剩余
+### 实测（`app/scripts/probe-settings-extension-shortcuts.cjs`）
 
-设置页 UI 面板（第六节），之后是 `identity`（永不实现）。
+```text
+switched        → true              切到「扩展」分区
+cardPresent     → true              卡片存在
+rows            → 1                 列出 1 条命令
+initialLabel    → "Ctrl+Shift+Y"    清单默认
+recordingLabel  → "按下组合键…"      录制态
+afterSaveLabel  → "Ctrl+Shift+K"    改绑生效
+oldFired        → []                旧组合不再触发
+newFired        → ["probe-one"]     新组合真实触发
+```
+
+## 七、一个必须记下的坑
+
+**blink 与 ui 的修饰符位不同**：`blink::WebInputEvent::kShiftKey` 是 `1 << 0`，
+而 `ui::EF_SHIFT_DOWN` 是 `1 << 1`。直接把 `event.GetModifiers()` 的整数塞进
+`ui::Accelerator` 会让**每一个**快捷键都绑到错误的组合上。必须显式逐位转换。
+
+## 八、剩余
+
+只剩 `identity`（Electron 不带 Gaia/signin，建议永不实现）。

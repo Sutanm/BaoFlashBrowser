@@ -10,7 +10,11 @@ import { favoritesChannels } from '../shared/favorites'
 import type { FavoritesBridge, FavoritesCommandResult, FavoritesSnapshot } from '../shared/favorites'
 import type { HistoryBridge } from '../shared/history'
 import type { DownloadsBridge } from '../shared/downloads'
-import type { ExtensionSettingsBridge, extensionChannels } from '../shared/extensions'
+import type {
+  ExtensionCommandsBridge,
+  ExtensionSettingsBridge,
+  extensionChannels
+} from '../shared/extensions'
 
 // 与外壳 preload 一样保持单文件（sandboxed preload 不能 require Rollup 相对 chunk）。
 const historyChannels = {
@@ -124,6 +128,15 @@ const extensions: ExtensionSettingsBridge = {
   setEnabled: (enabled) => ipcRenderer.invoke(settingsExtensionChannels.setEnabled, enabled)
 }
 contextBridge.exposeInMainWorld('baoExtensionSettings', extensions)
+const settingsCommandChannels = {
+  commands: 'extensions:commands', setCommandShortcut: 'extensions:command-shortcut'
+} satisfies Pick<typeof extensionChannels, 'commands' | 'setCommandShortcut'>
+const extensionCommands: ExtensionCommandsBridge = {
+  list: () => ipcRenderer.invoke(settingsCommandChannels.commands),
+  setShortcut: (extensionId, commandName, accelerator) =>
+    ipcRenderer.invoke(settingsCommandChannels.setCommandShortcut, extensionId, commandName, accelerator)
+}
+contextBridge.exposeInMainWorld('baoExtensionCommands', extensionCommands)
 contextBridge.exposeInMainWorld('baoPasswords', passwords)
 contextBridge.exposeInMainWorld('baoPasswordsGate', passwordsGate)
 contextBridge.exposeInMainWorld('baoLocale', {

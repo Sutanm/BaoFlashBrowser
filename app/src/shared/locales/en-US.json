@@ -4,6 +4,13 @@
   "允许 Violentmonkey 在匹配的网页上运行用户脚本，并在工具栏显示管理入口。": "Allow Violentmonkey to run user scripts on matching pages and show its dashboard button on the toolbar.",
   "当前内核不支持启用此扩展。": "This runtime does not support enabling this extension.",
   "无法更改扩展状态。": "Could not change the extension state.",
+  "扩展快捷键": "Extension shortcuts",
+  "点击某项后按下组合键即可改绑；Backspace 清除，Esc 取消。仅在浏览器窗口聚焦时生效。":
+    "Click an entry and press a key combination to rebind it. Backspace clears, Esc cancels. Only active while a browser window has focus.",
+  "当前扩展没有声明任何快捷键。": "No installed extension declares a shortcut.",
+  "修改": "Change",
+  "按下组合键…": "Press a key combination\u2026",
+  "未设置": "Not set",
   "Violentmonkey 脚本管理": "Violentmonkey script management",
   "无法打开 Violentmonkey 脚本管理。": "Could not open Violentmonkey script management.",
   "内部页没有可切换的站点引擎": "Engine switching is unavailable on this internal page",

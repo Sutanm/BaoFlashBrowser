@@ -97,18 +97,27 @@ diff --git a/shell/browser/api/electron_api_extensions.cc b/shell/browser/api/el
  #include "shell/browser/extensions/electron_extension_system.h"
  #include "shell/browser/extensions/electron_extensions_browser_api_provider.h"
  #include "shell/browser/javascript_environment.h"
-@@ -235,6 +236,7 @@
+@@ -277,6 +278,8 @@
      .SetMethod("getContextMenuItems", &Extensions::GetContextMenuItems)
      .SetMethod("executeContextMenuCommand",
                 &Extensions::ExecuteContextMenuCommand)
-+    .SetMethod("setCommandShortcut", &Extensions::SetCommandShortcut);
++    .SetMethod("setCommandShortcut", &Extensions::SetCommandShortcut)
++    .SetMethod("getExtensionCommands", &Extensions::GetExtensionCommands);
  }
  
  const gin::WrapperInfo* Extensions::wrapper_info() const {
 diff --git a/shell/browser/api/electron_api_extensions.h b/shell/browser/api/electron_api_extensions.h
 --- a/shell/browser/api/electron_api_extensions.h
 +++ b/shell/browser/api/electron_api_extensions.h
-@@ -56,6 +56,12 @@
+@@ -1,6 +1,7 @@
+ // Copyright (c) 2019 Slack Technologies, Inc.
+ // Use of this source code is governed by the MIT license that can be
+ // found in the LICENSE file.
++
+ #ifndef ELECTRON_SHELL_BROWSER_API_ELECTRON_API_EXTENSIONS_H_
+ #define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_EXTENSIONS_H_
+ 
+@@ -55,7 +56,17 @@
    void ExecuteContextMenuCommand(int web_contents_id,
                                   const std::string& menu_item_id);
  
@@ -119,8 +128,55 @@ diff --git a/shell/browser/api/electron_api_extensions.h b/shell/browser/api/ele
 +                          const std::string& command_name,
 +                          const std::string& accelerator);
  
++  // Every manifest-declared command of every enabled extension, for the settings
++  // UI: [{ extensionId, extensionName, commands: [{ name, description,
++  // shortcut }] }]. Only extensions that declare `commands` are included.
++  v8::Local<v8::Value> GetExtensionCommands(v8::Isolate* isolate);
+ 
    // extensions::ExtensionRegistryObserver:
    void OnExtensionLoaded(content::BrowserContext* browser_context,
+diff --git a/shell/browser/api/electron_api_web_contents.cc b/shell/browser/api/electron_api_web_contents.cc
+--- a/shell/browser/api/electron_api_web_contents.cc
++++ b/shell/browser/api/electron_api_web_contents.cc
+@@ -1,7 +1,9 @@
+ // Copyright (c) 2014 GitHub, Inc.
+ // Use of this source code is governed by the MIT license that can be
+ // found in the LICENSE file.
++
+ #include "shell/browser/api/electron_api_web_contents.h"
++
+ #include <algorithm>
+ #include <cmath>
+ #include <limits>
+@@ -213,6 +215,7 @@
+ #include "extensions/browser/script_executor.h"
+ #include "extensions/browser/view_type_utils.h"
+ #include "extensions/common/mojom/view_type.mojom.h"
++#include "shell/browser/extensions/api/commands/commands_registry.h"
+ #include "shell/browser/extensions/electron_extension_web_contents_observer.h"
+ #include "shell/browser/extensions/electron_extensions_browser_api_provider.h"
+ #endif
+@@ -258,6 +261,7 @@
+             {"printableArea", Val::kPrintableAreaMargins},
+         });
+     return FromV8WithLookup(isolate, val, Lookup, out);
++  }
+ };
+ 
+ template <>
+@@ -1864,6 +1868,12 @@
+     return true;
+   }
+ 
++  // chrome.commands: browser-only shortcuts are matched here, after the page
++  // and DevTools had their chance, so a page can still override a chord.
++  // Registering with the OS instead would hijack system-wide shortcuts.
++  if (auto* commands = electron::CommandsRegistry::Get(session_->browser_context())) {
++    if (commands->HandleKeyboardEvent(source, event))
++      return true;
+   }
+ 
+   return PlatformHandleKeyboardEvent(source, event);
 diff --git a/shell/common/extensions/api/commands.json b/shell/common/extensions/api/commands.json
 new file mode 100644
 --- /dev/null
@@ -420,7 +476,7 @@ diff --git a/shell/browser/extensions/api/commands/commands_registry.h b/shell/b
 new file mode 100644
 --- /dev/null
 +++ b/shell/browser/extensions/api/commands/commands_registry.h
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,123 @@
 +// Copyright (c) 2026 Anthropic PBC
 +// Use of this source code is governed by the MIT license that can be
 +// found in the LICENSE file.
@@ -435,31 +491,35 @@ new file mode 100644
 +#include "base/memory/raw_ptr.h"
 +#include "base/scoped_observation.h"
 +#include "base/supports_user_data.h"
++#include "components/input/native_web_keyboard_event.h"
 +#include "extensions/browser/extension_registry.h"
 +#include "extensions/browser/extension_registry_observer.h"
 +#include "extensions/common/command.h"
 +#include "ui/base/accelerators/accelerator.h"
-+#include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
 +
 +namespace content {
 +class BrowserContext;
++class WebContents;
 +}  // namespace content
 +
 +namespace electron {
 +
-+// Binds `commands` manifest entries to real keyboard accelerators and dispatches
++// Binds `commands` manifest entries to keyboard accelerators and dispatches
 +// `chrome.commands.onCommand` when one fires.
 +//
-+// Chrome does this with ExtensionCommandService + ExtensionKeybindingRegistry +
-+// ExtensionCommandsGlobalRegistry (about 67 KB across five //chrome files). Those
-+// layers mostly exist to route accelerators into Chrome's views-based UI; this
-+// product has no such UI, so the registry talks to
-+// ui::GlobalAcceleratorListener directly — the same entry point Electron's
-+// globalShortcut module uses.
++// Scope is **browser-only**: a shortcut fires only while a browser window has
++// focus, because it is matched from
++// content::WebContentsDelegate::HandleKeyboardEvent() rather than registered
++// with the OS. That is Chrome's default for extension commands, and it keeps us
++// from hijacking system-wide shortcuts.
++//
++// Chrome implements this with ExtensionCommandService +
++// ExtensionKeybindingRegistry + ExtensionCommandsGlobalRegistry (about 67 KB
++// across five //chrome files). Those layers mostly exist to route accelerators
++// into Chrome's views-based UI; this product has no such UI.
 +//
 +// One instance per BrowserContext, stored as SupportsUserData.
 +class CommandsRegistry : public base::SupportsUserData::Data,
-+                         public ui::GlobalAcceleratorListener::Observer,
 +                         public extensions::ExtensionRegistryObserver {
 + public:
 +  ~CommandsRegistry() override;
@@ -473,37 +533,34 @@ new file mode 100644
 +  // context has no extension registry (e.g. during shutdown).
 +  static CommandsRegistry* Get(content::BrowserContext* context);
 +
-+  // Registers every command of |extension| that declares a shortcut. Safe to
++  // Registers every command of |extension| that has an accelerator. Safe to
 +  // call for an already-registered extension (it re-registers).
 +  void RegisterCommandsForExtension(const extensions::Extension* extension);
 +
 +  // Unregisters everything owned by |extension_id|.
 +  void UnregisterCommandsForExtension(const std::string& extension_id);
 +
-+  // The accelerators currently bound on behalf of |extension_id|, in manifest
-+  // order. Used by commands.getAll() so it reports exactly what is bound.
-+  std::vector<std::string> GetRegisteredShortcuts(
-+      const std::string& extension_id) const;
++  // Matches |event| against the registered commands. Returns true when a
++  // command fired, in which case the event must not be forwarded to the page.
++  //
++  // |source| is the WebContents that received the key; it is only used to give
++  // the dispatched event a tab context.
++  bool HandleKeyboardEvent(content::WebContents* source,
++                           const input::NativeWebKeyboardEvent& event);
 +
 +  // The shortcut in effect for |command_name|: the user override when one
 +  // exists, otherwise the manifest default. Empty when the command has no
-+  // shortcut. |extension_id| must be loaded.
++  // shortcut.
 +  std::string GetShortcut(const std::string& extension_id,
 +                          const std::string& command_name) const;
 +
 +  // Assigns |accelerator_text| to |command_name| and re-registers.
 +  //
 +  // An empty |accelerator_text| clears the override (falling back to the
-+  // manifest default). Returns false when the extension or command is unknown,
-+  // or when the accelerator cannot be parsed.
++  // manifest default). Returns false when the accelerator cannot be parsed.
 +  bool SetShortcut(const std::string& extension_id,
 +                   const std::string& command_name,
 +                   const std::string& accelerator_text);
-+
-+  // ui::GlobalAcceleratorListener::Observer:
-+  void OnKeyPressed(const ui::Accelerator& accelerator) override;
-+  void ExecuteCommand(const std::string& accelerator_group_id,
-+                      const std::string& command_id) override;
 +
 +  // extensions::ExtensionRegistryObserver:
 +  void OnExtensionLoaded(content::BrowserContext* browser_context,
@@ -516,27 +573,23 @@ new file mode 100644
 +  struct Binding {
 +    std::string extension_id;
 +    std::string command_name;
-+    ui::Accelerator accelerator;
 +  };
-+
-+  void DispatchOnCommand(const std::string& extension_id,
-+                         const std::string& command_name);
-+
-+  // Resolved on every use: Electron initialises the platform listener after
-+  // the extension system, so caching it in the constructor would pin nullptr.
-+  static ui::GlobalAcceleratorListener* Listener();
 +
 +  // The user-assigned shortcut for |command_name|, or empty when none.
 +  std::string ReadOverride(const std::string& extension_id,
 +                           const std::string& command_name) const;
 +
++  void DispatchOnCommand(content::WebContents* source,
++                         const std::string& extension_id,
++                         const std::string& command_name);
++
 +  raw_ptr<content::BrowserContext> context_;
 +
-+  // Accelerator -> binding. One accelerator can only be bound once, which is
-+  // also what ui::GlobalAcceleratorListener enforces.
++  // Accelerator -> binding. One accelerator can only be bound once; the first
++  // extension to claim it wins, matching Chrome.
 +  std::map<ui::Accelerator, Binding> bindings_;
 +
-+  // extension id -> accelerators we successfully registered for it.
++  // extension id -> accelerators bound for it.
 +  std::map<std::string, std::vector<ui::Accelerator>> by_extension_;
 +
 +  base::ScopedObservation<extensions::ExtensionRegistry,
@@ -551,7 +604,7 @@ diff --git a/shell/browser/extensions/api/commands/commands_registry.cc b/shell/
 new file mode 100644
 --- /dev/null
 +++ b/shell/browser/extensions/api/commands/commands_registry.cc
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,285 @@
 +// Copyright (c) 2026 Anthropic PBC
 +// Use of this source code is governed by the MIT license that can be
 +// found in the LICENSE file.
@@ -564,6 +617,7 @@ new file mode 100644
 +#include "base/strings/utf_string_conversions.h"
 +#include "base/values.h"
 +#include "content/public/browser/browser_context.h"
++#include "content/public/browser/web_contents.h"
 +#include "electron/shell/common/extensions/api/commands.h"
 +#include "extensions/browser/event_router.h"
 +#include "extensions/browser/extension_event_histogram_value.h"
@@ -571,6 +625,9 @@ new file mode 100644
 +#include "extensions/browser/extension_registry.h"
 +#include "extensions/common/extension.h"
 +#include "extensions/common/manifest.h"
++#include "shell/browser/extensions/electron_extension_tab_util.h"
++#include "third_party/blink/public/common/input/web_input_event.h"
++#include "ui/events/event_constants.h"
 +
 +namespace electron {
 +
@@ -584,6 +641,23 @@ new file mode 100644
 +// Extension pref key holding user-assigned shortcuts.
 +constexpr char kCommandsPrefKey[] = "commands";
 +
++// Blink and ui use different bit layouts for the modifier keys
++// (blink::WebInputEvent::kShiftKey is 1<<0 while ui::EF_SHIFT_DOWN is 1<<1),
++// so the conversion has to be explicit — copying the integer would bind the
++// wrong chord for every shortcut.
++int UiModifiersFromBlink(int blink_modifiers) {
++  int modifiers = 0;
++  if (blink_modifiers & blink::WebInputEvent::kShiftKey)
++    modifiers |= ui::EF_SHIFT_DOWN;
++  if (blink_modifiers & blink::WebInputEvent::kControlKey)
++    modifiers |= ui::EF_CONTROL_DOWN;
++  if (blink_modifiers & blink::WebInputEvent::kAltKey)
++    modifiers |= ui::EF_ALT_DOWN;
++  if (blink_modifiers & blink::WebInputEvent::kMetaKey)
++    modifiers |= ui::EF_COMMAND_DOWN;
++  return modifiers;
++}
++
 +}  // namespace
 +
 +CommandsRegistry::CommandsRegistry(content::BrowserContext* context)
@@ -592,21 +666,7 @@ new file mode 100644
 +    registry_observation_.Observe(registry);
 +}
 +
-+// static
-+ui::GlobalAcceleratorListener* CommandsRegistry::Listener() {
-+  return ui::GlobalAcceleratorListener::GetInstance();
-+}
-+
-+CommandsRegistry::~CommandsRegistry() {
-+  if (auto* listener = Listener()) {
-+    for (const auto& entry : by_extension_) {
-+      for (const ui::Accelerator& accelerator : entry.second)
-+        listener->UnregisterAccelerator(accelerator, this);
-+    }
-+  }
-+  bindings_.clear();
-+  by_extension_.clear();
-+}
++CommandsRegistry::~CommandsRegistry() = default;
 +
 +// static
 +CommandsRegistry* CommandsRegistry::Get(content::BrowserContext* context) {
@@ -626,10 +686,26 @@ new file mode 100644
 +  return raw;
 +}
 +
++// Reads the user-assigned shortcut for |command_name| from extension prefs.
++// Chrome stores these under the "commands" dictionary; the key layout is kept
++// identical so an existing profile stays readable.
++std::string CommandsRegistry::ReadOverride(
++    const std::string& extension_id,
++    const std::string& command_name) const {
++  auto* prefs = extensions::ExtensionPrefs::Get(context_);
++  if (!prefs)
++    return std::string();
++  const base::DictValue* overrides =
++      prefs->ReadPrefAsDict(extension_id, kCommandsPrefKey);
++  if (!overrides)
++    return std::string();
++  const std::string* value = overrides->FindString(command_name);
++  return value ? *value : std::string();
++}
++
 +void CommandsRegistry::RegisterCommandsForExtension(
 +    const extensions::Extension* extension) {
-+  auto* listener = Listener();
-+  if (!extension || !listener)
++  if (!extension)
 +    return;
 +
 +  UnregisterCommandsForExtension(extension->id());
@@ -650,25 +726,23 @@ new file mode 100644
 +
 +    // A user override wins over the manifest default; see SetShortcut().
 +    ui::Accelerator accelerator = command.accelerator();
-+    if (const std::string override_text =
-+            ReadOverride(extension->id(), name);
++    if (const std::string override_text = ReadOverride(extension->id(), name);
 +        !override_text.empty()) {
-+      accelerator = extensions::Command::StringToAccelerator(override_text, name);
++      accelerator =
++          extensions::Command::StringToAccelerator(override_text, name);
 +    }
 +    if (accelerator.IsEmpty())
 +      continue;
 +
-+    // A shortcut already claimed by another extension (or by the app's own
-+    // globalShortcut) fails here. Chrome surfaces this in its shortcuts UI;
-+    // without one, log it rather than silently binding nothing.
-+    const bool registered = listener->RegisterAccelerator(accelerator, this);
-+    if (!registered) {
-+      LOG(WARNING) << "commands: shortcut already in use for '"
-+                   << extension->id() << "' command '" << name << "'";
++    // One accelerator can only be bound once. A later extension asking for an
++    // already-taken chord loses; the settings UI surfaces the conflict.
++    auto [it, inserted] =
++        bindings_.try_emplace(accelerator, Binding{extension->id(), name});
++    if (!inserted) {
++      LOG(WARNING) << "commands: '" << name << "' of " << extension->id()
++                   << " lost the shortcut to " << it->second.extension_id;
 +      continue;
 +    }
-+
-+    bindings_[accelerator] = Binding{extension->id(), name, accelerator};
 +    by_extension_[extension->id()].push_back(accelerator);
 +  }
 +}
@@ -678,38 +752,26 @@ new file mode 100644
 +  auto it = by_extension_.find(extension_id);
 +  if (it == by_extension_.end())
 +    return;
-+  for (const ui::Accelerator& accelerator : it->second) {
-+    if (auto* listener = Listener())
-+      listener->UnregisterAccelerator(accelerator, this);
++  for (const ui::Accelerator& accelerator : it->second)
 +    bindings_.erase(accelerator);
-+  }
 +  by_extension_.erase(it);
 +}
 +
-+// Reads the user-assigned shortcut for |command_name| from extension prefs.
-+// Chrome stores these under the "commands" dictionary; the key layout is kept
-+// identical so an existing profile stays readable.
-+std::string CommandsRegistry::ReadOverride(
++std::string CommandsRegistry::GetShortcut(
 +    const std::string& extension_id,
 +    const std::string& command_name) const {
-+  auto* prefs = extensions::ExtensionPrefs::Get(context_);
-+  if (!prefs)
-+    return std::string();
-+  const base::DictValue* overrides =
-+      prefs->ReadPrefAsDict(extension_id, kCommandsPrefKey);
-+  if (!overrides)
-+    return std::string();
-+  const std::string* value = overrides->FindString(command_name);
-+  return value ? *value : std::string();
-+}
++  if (auto it = by_extension_.find(extension_id); it != by_extension_.end()) {
++    for (const ui::Accelerator& accelerator : it->second) {
++      auto binding = bindings_.find(accelerator);
++      if (binding != bindings_.end() &&
++          binding->second.command_name == command_name) {
++        return base::UTF16ToUTF8(accelerator.GetShortcutText());
++      }
++    }
++  }
 +
-+std::string CommandsRegistry::GetShortcut(const std::string& extension_id,
-+                                          const std::string& command_name) const {
-+  const std::string override_text = ReadOverride(extension_id, command_name);
-+  if (!override_text.empty())
-+    return override_text;
-+
-+  // Fall back to the manifest default.
++  // Not bound (no shortcut, or the chord was taken): fall back to the manifest
++  // default so the UI can show what the extension asked for.
 +  auto* registry = extensions::ExtensionRegistry::Get(context_);
 +  const extensions::Extension* extension =
 +      registry ? registry->enabled_extensions().GetByID(extension_id) : nullptr;
@@ -722,8 +784,8 @@ new file mode 100644
 +  const base::DictValue* entry = commands->FindDict(command_name);
 +  if (!entry)
 +    return std::string();
-+  const std::string* suggested = entry->FindStringByDottedPath(
-+      "suggested_key.default");
++  const std::string* suggested =
++      entry->FindStringByDottedPath("suggested_key.default");
 +  return suggested ? *suggested : std::string();
 +}
 +
@@ -765,42 +827,48 @@ new file mode 100644
 +  return true;
 +}
 +
-+std::vector<std::string> CommandsRegistry::GetRegisteredShortcuts(
-+    const std::string& extension_id) const {
-+  std::vector<std::string> shortcuts;
-+  auto it = by_extension_.find(extension_id);
-+  if (it == by_extension_.end())
-+    return shortcuts;
-+  for (const ui::Accelerator& accelerator : it->second)
-+    shortcuts.push_back(base::UTF16ToUTF8(accelerator.GetShortcutText()));
-+  return shortcuts;
-+}
++bool CommandsRegistry::HandleKeyboardEvent(
++    content::WebContents* source,
++    const input::NativeWebKeyboardEvent& event) {
++  if (bindings_.empty())
++    return false;
 +
-+void CommandsRegistry::OnKeyPressed(const ui::Accelerator& accelerator) {
++  // Only raw key-down events fire a command; otherwise every auto-repeat and
++  // key-up would dispatch again.
++  if (event.GetType() != blink::WebInputEvent::Type::kRawKeyDown &&
++      event.GetType() != blink::WebInputEvent::Type::kKeyDown) {
++    return false;
++  }
++
++  const ui::Accelerator accelerator(
++      static_cast<ui::KeyboardCode>(event.windows_key_code),
++      UiModifiersFromBlink(event.GetModifiers()));
++
 +  auto it = bindings_.find(accelerator);
 +  if (it == bindings_.end())
-+    return;
-+  DispatchOnCommand(it->second.extension_id, it->second.command_name);
++    return false;
++
++  DispatchOnCommand(source, it->second.extension_id, it->second.command_name);
++  return true;
 +}
 +
-+void CommandsRegistry::ExecuteCommand(const std::string& accelerator_group_id,
-+                                      const std::string& command_id) {
-+  // Commands registered through the command-map path are not used here; the
-+  // accelerator path above covers every manifest-declared shortcut.
-+  (void)accelerator_group_id;
-+  (void)command_id;
-+}
-+
-+void CommandsRegistry::DispatchOnCommand(const std::string& extension_id,
++void CommandsRegistry::DispatchOnCommand(content::WebContents* source,
++                                         const std::string& extension_id,
 +                                         const std::string& command_name) {
 +  extensions::EventRouter* router = extensions::EventRouter::Get(context_);
 +  if (!router)
 +    return;
 +
-+  // `commands.onCommand` takes (command, tab). The tab is optional and this
-+  // dispatch is not tied to a specific tab, so it is omitted.
++  // `commands.onCommand` takes (command, tab). Build the tab from the
++  // WebContents that received the key so handlers can act on it.
 +  base::ListValue args;
 +  args.Append(base::Value(command_name));
++  if (source) {
++    base::DictValue tab;
++    tab.Set("id", extensions::GetElectronTabId(source));
++    tab.Set("url", source->GetLastCommittedURL().spec());
++    args.Append(base::Value(std::move(tab)));
++  }
 +
 +  auto event = std::make_unique<extensions::Event>(
 +      extensions::events::COMMANDS_ON_COMMAND, "commands.onCommand",

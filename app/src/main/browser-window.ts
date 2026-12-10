@@ -3231,6 +3231,18 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     openHistoryPage: (confirmClear) => { openHistoryTab(confirmClear) },
     openDownloadsPage: () => { openSingletonInternal('downloads') },
     openDownloadSettings: () => { openSingletonInternal('settings', internalUrls.settings + SETTINGS_DOWNLOADS_HASH) },
+    // chrome.commands：快捷键的权威来源是内核侧的 CommandsRegistry，
+    // 这里只是把它转给设置页；不做任何缓存，避免和实际绑定漂移。
+    listExtensionCommands: async () => {
+      const api = (pageSession as unknown as { extensions?: { getExtensionCommands?: () => unknown[] } }).extensions
+      return api?.getExtensionCommands?.() ?? []
+    },
+    setExtensionCommandShortcut: async (extensionId: string, commandName: string, accelerator: string) => {
+      const api = (pageSession as unknown as {
+        extensions?: { setCommandShortcut?: (id: string, name: string, accel: string) => boolean }
+      }).extensions
+      return api?.setCommandShortcut?.(extensionId, commandName, accelerator) ?? false
+    },
     ntpSender,
     ntpSnapshot: ntpState,
     runNtp,

@@ -81,6 +81,19 @@ export function registerBrowserIpc(): void {
     }
     return result
   })
+  // chrome.commands：设置页需要列出所有扩展命令并改绑。
+  ipcMain.handle(extensionChannels.commands, (event) => {
+    const controller = controllerFor(event)
+    if (!controller?.internalSender(event)) return []
+    return controller.listExtensionCommands()
+  })
+  ipcMain.handle(extensionChannels.setCommandShortcut, (event, extensionId: unknown, commandName: unknown, accelerator: unknown) => {
+    const controller = controllerFor(event)
+    if (typeof extensionId !== 'string' || typeof commandName !== 'string' ||
+        typeof accelerator !== 'string') return false
+    if (!controller?.internalSender(event)) return false
+    return controller.setExtensionCommandShortcut(extensionId, commandName, accelerator)
+  })
   /**
    * 心跳回执：按**发送者 WebContents** 路由回它所属的窗口。
    *
