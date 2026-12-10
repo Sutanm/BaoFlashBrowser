@@ -212,10 +212,10 @@ function openAuthWindow(
 
   let done = false
   const finish = (responseUrl: string): void => {
+    // `done` 只用于避免重复销毁窗口；「只结算一次」由 handler 侧的 settle 保证
+    // （销毁窗口会同步触发 `closed`，那里还会 settle('') 一次）。
     if (done) return
     done = true
-    // **先结算再销毁**：`destroy()` 会同步触发 `closed`，那里还会 `settle('')`；
-    // 反过来写会把回调 URL 覆盖成空串，扩展侧就只会得到「用户没同意」。
     settle(responseUrl)
     if (!window.isDestroyed()) window.destroy()
   }
@@ -294,7 +294,7 @@ function openAuthWindow(
     running.delete(request.requestId)
     if (!contents.isDestroyed()) contents.close()
     // 用户直接关窗＝取消：内核把它变成 Chrome 同款文案「The user did not approve access.」。
-    // `finish()` 已经结算过的话这里是空操作。
+    // `finish()` 已经结算过的话这里由 handler 侧的「只结算一次」吞掉，不会把回调 URL 覆盖成空串。
     settle('')
   })
 
@@ -333,7 +333,13 @@ export function installExtensionAuthFlow(): void {
   }
   installed = true
   extensions.setWebAuthFlowHandler((requestId, authUrl, redirectPrefix) => {
+    // **只结算一次**：关窗、超时、拦到回调、退出中止这四条路径都会走到这里，
+    // 而 `completeWebAuthFlow` 对同一个 requestId 只能有意义地调用一次
+    // （第二次内核已经找不到请求，会打出一条误导人的警告）。
+    let settled = false
     const settle = (responseUrl: string): void => {
+      if (settled) return
+      settled = true
       running.delete(requestId)
       if (!extensions.completeWebAuthFlow(requestId, responseUrl)) {
         console.warn('[webauth] 回调时内核已找不到该请求，可能已超时。', { requestId })
