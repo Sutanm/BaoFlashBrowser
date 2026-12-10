@@ -346,6 +346,47 @@ result.return_value = gin::StringToV8(
 另注：`getRedirectURL` 走 `HANDLED` 就不会发 IPC，所以**浏览器侧不需要为它登记任何
 实现**——只要 schema 里有这个函数即可。
 
+## 三补五、授权窗口的最后一公里：DNR 对 302 重定向不生效
+
+授权窗口（B 方案）写完后跑全链路，卡在一个**新发现**上。
+
+### 现象
+
+同一个 DNR 规则、同一个 `urlFilter`：
+
+| 场景 | 结果 |
+| --- | --- |
+| 窗口**直接导航**到 `http://127.0.0.1:PORT/callback` | ✅ 服务端收到 `Host: localhost:PORT`（被改写） |
+| 导航到 `/authorize` → **302** 到 `/callback` | ❌ 服务端收到原始 `Host: 127.0.0.1:PORT`（未改写） |
+
+两次都确认 `authorizeHits=1`、`redirectHits=1`，也就是 302 真的发生、回调真的打到了
+真实服务器，只是**没被改写**。
+
+### 为什么这条很关键
+
+暴力猴的 OAuth 流程**恰好是 302 场景**：provider 重定向回它自己的
+`https://violentmonkey.github.io/auth_*.html` 或环回地址，靠 DNR 把那一跳改写成
+`<id>.chromiumapp.org` 才能被 `launchWebAuthFlow` 接住。
+
+**如果 DNR 的 `redirect.transform` 不作用于重定向目标，VM 的整条 OAuth 链路在我们
+浏览器里就是断的**——即使 `launchWebAuthFlow` 实现得再对。
+
+### 顺带修掉的一个真实缺陷
+
+授权窗口原本**永不关闭**（用户得手动关）。已加 5 分钟兜底超时：交互式 OAuth 在
+Chrome 里没有超时，但一个关不掉的窗口本身就是 bug——用户走了/网络断了/provider
+改版了，窗口都不该留着。
+
+### 下一步（两条路，二选一）
+
+1. **查 DNR 为什么对 302 不生效**：可能是我们的 DNR 实现只做首次请求匹配，也可能
+   需要额外的 `redirect` 阶段配置。修好之后 VM 的链路才可能通。
+2. **绕开 DNR**：让 `launchWebAuthFlow` 直接接受任意 `redirect_uri` 并对它做白名单
+   （例如只允许扩展自己在清单里声明的域）。这不需要 DNR，但偏离 Chrome 语义，
+   且白名单从哪来需要设计。
+
+**先做 1 的定位**——它决定了 2 是否有必要。
+
 ## 四、下一步（建议顺序）
 
 > 第 1 条已按「三补五」改写：不再补 JS custom binding 基础设施，改用原生 hooks delegate。
