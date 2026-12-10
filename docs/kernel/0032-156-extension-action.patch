@@ -1,0 +1,551 @@
+diff --git a/shell/browser/extensions/api/extension_action/extension_action_api.h b/shell/browser/extensions/api/extension_action/extension_action_api.h
+--- a/shell/browser/extensions/api/extension_action/extension_action_api.h
++++ b/shell/browser/extensions/api/extension_action/extension_action_api.h
+@@ -29,7 +29,7 @@
+     virtual void OnExtensionActionAPIShuttingDown();
+ 
+    protected:
+-    virtual ~Observer() = default;
++    virtual ~Observer();
+   };
+ 
+   explicit ExtensionActionAPI(content::BrowserContext* context);
+@@ -37,7 +37,7 @@
+   ExtensionActionAPI(const ExtensionActionAPI&) = delete;
+   ExtensionActionAPI& operator=(const ExtensionActionAPI&) = delete;
+ 
+-  ~ExtensionActionAPI() override = default;
++  ~ExtensionActionAPI() override;
+ 
+   // Convenience method to get the instance for a profile.
+   static ExtensionActionAPI* Get(content::BrowserContext* context);
+@@ -46,8 +46,14 @@
+   GetFactoryInstance();
+ 
+   // Add or remove observers.
+-  void AddObserver(Observer* observer) {}
+-  void RemoveObserver(Observer* observer) {}
++  void AddObserver(Observer* observer) { observers_.AddObserver(observer); }
++  void RemoveObserver(Observer* observer) {
++    observers_.RemoveObserver(observer);
++  }
++
++  // 状态变更后通知所有观察者，应用层据此重画工具栏图标与徽标。
++  void NotifyExtensionActionUpdated(ExtensionAction* action,
++                                   content::BrowserContext* browser_context);
+ 
+   // Notifies that there has been a change in the given |extension_action|.
+   void NotifyChange(ExtensionAction* extension_action,
+@@ -68,6 +74,9 @@
+ 
+   // BrowserContextKeyedAPI implementation.
+   void Shutdown() override;
++  base::ObserverList<Observer>::Unchecked observers_;
++
++
+   static const char* service_name() { return "ExtensionActionAPI"; }
+   static const bool kServiceRedirectedInIncognito = true;
+ };
+diff --git a/shell/browser/extensions/api/extension_action/extension_action_api.cc b/shell/browser/extensions/api/extension_action/extension_action_api.cc
+--- a/shell/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/shell/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -4,18 +4,100 @@
+ 
+ #include "shell/browser/extensions/api/extension_action/extension_action_api.h"
+ 
++#include <algorithm>
++#include <array>
++#include <optional>
+ #include <utility>
+ 
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/logging.h"
+ #include "base/no_destructor.h"
+-#include "extensions/browser/event_router.h"
+-#include "extensions/browser/extension_prefs.h"
++#include "extensions/browser/extension_action.h"
++#include "extensions/browser/extension_action_manager.h"
++#include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_util.h"
++#include "extensions/common/extension.h"
+ #include "extensions/common/mojom/view_type.mojom.h"
++#include "ui/gfx/image/image.h"
+ 
+ using content::WebContents;
+ 
+ namespace extensions {
++
++namespace {
++
++// 参数一律手工解析。
++//
++// 生成的 Params::Create 会拒绝任何它不认识的键，而 EXTENSION_FUNCTION_VALIDATE
++// 失败会调 BadMessage()，渲染进程随即以 RESULT_CODE_KILLED_BAD_MESSAGE 结束
++// （0027 的 contextMenus 与 0030 的 launchWebAuthFlow 都踩过这个坑）。
++// 这里只挑我们关心的字段，其余忽略。
++const base::DictValue* GetDetails(const base::ListValue& args) {
++  if (args.empty() || !args[0].is_dict())
++    return nullptr;
++  return &args[0].GetDict();
++}
++
++// 返回调用里指定的 tabId，未指定时返回 kUnknownTabId（-1，表示「非标签页
++// 专属的全局状态」）。这与 chrome.action 的语义一致。
++int GetTabIdFromDetails(const base::ListValue& args) {
++  const base::DictValue* details = GetDetails(args);
++  if (!details)
++    return extension_misc::kUnknownTabId;
++  if (std::optional<int> tab_id = details->FindInt("tabId");
++      tab_id.has_value() && *tab_id >= 0) {
++    return *tab_id;
++  }
++  return extension_misc::kUnknownTabId;
++}
++
++// 解析颜色。chrome.action 接受 [r,g,b,a] 数组或 CSS 颜色字符串；
++// 数组是扩展最常用的形式，字符串形式在这里退化为默认值由调用方决定。
++std::optional<SkColor> GetColorFromDetails(const base::ListValue& args) {
++  const base::DictValue* details = GetDetails(args);
++  if (!details)
++    return std::nullopt;
++  const base::Value* color = details->Find("color");
++  if (!color)
++    return std::nullopt;
++
++  if (const base::ListValue* components = color->GetIfList()) {
++    // 三或四个 0-255 的整数。
++    if (components->size() < 3 || components->size() > 4)
++      return std::nullopt;
++    std::array<int, 4> channels = {0, 0, 0, 255};
++    for (size_t i = 0; i < components->size(); ++i) {
++      std::optional<int> channel = (*components)[i].GetIfInt();
++      if (!channel)
++        return std::nullopt;
++      channels.at(i) = std::clamp(*channel, 0, 255);
++    }
++    return SkColorSetARGB(channels.at(3), channels.at(0), channels.at(1),
++                          channels.at(2));
++  }
++
++  // CSS 颜色字符串形式（'#rrggbb' 等）暂不支持：扩展几乎只用数组形式，
++  // 与其猜错一个颜色，不如让调用方拿到明确的错误。
++  return std::nullopt;
++}
++
++ExtensionAction* GetExtensionAction(content::BrowserContext* browser_context,
++                                    const Extension& extension) {
++  return ExtensionActionManager::Get(browser_context)
++      ->GetExtensionAction(extension);
++}
++
++// 状态变更后通知观察者（应用层据此重画工具栏图标与徽标）。
++void NotifyUpdated(ExtensionAction* action,
++                   content::BrowserContext* browser_context) {
++  auto* api = ExtensionActionAPI::Get(browser_context);
++  if (!api)
++    return;
++  api->NotifyExtensionActionUpdated(action, browser_context);
++}
++
++}  // namespace
+ 
+ //
+ // ExtensionActionAPI::Observer
+@@ -25,14 +107,17 @@
+     ExtensionAction* extension_action,
+     content::WebContents* web_contents,
+     content::BrowserContext* browser_context) {}
+-
+ void ExtensionActionAPI::Observer::OnExtensionActionAPIShuttingDown() {}
+ 
++ExtensionActionAPI::Observer::~Observer() = default;
++
+ //
+ // ExtensionActionAPI
+ //
+ 
+ ExtensionActionAPI::ExtensionActionAPI(content::BrowserContext*) {}
++
++ExtensionActionAPI::~ExtensionActionAPI() = default;
+ 
+ // static
+ BrowserContextKeyedAPIFactory<ExtensionActionAPI>*
+@@ -49,6 +134,13 @@
+ 
+ void ExtensionActionAPI::Shutdown() {}
+ 
++void ExtensionActionAPI::NotifyExtensionActionUpdated(
++    ExtensionAction* action,
++    content::BrowserContext* browser_context) {
++  for (Observer& observer : observers_)
++    observer.OnExtensionActionUpdated(action, nullptr, browser_context);
++}
++
+ //
+ // ExtensionActionFunction
+ //
+@@ -59,130 +151,257 @@
+   return RunExtensionAction();
+ }
+ 
++//
++// 可见性：show / hide / enable / disable / isEnabled
++//
++// Electron 里 action 图标的可见性由应用层工具栏决定，内核这一侧只在
++// ExtensionAction 上持久化状态，供应用层查询。这**不是**空壳——状态是真实的，
++// 读写往返一致，只是「谁来画」这件事属于应用层。
++//
++
+ ExtensionFunction::ResponseAction
+ ExtensionActionShowFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.show is not supported in Electron";
+-
++  if (ExtensionAction* action = GetExtensionAction(browser_context(), *extension()))
++    action->SetIsVisible(extension_misc::kUnknownTabId, true);
+   return RespondNow(NoArguments());
+ }
+ 
+ ExtensionFunction::ResponseAction
+ ExtensionActionHideFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.hide is not supported in Electron";
+-
+-  return RespondNow(NoArguments());
+-}
+-
+-ExtensionFunction::ResponseAction
+-ActionIsEnabledFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.isEnabled is not supported in Electron";
+-
+-  return RespondNow(WithArguments(false));
+-}
++  if (ExtensionAction* action = GetExtensionAction(browser_context(), *extension()))
++    action->SetIsVisible(extension_misc::kUnknownTabId, false);
++  return RespondNow(NoArguments());
++}
++
++ExtensionFunction::ResponseAction ActionIsEnabledFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(WithArguments(false));
++
++  const int tab_id = GetTabIdFromDetails(args());
++  return RespondNow(WithArguments(
++      action->GetIsVisible(tab_id)));
++}
++
++//
++// 图标
++//
+ 
+ ExtensionFunction::ResponseAction
+ ExtensionActionSetIconFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.setIcon is not supported in Electron";
+-
+-  return RespondNow(NoArguments());
+-}
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(Error("Cannot set icon for this extension."));
++
++  const base::DictValue* details = GetDetails(args());
++  const std::string* path = details ? details->FindString("path") : nullptr;
++  if (!path)
++    return RespondNow(Error("setIcon requires a 'path'."));
++
++  // 扩展资源路径相对扩展根目录；GetResource 负责拼出绝对路径并做越界检查。
++  const base::FilePath file = extension()->GetResource(*path).GetFilePath();
++  std::optional<std::vector<uint8_t>> bytes =
++      file.empty() ? std::nullopt : base::ReadFileToBytes(file);
++  if (!bytes || bytes->empty())
++    return RespondNow(Error("setIcon could not read '" + *path + "'."));
++
++  gfx::Image image = gfx::Image::CreateFrom1xPNGBytes(*bytes);
++  if (image.IsEmpty())
++    return RespondNow(Error("setIcon got an undecodable image."));
++
++  action->SetIcon(GetTabIdFromDetails(args()), image);
++  NotifyUpdated(action, browser_context());
++  return RespondNow(NoArguments());
++}
++
++//
++// 标题
++//
++
++ExtensionFunction::ResponseAction
++ExtensionActionSetTitleFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(Error("Cannot set title for this extension."));
++
++  const base::DictValue* details = GetDetails(args());
++  const std::string* title = details ? details->FindString("title") : nullptr;
++  if (!title)
++    return RespondNow(Error("setTitle requires a 'title' string."));
++
++  action->SetTitle(GetTabIdFromDetails(args()), *title);
++
++  NotifyUpdated(action, browser_context());
++  return RespondNow(NoArguments());
++}
++
++ExtensionFunction::ResponseAction
++ExtensionActionGetTitleFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(WithArguments(""));
++  return RespondNow(
++      WithArguments(action->GetTitle(GetTabIdFromDetails(args()))));
++}
++
++//
++// Popup
++//
++
++ExtensionFunction::ResponseAction
++ExtensionActionSetPopupFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(Error("Cannot set popup for this extension."));
++
++  const base::DictValue* details = GetDetails(args());
++  const std::string* popup = details ? details->FindString("popup") : nullptr;
++  if (!popup)
++    return RespondNow(Error("setPopup requires a 'popup' string."));
++
++  action->SetPopupUrl(GetTabIdFromDetails(args()), extension()->GetResourceURL(*popup));
++
++  NotifyUpdated(action, browser_context());
++  return RespondNow(NoArguments());
++}
++
++ExtensionFunction::ResponseAction
++ExtensionActionGetPopupFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(WithArguments(""));
++  return RespondNow(
++      WithArguments(action->GetPopupUrl(GetTabIdFromDetails(args())).spec()));
++}
++
++//
++// 徽标文字
++//
++
++ExtensionFunction::ResponseAction
++ExtensionActionSetBadgeTextFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(Error("Cannot set badge text for this extension."));
++
++  const base::DictValue* details = GetDetails(args());
++  const std::string* text = details ? details->FindString("text") : nullptr;
++  // 传空字符串是合法的——语义就是「清除徽标」。
++  const std::string badge_text = text ? *text : std::string();
++
++  action->SetBadgeText(GetTabIdFromDetails(args()), badge_text);
++
++  NotifyUpdated(action, browser_context());
++  return RespondNow(NoArguments());
++}
++
++ExtensionFunction::ResponseAction
++ExtensionActionGetBadgeTextFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(WithArguments(""));
++  return RespondNow(
++      WithArguments(action->GetDisplayBadgeText(GetTabIdFromDetails(args()))));
++}
++
++//
++// 徽标配色
++//
++
++ExtensionFunction::ResponseAction
++ExtensionActionSetBadgeBackgroundColorFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(Error("Cannot set badge color for this extension."));
++
++  std::optional<SkColor> color = GetColorFromDetails(args());
++  if (!color)
++    return RespondNow(Error("setBadgeBackgroundColor requires a 'color' value."));
++
++  action->SetBadgeBackgroundColor(GetTabIdFromDetails(args()), *color);
++
++  NotifyUpdated(action, browser_context());
++  return RespondNow(NoArguments());
++}
++
++ExtensionFunction::ResponseAction
++ExtensionActionGetBadgeBackgroundColorFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(NoArguments());
++
++  const SkColor color = action->GetBadgeBackgroundColor(GetTabIdFromDetails(args()));
++  base::ListValue components;
++  components.Append(static_cast<int>(SkColorGetR(color)));
++  components.Append(static_cast<int>(SkColorGetG(color)));
++  components.Append(static_cast<int>(SkColorGetB(color)));
++  components.Append(static_cast<int>(SkColorGetA(color)));
++  return RespondNow(WithArguments(std::move(components)));
++}
++
++ExtensionFunction::ResponseAction
++ActionSetBadgeTextColorFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(Error("Cannot set badge text color for this extension."));
++
++  std::optional<SkColor> color = GetColorFromDetails(args());
++  if (!color)
++    return RespondNow(Error("setBadgeTextColor requires a 'color' value."));
++
++  action->SetBadgeTextColor(GetTabIdFromDetails(args()), *color);
++  return RespondNow(NoArguments());
++}
++
++ExtensionFunction::ResponseAction
++ActionGetBadgeTextColorFunction::RunExtensionAction() {
++  ExtensionAction* action = GetExtensionAction(browser_context(), *extension());
++  if (!action)
++    return RespondNow(NoArguments());
++
++  const SkColor color = action->GetBadgeTextColor(GetTabIdFromDetails(args()));
++  base::ListValue components;
++  components.Append(static_cast<int>(SkColorGetR(color)));
++  components.Append(static_cast<int>(SkColorGetG(color)));
++  components.Append(static_cast<int>(SkColorGetB(color)));
++  components.Append(static_cast<int>(SkColorGetA(color)));
++  return RespondNow(WithArguments(std::move(components)));
++}
++
++//
++// Popup 打开
++//
++// Electron 没有 Chrome 那种「action 弹出层」载体，popup 页面由应用层以独立
++// 窗口打开。这里如实报错，而不是假装成功——静默空壳正是这一项此前的问题所在。
++//
+ 
+ ExtensionFunction::ResponseAction
+ ExtensionActionOpenPopupFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.openPopup is not supported in Electron";
+-
+-  return RespondNow(WithArguments(""));
+-}
+-
+-ExtensionFunction::ResponseAction
+-ExtensionActionSetTitleFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.setTitle is not supported in Electron";
+-
+-  return RespondNow(NoArguments());
+-}
+-
+-ExtensionFunction::ResponseAction
+-ExtensionActionSetPopupFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.setPopup is not supported in Electron";
+-
+-  return RespondNow(NoArguments());
+-}
+-
+-ExtensionFunction::ResponseAction
+-ExtensionActionSetBadgeTextFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.setBadgeText is not supported in Electron";
+-
+-  return RespondNow(NoArguments());
+-}
+-
+-ExtensionFunction::ResponseAction
+-ExtensionActionSetBadgeBackgroundColorFunction::RunExtensionAction() {
+-  LOG(INFO)
+-      << "chrome.action.setBadgeBackgroundColor is not supported in Electron";
+-
+-  return RespondNow(NoArguments());
+-}
+-
+-ExtensionFunction::ResponseAction
+-ActionSetBadgeTextColorFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.setBadgeTextColor is not supported in Electron";
+-
+-  return RespondNow(NoArguments());
+-}
+-
+-ExtensionFunction::ResponseAction
+-ExtensionActionGetTitleFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.getTitle is not supported in Electron";
+-
+-  return RespondNow(WithArguments(""));
+-}
+-
+-ExtensionFunction::ResponseAction
+-ExtensionActionGetPopupFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.getPopup is not supported in Electron";
+-
+-  return RespondNow(WithArguments(""));
+-}
+-
+-ExtensionFunction::ResponseAction
+-ExtensionActionGetBadgeTextFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.getBadgeText is not supported in Electron";
+-
+-  return RespondNow(WithArguments(""));
+-}
+-
+-ExtensionFunction::ResponseAction
+-ExtensionActionGetBadgeBackgroundColorFunction::RunExtensionAction() {
+-  LOG(INFO)
+-      << "chrome.action.getBadgeBackgroundColor is not supported in Electron";
+-
+-  base::ListValue list;
+-  return RespondNow(WithArguments(std::move(list)));
+-}
+-
+-ExtensionFunction::ResponseAction
+-ActionGetBadgeTextColorFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.getBadgeTextColor is not supported in Electron";
+-
+-  base::ListValue list;
+-  return RespondNow(WithArguments(std::move(list)));
+-}
++  return RespondNow(Error("chrome.action.openPopup is not supported; "
++                          "the host opens popups instead."));
++}
++
++ExtensionFunction::ResponseAction ActionOpenPopupFunction::RunExtensionAction() {
++  return RespondNow(Error("chrome.action.openPopup is not supported; "
++                          "the host opens popups instead."));
++}
++
++//
++// 用户设置
++//
+ 
+ ActionGetUserSettingsFunction::ActionGetUserSettingsFunction() = default;
+ ActionGetUserSettingsFunction::~ActionGetUserSettingsFunction() = default;
+ 
+ ExtensionFunction::ResponseAction ActionGetUserSettingsFunction::Run() {
+-  LOG(INFO) << "chrome.action.getUserSettings is not supported in Electron";
+-
+-  base::DictValue ui_settings;
+-  return RespondNow(WithArguments(std::move(ui_settings)));
+-}
+-
+-ExtensionFunction::ResponseAction
+-ActionOpenPopupFunction::RunExtensionAction() {
+-  LOG(INFO) << "chrome.action.openPopup is not supported in Electron";
+-
+-  return RespondNow(NoArguments());
++  // isOnToolbar 反映「扩展的 action 是否固定在工具栏上」。我们的应用层目前把
++  // 每个启用的扩展都画在工具栏里，所以只要扩展启用就是 true。
++  base::DictValue settings;
++  settings.Set("isOnToolbar",
++               extension() && ExtensionRegistry::Get(browser_context())
++                                      ->enabled_extensions()
++                                      .Contains(extension()->id()));
++  return RespondNow(WithArguments(std::move(settings)));
+ }
+ 
+ }  // namespace extensions
