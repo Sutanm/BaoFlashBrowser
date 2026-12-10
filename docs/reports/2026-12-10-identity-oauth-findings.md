@@ -240,6 +240,28 @@ identity_custom_bindings.js 里的 apiBridge.registerCustomHook(...)
 （打印 `api_name` + `source_map_->Contains()` 的结果），一次编译即可定位——
 这是纯诊断，不需要再猜。
 
+## 三补四、埋点否证了上一轮的结论
+
+在 `ModuleSystem::OnNativeBindingCreated` 里加了临时埋点（写
+`D:/bao-ns-trace.log`），重新编译并加载一个同时声明 `identity` 与 `contextMenus`
+的扩展。
+
+**结果：trace 文件根本没被创建——该函数一次都没被调用，连 `contextMenus` 都没有。**
+
+已验证埋点确实编进了二进制（`bao-ns-trace.log` 字符串在 exe 里），所以不是
+「没重编」。
+
+**因此上一轮「激活点是 OnNativeBindingCreated」的结论是错的。** 我们扩展页的
+API 绑定不走那条路径。
+
+剩下唯一还没排除的入口是 `ModuleSystem::LoadModule`（`module_system.cc:656`，
+`Require` 在 `:316` 调它），它同样会走
+`LoadModuleWithNativeAPIBridge` → `source_map_->GetSource`。也就是说脚本很可能
+是被 JS 侧 `require('<apiName>')` 拉起来的，而不是由 C++ 在绑定创建时推下去。
+
+**下一步**：直接查是谁 `require('contextMenus')`——那是唯一确定能跑通的实例，
+顺着它就能知道 identity 缺了什么。这比继续在 C++ 侧猜要快得多。
+
 ## 四、下一步（建议顺序）
 
 1. **先补渲染进程 custom binding 能力**（卡点 1）
