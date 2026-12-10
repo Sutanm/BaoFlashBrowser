@@ -257,9 +257,13 @@ async function main() {
       `重新加载已安装的扩展仍产生 ExtensionLoadWarning：${JSON.stringify(reloadWarnings)}`)
 
     /*
-     * 对照组：把**同一份官方发行包**解到别处（清单未适配），用同样的监听器加载一次，
-     * 必须复现出那四条警告。这条断言证明「上面那条为空」不是监听器没挂上，
-     * 也证明四条警告确实由这四个权限声明引起。
+     * 对照组：把**同一份官方发行包**解到别处（清单未适配），用同样的监听器加载一次。
+     *
+     * 2026-12-10：四项权限（cookies / contextMenus / downloads / identity）全部由
+     * 内核实现并注册后，官方清单**不再产生任何警告**——这正是最初的目标。
+     *
+     * 但这样一来对照组的警告就为空了，无法再证明「监听器确实挂着」。所以下面
+     * 另加一个**合成扩展**（声明一个绝不存在的权限）来守住这条通道。
      */
     const control = join(root, 'control-official')
     await mkdir(control, { recursive: true })
@@ -277,14 +281,33 @@ async function main() {
         process.off('warning', record)
       }
     }, control)
-    assert.equal(controlWarnings.warnings.length, 1,
-      `对照组应当产生一条 ExtensionLoadWarning：${JSON.stringify(controlWarnings.warnings)}`)
-    // cookies / contextMenus / downloads 的权限均已由内核注册（0026 / 0027 / 0028），
-    // 官方清单里未识别的只剩 identity。
-    for (const name of ['identity']) {
-      assert.match(controlWarnings.warnings[0], new RegExp(`Permission '${name}' is unknown\\.`),
-        `对照组的警告里缺少 ${name}`)
-    }
+    assert.deepEqual(controlWarnings.warnings, [],
+      `四项权限均已实现，官方清单不该再有警告：${JSON.stringify(controlWarnings.warnings)}`)
+
+    // 守住告警通道：声明一个绝不存在的权限，必须照常报出来。
+    const synthetic = join(root, 'control-synthetic')
+    await mkdir(synthetic, { recursive: true })
+    await writeFile(join(synthetic, 'manifest.json'), JSON.stringify({
+      name: 'Warning channel probe', version: '1.0', manifest_version: 3,
+      permissions: ['bao-not-a-real-permission']
+    }))
+    const syntheticWarnings = await browser.app.evaluate(async ({ session }, path) => {
+      const partition = session.fromPartition('persist:bao-next-pages')
+      const warnings = []
+      const record = (warning) => warnings.push(warning.message)
+      process.on('warning', record)
+      try {
+        await partition.extensions.loadExtension(path)
+        await new Promise((done) => setTimeout(done, 400))
+        return warnings
+      } finally {
+        process.off('warning', record)
+      }
+    }, synthetic)
+    assert.equal(syntheticWarnings.length, 1,
+      `告警通道失效了：${JSON.stringify(syntheticWarnings)}`)
+    assert.match(syntheticWarnings[0], /Permission 'bao-not-a-real-permission' is unknown\./,
+      `合成权限应被报为 unknown：${syntheticWarnings[0]}`)
 
     console.log(JSON.stringify({
       fresh: { id: freshId, warnings: freshWarnings, manifest: freshManifest.permissions,

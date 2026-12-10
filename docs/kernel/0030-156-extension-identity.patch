@@ -1,0 +1,253 @@
+diff --git a/filenames.gni b/filenames.gni
+--- a/filenames.gni
++++ b/filenames.gni
+@@ -928,6 +928,8 @@
+     "shell/common/extensions/electron_extensions_client.h",
+     "shell/common/gin_converters/extension_converter.cc",
+     "shell/common/gin_converters/extension_converter.h",
++    "shell/renderer/extensions/api/identity_hooks_delegate.cc",
++  "shell/renderer/extensions/api/identity_hooks_delegate.h",
+   "shell/renderer/extensions/electron_extensions_renderer_api_provider.cc",
+     "shell/renderer/extensions/electron_extensions_renderer_api_provider.h",
+     "shell/renderer/extensions/electron_extensions_renderer_client.cc",
+diff --git a/shell/renderer/extensions/electron_extensions_renderer_api_provider.cc b/shell/renderer/extensions/electron_extensions_renderer_api_provider.cc
+--- a/shell/renderer/extensions/electron_extensions_renderer_api_provider.cc
++++ b/shell/renderer/extensions/electron_extensions_renderer_api_provider.cc
+@@ -5,6 +5,7 @@
+ #include "shell/renderer/extensions/electron_extensions_renderer_api_provider.h"
+ 
+ #include "chrome/renderer/extensions/api/extension_hooks_delegate.h"
++#include "shell/renderer/extensions/api/identity_hooks_delegate.h"
+ #include "chrome/renderer/extensions/api/tabs_hooks_delegate.h"
+ #include "extensions/renderer/bindings/api_bindings_system.h"
+ #include "extensions/renderer/dispatcher.h"
+@@ -37,6 +38,10 @@
+   bindings->RegisterHooksDelegate(
+       "tabs", std::make_unique<extensions::TabsHooksDelegate>(
+                   bindings_system->messaging_service()));
++  // identity.getRedirectURL returns synchronously, which only a native hooks
++  // delegate can do (see IdentityHooksDelegate).
++  bindings->RegisterHooksDelegate("identity",
++                                  std::make_unique<IdentityHooksDelegate>());
+ }
+ 
+ void ElectronExtensionsRendererAPIProvider::PopulateSourceMap(
+diff --git a/shell/common/extensions/api/BUILD.gn b/shell/common/extensions/api/BUILD.gn
+--- a/shell/common/extensions/api/BUILD.gn
++++ b/shell/common/extensions/api/BUILD.gn
+@@ -44,6 +44,7 @@
+     "cookies.json",
+     "downloads.webidl",
+     "extension.json",
++    "identity.json",
+     "notifications.json",
+     "web_navigation.json",
+     "windows.json",
+@@ -71,6 +72,7 @@
+     "context_menus.json",
+     "cookies.json",
+     "downloads.webidl",
++    "identity.json",
+     "resources_private.idl",
+     "tabs.json",
+   ]
+diff --git a/shell/common/extensions/api/_api_features.json b/shell/common/extensions/api/_api_features.json
+--- a/shell/common/extensions/api/_api_features.json
++++ b/shell/common/extensions/api/_api_features.json
+@@ -13,6 +13,10 @@
+ {
+   "action": {
+     "dependencies": ["manifest:action"],
++    "contexts": ["privileged_extension"]
++  },
++  "identity": {
++    "dependencies": ["permission:identity"],
+     "contexts": ["privileged_extension"]
+   },
+   "commands": {
+diff --git a/shell/common/extensions/api/_permission_features.json b/shell/common/extensions/api/_permission_features.json
+--- a/shell/common/extensions/api/_permission_features.json
++++ b/shell/common/extensions/api/_permission_features.json
+@@ -12,7 +12,9 @@
+ 
+ {
+   "accessibilityFeatures.modify": {
+-    "extension_types": ["extension", "platform_app"]
++    "channel": "stable",
++    "extension_types": ["extension", "platform_app"]
++  },
+   "accessibilityFeatures.read": {
+     "channel": "stable",
+     "extension_types": ["extension", "platform_app"]
+@@ -67,6 +69,7 @@
+   ],
+   "declarativeContent": {
+     "channel": "stable",
++    "extension_types": ["extension"]
+   },
+   "desktopCapture": {
+     "channel": "stable",
+@@ -122,6 +125,7 @@
+     "channel": "stable",
+     "extension_types": ["extension", "legacy_packaged_app"]
+   },
++  "identity": {
+     "channel": "stable",
+     "extension_types": ["extension", "platform_app"]
+   },
+diff --git a/shell/common/extensions/electron_extensions_api_provider.cc b/shell/common/extensions/electron_extensions_api_provider.cc
+--- a/shell/common/extensions/electron_extensions_api_provider.cc
++++ b/shell/common/extensions/electron_extensions_api_provider.cc
+@@ -44,6 +44,8 @@
+     // chrome.cookies is implemented in this build (see cookies_api.cc), so the
+     // permission must be a normal, grantable one.
+     {mojom::APIPermissionID::kCookie, "cookies"},
++    // chrome.identity: only getRedirectURL is implemented so far.
++    {mojom::APIPermissionID::kIdentity, "identity"},
+     // chrome.contextMenus is implemented in this build.
+     {mojom::APIPermissionID::kContextMenus, "contextMenus",
+      APIPermissionInfo::kFlagDoesNotRequireManagedSessionFullLoginWarning},
+diff --git a/shell/common/extensions/api/identity.json b/shell/common/extensions/api/identity.json
+new file mode 100644
+--- /dev/null
++++ b/shell/common/extensions/api/identity.json
+@@ -0,0 +1,25 @@
++[
++  {
++    "namespace": "identity",
++    "description": "Use the identity API to get an OAuth2 authorization code or access token for a service that supports OAuth2.",
++    "functions": [
++      {
++        "name": "getRedirectURL",
++        "type": "function",
++        "description": "Generates a redirect URL that can be used to identify the flow's result.",
++        "parameters": [
++          {
++            "type": "string",
++            "name": "path",
++            "optional": true,
++            "description": "An optional path appended to the redirect URL."
++          }
++        ],
++        "returns": {
++          "type": "string",
++          "description": "The redirect URL, of the form https://<extension-id>.chromiumapp.org/<path>."
++        }
++      }
++    ]
++  }
++]
+diff --git a/shell/renderer/extensions/api/identity_hooks_delegate.h b/shell/renderer/extensions/api/identity_hooks_delegate.h
+new file mode 100644
+--- /dev/null
++++ b/shell/renderer/extensions/api/identity_hooks_delegate.h
+@@ -0,0 +1,43 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef ELECTRON_SHELL_RENDERER_EXTENSIONS_API_IDENTITY_HOOKS_DELEGATE_H_
++#define ELECTRON_SHELL_RENDERER_EXTENSIONS_API_IDENTITY_HOOKS_DELEGATE_H_
++
++#include <string>
++
++#include "extensions/renderer/bindings/api_binding_hooks.h"
++#include "extensions/renderer/bindings/api_binding_hooks_delegate.h"
++
++namespace electron {
++
++// Handles the synchronous half of chrome.identity in the renderer.
++//
++// getRedirectURL returns a string synchronously, and an extension function can
++// only answer over an asynchronous mojo reply, so it cannot be implemented in
++// the browser process. A native hooks delegate can: returning
++// RequestResult::return_value with code HANDLED makes the binding hand the
++// value straight back to the caller without any IPC. runtime.getURL and
++// i18n.getMessage are the upstream precedents.
++class IdentityHooksDelegate : public extensions::APIBindingHooksDelegate {
++ public:
++  IdentityHooksDelegate();
++
++  IdentityHooksDelegate(const IdentityHooksDelegate&) = delete;
++  IdentityHooksDelegate& operator=(const IdentityHooksDelegate&) = delete;
++
++  ~IdentityHooksDelegate() override;
++
++  // extensions::APIBindingHooksDelegate:
++  extensions::APIBindingHooks::RequestResult HandleRequest(
++      const std::string& method_name,
++      const extensions::APISignature* signature,
++      v8::Local<v8::Context> context,
++      v8::LocalVector<v8::Value>* arguments,
++      const extensions::APITypeReferenceMap& refs) override;
++};
++
++}  // namespace electron
++
++#endif  // ELECTRON_SHELL_RENDERER_EXTENSIONS_API_IDENTITY_HOOKS_DELEGATE_H_
+diff --git a/shell/renderer/extensions/api/identity_hooks_delegate.cc b/shell/renderer/extensions/api/identity_hooks_delegate.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/renderer/extensions/api/identity_hooks_delegate.cc
+@@ -0,0 +1,61 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/renderer/extensions/api/identity_hooks_delegate.h"
++
++#include <string>
++
++#include "extensions/common/extension.h"
++#include "extensions/renderer/bindings/api_signature.h"
++#include "extensions/renderer/get_script_context.h"
++#include "extensions/renderer/script_context.h"
++#include "gin/converter.h"
++#include "v8/include/v8.h"
++
++namespace electron {
++
++namespace {
++
++constexpr char kGetRedirectURL[] = "identity.getRedirectURL";
++constexpr char kChromiumAppSuffix[] = ".chromiumapp.org";
++
++}  // namespace
++
++IdentityHooksDelegate::IdentityHooksDelegate() = default;
++IdentityHooksDelegate::~IdentityHooksDelegate() = default;
++
++extensions::APIBindingHooks::RequestResult IdentityHooksDelegate::HandleRequest(
++    const std::string& method_name,
++    const extensions::APISignature* signature,
++    v8::Local<v8::Context> context,
++    v8::LocalVector<v8::Value>* arguments,
++    const extensions::APITypeReferenceMap& refs) {
++  using RequestResult = extensions::APIBindingHooks::RequestResult;
++
++  if (method_name != kGetRedirectURL)
++    return RequestResult(RequestResult::NOT_HANDLED);
++
++  extensions::ScriptContext* script_context =
++      extensions::GetScriptContextFromV8ContextChecked(context);
++  v8::Isolate* isolate = script_context->isolate();
++  const extensions::Extension* extension = script_context->extension();
++  if (!extension)
++    return RequestResult(RequestResult::NOT_HANDLED);
++
++  // The path argument is optional and shows up as v8 null when omitted.
++  std::string path = "/";
++  if (arguments && !arguments->empty() && (*arguments)[0]->IsString())
++    path = gin::V8ToString(isolate, (*arguments)[0]);
++  if (path.empty())
++    path = "/";
++  if (path[0] != '/')
++    path = "/" + path;
++
++  RequestResult result(RequestResult::HANDLED);
++  result.return_value = gin::StringToV8(
++      isolate, "https://" + extension->id() + kChromiumAppSuffix + path);
++  return result;
++}
++
++}  // namespace electron

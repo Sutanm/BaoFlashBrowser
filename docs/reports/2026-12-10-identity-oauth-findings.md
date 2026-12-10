@@ -262,11 +262,97 @@ API 绑定不走那条路径。
 **下一步**：直接查是谁 `require('contextMenus')`——那是唯一确定能跑通的实例，
 顺着它就能知道 identity 缺了什么。这比继续在 C++ 侧猜要快得多。
 
+## 三补五、复核：「埋点否证」是伪证（2026-12-10 晚）
+
+> 本节是交接提示词（`2026-12-10-identity-handoff-prompt.md`）之后新加的一轮复核，
+> 上文「三补四」的结论**已被推翻**，交接提示词里「下一步：查谁 require('contextMenus')」
+> 因此作废。
+
+**结论：`ModuleSystem::OnNativeBindingCreated` 就是我们扩展页 API 绑定的激活点，
+上一轮「该函数一次都没被调用」的埋点结论不成立。**
+
+### 证据（无需重编，用当前运行时即可复现）
+
+1. 当前运行时 `.runtime/win-x64/electron.exe` 校验
+   `8670AD93E25A06DEA14F8FF09CA90316566B7E061E5154606A342B47BE1D7634`（279,415,296 B），
+   与 0029 交付态一致。
+2. `node scripts/probe-extension-context-menus.cjs` 在该运行时**跑通**，
+   其中 `createRoot → "baoRoot"`、`createRootReturnsId → "baoRoot2"`、
+   `recreate → "baoChild"` 三条断言的都是 `chrome.contextMenus.create()`
+   **同步返回 id**。
+3. `electron/shell/common/extensions/api/context_menus.json` 里 `create`
+   **只声明 `returns_async`，没有 `returns`**——所以这个同步返回值不可能来自
+   schema，也不可能来自浏览器进程的异步回复。
+4. 它只能来自 `context_menus_custom_bindings.js` 的
+   `apiFunctions.setHandleRequest('create', …)`，即
+   `context_menus_handlers.js:113-138` 里第 137 行的 `return id`。
+5. 而按 `extensions/renderer/bindings/api_binding.cc:643-646`，`HANDLED` 才会把
+   `hooks_result.return_value` 同步 `Return` 给调用方——**前提是那份 JS 已经被执行过**。
+6. 唯一执行它的地方就是 `extensions/renderer/module_system.cc:504` 的
+   `OnNativeBindingCreated`（`source_map_->Contains(api_name)` →
+   `LoadModuleWithNativeAPIBridge`）。
+
+即：该函数**确实被调用**，且对 `contextMenus` 生效。
+
+### 上一轮为什么读到相反结果（最可能）
+
+**埋点用文件 I/O 写在沙箱渲染进程里。** `probe-extension-context-menus.cjs:32`
+的 BrowserWindow 是 `sandbox: true`；沙箱渲染进程在 Windows 上写不到 `D:\` 根目录
+（不在允许路径内，也没绕 FileSystemAccess broker），写失败是静默的——于是
+「文件没创建」被读成「函数没调用」。而字符串确实编进了 exe 只能证明**代码在**，
+不能证明**跑过**。
+
+次优解释：那次测试加载扩展后再没触碰任何 `chrome.*`。`chrome` 上的 API accessor 是
+**lazy** 的（`native_extension_bindings_system.cc:666`、`:695` 的
+`SetLazyDataProperty`），不访问就永远不会实例化，`OnNativeBindingCreated` 自然不触发。
+
+**教训**：渲染进程的埋点不能用文件 I/O，要用 `console.log`（进 app stdout）
+或 `base::debug` 通道。
+
+### 由此得到的实现改向：getRedirectURL 走原生 hooks delegate
+
+`APIBindingHooks::RequestResult::return_value` 允许**原生** hooks delegate 直接给
+**同步**返回值（`api_binding_hooks.h:60`；`HANDLED` 时 `api_binding.cc:644-645`
+原样 `Return`）。上游现成先例：
+
+- `runtime.getURL` —— `extensions/renderer/api/runtime_hooks_delegate.cc:400-403`：
+  `result.return_value = gin::StringToV8(isolate, url.spec());`
+- `i18n.getMessage` —— `i18n_hooks_delegate.cc:305`
+
+所以 `identity.getRedirectURL` **不需要** JS 自定义绑定：
+
+| | JS 自定义绑定（上一轮做法） | 原生 hooks delegate（建议） |
+| --- | --- | --- |
+| GRD / IDR / BUILD.gn 资源接线 | 需要 | **不需要** |
+| 源映射 `{"identity", IDR_…}` | 需要 | **不需要** |
+| 依赖 `source_map_->Contains()` 才算激活 | 是 | **否** |
+| 覆盖扩展页 + Service Worker | 依赖 worker 侧 module_system | 是（`dispatcher.cc:1578-1586` 对 worker 也调 `AddBindingsSystemHooks`，`:644` 建 worker bindings system） |
+| 代码量 | 6 行 JS + 4 处接线 | 一个 `.h/.cc` + 一行 `RegisterHooksDelegate` |
+| 与上游方向 | `bindings.md` 明说 JS hooks「will be deprecated」 | 官方推荐（native hooks preferred） |
+
+实现要点（照 `RuntimeHooksDelegate` 抄）：
+
+```cpp
+RequestResult result(RequestResult::HANDLED);
+result.return_value = gin::StringToV8(
+    isolate, "https://" + script_context->GetExtensionID() + ".chromiumapp.org" + path);
+```
+
+`path` 从 `signature->ParseArgumentsToV8(...)` 的 `parse_result.arguments[0]`
+取（可选参数会被填 `null`），语义照 Chrome：`null/undefined → "/"`，
+首字符不是 `/` 则补 `/`。扩展 id 用 `script_context->GetExtensionID()`，
+不用信任应用层传入的任何字符串。
+
+另注：`getRedirectURL` 走 `HANDLED` 就不会发 IPC，所以**浏览器侧不需要为它登记任何
+实现**——只要 schema 里有这个函数即可。
+
 ## 四、下一步（建议顺序）
 
-1. **先补渲染进程 custom binding 能力**（卡点 1）
-   这是通用基础设施：注册表 + GRD 资源 + `setHandleRequest`。
-   做完 `getRedirectURL` 就是六行 JS。
+> 第 1 条已按「三补五」改写：不再补 JS custom binding 基础设施，改用原生 hooks delegate。
+
+1. **`getRedirectURL` 走原生 hooks delegate**（原卡点 1 的新解法）
+   `IdentityHooksDelegate::HandleRequest("getRedirectURL")` 直接给
+   `return_value` —— 不碰 GRD / 源映射 / `module_system`。
 2. **再修 `launchWebAuthFlow` 的解析崩溃**（卡点 2），照 0027 的手工解析法。
 3. **然后做授权窗口**（B 方案）：
    - 独立小窗（约 480×640、固定尺寸）
@@ -287,3 +373,7 @@ API 绑定不走那条路径。
 这两件事各自需要我们补一块基础设施，不是照抄 Chrome 的几个文件就能完成。
 在补完之前，`chrome.identity` 保持不存在是正确的：**声明了却返回 `undefined`
 或崩渲染进程，比没有更糟**。
+
+> 2026-12-10 晚复核补充：「同步返回」这一侧的判断需要修正——不必补 JS custom binding
+> 基础设施，原生 hooks delegate 就能给同步值，且上游 `runtime.getURL` 就是这么做的。
+> 详见「三补五」。
