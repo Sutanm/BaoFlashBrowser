@@ -57,14 +57,28 @@ async function main() {
       return results
     }, paths)
     console.log(JSON.stringify(results, null, 2))
+    // results 的顺序与上面 ['permissions', 'optional_permissions'] 一致。
+    const [asRequired, asOptional] = results
+
+    // 声明为**必需**权限：声明即可用——namespace 存在、contains 为真、
+    // 且不允许被 remove（"You cannot remove required permissions."）。
+    assert.equal(asRequired.required, true)
+    assert.equal(asRequired.downloads, true, '必需声明的 downloads 应当已授予')
+    assert.equal(asRequired.mixed, true)
+    assert.equal(asRequired.removed, 'You cannot remove required permissions.')
+    assert.ok(asRequired.active.includes('downloads'), '必需声明应出现在 getAll() 里')
+    assert.equal(asRequired.namespace, 'object')
+
+    // 声明为**可选**权限：未申请前不可用——namespace 不存在、contains 为假。
+    assert.equal(asOptional.required, true)
+    assert.equal(asOptional.downloads, false, '未申请的可选权限不应被授予')
+    assert.equal(asOptional.mixed, false)
+    assert.equal(asOptional.removed, true)
+    assert.ok(!asOptional.active.includes('downloads'), '未申请的可选权限不应出现在 getAll() 里')
+    assert.equal(asOptional.namespace, 'undefined')
+
     for (const result of results) {
-      assert.equal(result.required, true)
-      assert.equal(result.downloads, false)
-      assert.equal(result.mixed, false)
       assert.match(result.unknown, /not a recognized permission/)
-      assert.match(result.removed, /manifest/)
-      assert.ok(!result.active.includes('downloads'))
-      assert.equal(result.namespace, 'undefined')
     }
   } finally {
     await browser?.close()
