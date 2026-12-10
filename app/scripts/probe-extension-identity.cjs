@@ -89,8 +89,8 @@ async function main() {
     const base = `https://${id}.chromiumapp.org`
 
     assert.equal(result.namespace, 'object', 'chrome.identity 必须存在')
-    assert.equal(result.keys, 'getRedirectURL',
-      `只应声明已实现的那一个函数：${result.keys}`)
+    assert.equal(result.keys, 'getRedirectURL,launchWebAuthFlow',
+      `只应声明已实现的这两个函数：${result.keys}`)
 
     assert.equal(result.pagePlain, `${base}/`, '默认路径应为 /')
     assert.equal(result.pageIsPromise, false,
@@ -106,7 +106,8 @@ async function main() {
     assert.equal(sw.url, `${base}/fromSW`, 'Service Worker 里的 URL 不对')
     assert.equal(sw.host, `${id}.chromiumapp.org`,
       'Service Worker 里 split("/")[2] 必须拿到 host')
-    assert.equal(sw.keys, 'getRedirectURL', 'Service Worker 里的 API 面应一致')
+    assert.equal(sw.keys, 'getRedirectURL,launchWebAuthFlow',
+      'Service Worker 里的 API 面应一致')
 
     console.log('chrome.identity.getRedirectURL 验收通过（扩展页 + Service Worker，均同步）。')
   } finally {
