@@ -159,6 +159,52 @@ Chrome 给 `identity` 注册的是 **`IdentityHooksDelegate`**（`RegisterHooksD
 而不是 native handler —— 下一步应该先确认 script 映射的消费方到底按什么 key 查找，
 以及 hooks delegate 是否是激活的必要条件。
 
+## 三补二、定位结果（第二轮追查）
+
+把「API 名 → 脚本」的消费路径追到了分岔点：
+
+**1. 脚本映射怎么被消费**
+
+`CoreExtensionsRendererAPIProvider::PopulateSourceMap()`
+（`core_extensions_renderer_api_provider.cc:168`）只填一张
+**脚本名 → 资源 ID** 的表；`Dispatcher` 构造时调用它（`dispatcher.cc:309`）。
+
+真正取源只有两处（其余是单测）：
+
+- `ModuleSystem::LoadScript(module_name)` → `source_map_->GetSource(...)`
+  （`module_system.cc:602`）—— 但 `loadScript()` 在 JS 里**只被用于 mojo 绑定**
+  （`keep_alive.js`、`mime_handler_private_custom_bindings.js`），不涉及 API 自定义绑定；
+- 用户脚本注入器（`user_script_injector.cc`、`user_script_set.cc`），无关。
+
+所以 API 的自定义绑定脚本**不是**走 `loadScript` 进来的。
+
+**2. API 绑定怎么选 hooks**
+
+`APIBindingsSystem::CreateAPIInstance`（`api_bindings_system.cc:87-92`）：
+
+```cpp
+auto iter = binding_hooks_.find(api_name);
+if (iter != end) hooks = std::move(iter->second);
+else             hooks = std::make_unique<APIBindingHooks>(api_name, &request_handler_);
+```
+
+也就是说：**每个 API 可以有一个注册在它名字下的 hooks delegate**，没有就用默认的。
+
+**3. 这就是两边的差异**
+
+| | `contextMenus`（在我们构建里能生效） | `identity`（我尝试的写法） |
+| --- | --- | --- |
+| 注册的东西 | `RegisterNativeHandler("context_menus", ContextMenusCustomBindings)`（**模块名带下划线**） | `RegisterNativeHandler("identity", IdentityCustomBindings)` |
+| Chrome 侧的 identity | — | **`RegisterHooksDelegate("identity", IdentityHooksDelegate)`** |
+
+**结论（待验证）**：`RegisterNativeHandler` 只让 `require('identity')` 能拿到一个
+native 模块，**并不会让绑定系统去执行 `identity_custom_bindings.js`**；
+真正把脚本挂上去的是 **hooks delegate**，而 Chrome 给 identity 注册的正是它。
+
+下一步应当：注册一个 `IdentityHooksDelegate`（哪怕 `InitializeTemplate` 空实现），
+确认脚本是否随之执行；若仍不执行，再顺着 `APIBindingHooks::InitializeTemplate`
+→ `delegate_->InitializeTemplate` 往 `binding.js` 里找脚本被 `require` 的地方。
+
 ## 四、下一步（建议顺序）
 
 1. **先补渲染进程 custom binding 能力**（卡点 1）
