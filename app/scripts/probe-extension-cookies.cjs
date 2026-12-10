@@ -66,7 +66,14 @@ async function main() {
             const after = await chrome.cookies.get({ url, name: 'baoProbe' })
             return { removed: r && r.name, stillThere: Boolean(after) }
           })
-          await attempt('partitionKey', () => chrome.cookies.getPartitionKey({}))
+          // Chrome rejects a getPartitionKey() call with no frame selector, so
+          // this must reject rather than hand back an empty key.
+          await attempt('partitionKeyNoFrame', async () => {
+            try {
+              await chrome.cookies.getPartitionKey({})
+              return 'ACCEPTED'
+            } catch (error) { return error.message }
+          })
           return out
         })()`)
 
@@ -106,7 +113,10 @@ async function main() {
     assert.deepEqual(s.getAllWithHidden.value, ['baoHidden=x', 'baoProbe=roundTrip'],
       '扩展可以读到自己的 httpOnly cookie')
     assert.deepEqual(s.remove.value, { removed: 'baoProbe', stillThere: false })
-    assert.equal(ok('partitionKey'), true)
+    assert.equal(s.partitionKeyNoFrame.ok, true)
+    assert.match(s.partitionKeyNoFrame.value,
+      /Either `documentId` or `tabId` must be specified/,
+      `getPartitionKey 无帧选择器时必须拒绝：${s.partitionKeyNoFrame.value}`)
 
     // ---- 与页面侧一致 ----
     // 扩展写的 httpOnly cookie 必须**不**出现在页面 document.cookie 里；

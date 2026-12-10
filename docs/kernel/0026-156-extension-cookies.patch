@@ -130,850 +130,84 @@ diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.c
  
    // This provider is added after CoreExtensionsBrowserAPIProvider, so this
    // replaces the core registrations.
-diff --git a/shell/browser/extensions/api/cookies/cookies_api.cc b/shell/browser/extensions/api/cookies/cookies_api.cc
-new file mode 100644
-index 0000000000..53cd21f1a3
---- /dev/null
-+++ b/shell/browser/extensions/api/cookies/cookies_api.cc
-@@ -0,0 +1,627 @@
-+// Copyright (c) 2026 Anthropic PBC
-+// Use of this source code is governed by the MIT license that can be
-+// found in the LICENSE file.
+diff --git a/shell/browser/extensions/electron_extension_tab_util.h b/shell/browser/extensions/electron_extension_tab_util.h
+--- a/shell/browser/extensions/electron_extension_tab_util.h
++++ b/shell/browser/extensions/electron_extension_tab_util.h
+@@ -1,19 +1,37 @@
+ // Copyright (c) 2026 Anthropic PBC
+ // Use of this source code is governed by the MIT license that can be
+ // found in the LICENSE file.
 +
-+#include "shell/browser/extensions/api/cookies/cookies_api.h"
+ #ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSION_TAB_UTIL_H_
+ #define ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSION_TAB_UTIL_H_
 +
-+#include <cstdio>
-+#include <memory>
-+#include <string>
-+#include <utility>
-+#include <vector>
+ namespace content {
+ class BrowserContext;
++class WebContents;
+ }  // namespace content
 +
-+#include "base/functional/bind.h"
-+#include "base/task/sequenced_task_runner.h"
-+#include "base/time/time.h"
-+#include "mojo/public/cpp/bindings/callback_helpers.h"
-+#include "base/strings/string_number_conversions.h"
-+#include "base/strings/utf_string_conversions.h"
-+#include "content/public/browser/browser_context.h"
-+#include "content/public/browser/storage_partition.h"
-+#include "extensions/browser/event_router.h"
-+#include "extensions/browser/extension_registry.h"
-+#include "extensions/common/error_utils.h"
-+#include "extensions/common/extension.h"
-+#include "extensions/common/permissions/permissions_data.h"
-+#include "net/cookies/cookie_constants.h"
-+#include "net/cookies/cookie_util.h"
-+#include "url/url_constants.h"
+ namespace electron::api {
++class WebContents;
+ }  // namespace electron::api
 +
-+namespace extensions {
+ namespace extensions {
 +
-+namespace {
+ // Resolves |tab_id| to an electron::api::WebContents only if the underlying
+ // WebContents belongs to |browser_context|. Tabs in other BrowserContexts are
+ // treated as nonexistent so that an extension loaded into one Session cannot
+ // observe or operate on windows belonging to another Session, matching
+ // Chrome's profile-scoped ExtensionTabUtil::GetTabById semantics.
+ electron::api::WebContents* GetElectronTabById(
++    int tab_id,
++    content::BrowserContext* browser_context);
 +
-+constexpr char kStoreIdNotFound[] = "No cookie store exists with the ID '*'.";
-+constexpr char kNoCookieStore[] = "No cookie store is available.";
-+constexpr char kInvalidUrl[] = "Invalid url: *";
-+constexpr char kMissingName[] = "Cookie name is required.";
-+constexpr char kCannotAccessUrl[] =
-+    "Cannot access \"*\" at origin \"*\".";
++// Same lookup, but returns the plain content::WebContents so callers that only
++// need content-level APIs (and must not pull in electron_api_web_contents.h,
++// which drags in Node/uv headers) can stay on lightweight includes.
++content::WebContents* GetElectronTabContentsById(
++    int tab_id,
++    content::BrowserContext* browser_context);
 +
-+constexpr char kExtensionCookiesRouterKey[] =
-+    "electron.extension_cookies_router";
+ }  // namespace extensions
 +
-+network::mojom::CookieManager* GetCookieManager(
-+    content::BrowserContext* context) {
-+  auto* partition = context->GetDefaultStoragePartition();
-+  return partition ? partition->GetCookieManagerForBrowserProcess() : nullptr;
+ #endif  // ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSION_TAB_UTIL_H_
+diff --git a/shell/browser/extensions/electron_extension_tab_util.cc b/shell/browser/extensions/electron_extension_tab_util.cc
+--- a/shell/browser/extensions/electron_extension_tab_util.cc
++++ b/shell/browser/extensions/electron_extension_tab_util.cc
+@@ -1,15 +1,31 @@
+ // Copyright (c) 2026 Anthropic PBC
+ // Use of this source code is governed by the MIT license that can be
+ // found in the LICENSE file.
++
+ #include "shell/browser/extensions/electron_extension_tab_util.h"
++
+ #include "content/public/browser/web_contents.h"
+ #include "shell/browser/api/electron_api_web_contents.h"
++
+ namespace extensions {
++
+ electron::api::WebContents* GetElectronTabById(
++    int tab_id,
++    content::BrowserContext* browser_context) {
+   auto* contents = electron::api::WebContents::FromID(tab_id);
+   if (!contents || !contents->web_contents())
+     return nullptr;
+   if (contents->web_contents()->GetBrowserContext() != browser_context)
+     return nullptr;
+   return contents;
 +}
 +
-+bool IsKnownStoreId(const std::string& id) {
-+  return id == kElectronCookieStoreId;
++content::WebContents* GetElectronTabContentsById(
++    int tab_id,
++    content::BrowserContext* browser_context) {
++  electron::api::WebContents* contents =
++      GetElectronTabById(tab_id, browser_context);
++  return contents ? contents->web_contents() : nullptr;
 +}
 +
-+api::cookies::SameSiteStatus SameSiteToApi(net::CookieSameSite same_site) {
-+  switch (same_site) {
-+    case net::CookieSameSite::NO_RESTRICTION:
-+      return api::cookies::SameSiteStatus::kNoRestriction;
-+    case net::CookieSameSite::LAX_MODE:
-+      return api::cookies::SameSiteStatus::kLax;
-+    case net::CookieSameSite::STRICT_MODE:
-+      return api::cookies::SameSiteStatus::kStrict;
-+    case net::CookieSameSite::UNSPECIFIED:
-+      return api::cookies::SameSiteStatus::kUnspecified;
-+  }
-+  return api::cookies::SameSiteStatus::kUnspecified;
-+}
-+
-+// The url a cookie belongs to, used for the host-permission gate and for
-+// `cookies.onChanged` filtering. Chrome applies the same check in
-+// AppendCookieToVectorIfMatchAndHasHostPermission().
-+GURL CookieOriginUrl(const net::CanonicalCookie& cookie) {
-+  GURL url(net::cookie_util::CookieOriginToURL(cookie.Domain(),
-+                                               cookie.SecureAttribute()));
-+  if (!url.is_valid()) {
-+    url = GURL("http://" + cookie.Domain() + cookie.Path());
-+  }
-+  return url;
-+}
-+
-+bool ExtensionCanAccessUrl(const Extension* extension, const GURL& url) {
-+  return extension->permissions_data()->CanAccessPage(url, -1, nullptr);
-+}
-+
-+std::string CannotAccessError(const GURL& url) {
-+  const GURL origin_url(
-+      net::cookie_util::CookieOriginToURL(url.host(),
-+                                          url.SchemeIs(url::kHttpsScheme)));
-+  return ErrorUtils::FormatErrorMessage(
-+      kCannotAccessUrl, origin_url.is_valid() ? origin_url.spec() : url.spec(),
-+      url.DeprecatedGetOriginAsURL().spec());
-+}
-+
-+}  // namespace
-+
-+api::cookies::Cookie CookieToApiCookie(const net::CanonicalCookie& cookie) {
-+  api::cookies::Cookie result;
-+  result.name = cookie.Name();
-+  result.value = cookie.Value();
-+  result.domain = cookie.Domain();
-+  result.host_only = net::cookie_util::DomainIsHostOnly(cookie.Domain());
-+  result.path = cookie.Path();
-+  result.secure = cookie.SecureAttribute();
-+  result.http_only = cookie.IsHttpOnly();
-+  result.same_site = SameSiteToApi(cookie.SameSite());
-+  result.session = !cookie.IsPersistent();
-+  result.store_id = kElectronCookieStoreId;
-+  if (cookie.IsPersistent()) {
-+    result.expiration_date = cookie.ExpiryDate().InSecondsFSinceUnixEpoch();
-+  }
-+  return result;
-+}
-+
-+// ---------------------------------------------------------------------------
-+// cookies.get
-+// ---------------------------------------------------------------------------
-+
-+CookiesGetFunction::CookiesGetFunction() = default;
-+CookiesGetFunction::~CookiesGetFunction() = default;
-+
-+ExtensionFunction::ResponseAction CookiesGetFunction::Run() {
-+  std::optional<api::cookies::Get::Params> params =
-+      api::cookies::Get::Params::Create(args());
-+  EXTENSION_FUNCTION_VALIDATE(params);
-+
-+  const api::cookies::CookieDetails& details = params->details;
-+  url_ = GURL(details.url);
-+  if (!url_.is_valid()) {
-+    return RespondNow(Error(ErrorUtils::FormatErrorMessage(kInvalidUrl,
-+                                                           details.url)));
-+  }
-+  if (details.store_id && !IsKnownStoreId(*details.store_id)) {
-+    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
-+        kStoreIdNotFound, *details.store_id)));
-+  }
-+  if (!ExtensionCanAccessUrl(extension(), url_)) {
-+    return RespondNow(Error(CannotAccessError(url_)));
-+  }
-+  name_ = details.name;
-+
-+  network::mojom::CookieManager* manager = GetCookieManager(browser_context());
-+  if (!manager) {
-+    return RespondNow(Error(kNoCookieStore));
-+  }
-+  cookie_manager_ = manager;
-+
-+  net::CookieOptions options;
-+  options.set_include_httponly();
-+  options.set_same_site_cookie_context(
-+      net::CookieOptions::SameSiteCookieContext::MakeInclusive());
-+  options.set_do_not_update_access_time();
-+  cookie_manager_->GetCookieList(
-+      url_, options, net::CookiePartitionKeyCollection::ContainsAll(),
-+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-+          base::BindOnce(&CookiesGetFunction::OnGotCookieList,
-+                         weak_factory_.GetWeakPtr()),
-+          net::CookieAccessResultList(), net::CookieAccessResultList()));
-+  // The dispatcher drops its reference once Run() returns; keep this object
-+  // alive until the async callback responds, then balance with Release().
-+  AddRef();
-+  return RespondLater();
-+}
-+
-+void CookiesGetFunction::OnGotCookieList(
-+    const net::CookieAccessResultList& cookie_list,
-+    const net::CookieAccessResultList& /* excluded_cookies */) {
-+  for (const auto& with_access : cookie_list) {
-+    const net::CanonicalCookie& cookie = with_access.cookie;
-+    if (name_ && cookie.Name() != *name_) {
-+      continue;
-+    }
-+    if (!ExtensionCanAccessUrl(extension(), CookieOriginUrl(cookie))) {
-+      continue;
-+    }
-+    Respond(ArgumentList(
-+        api::cookies::Get::Results::Create(CookieToApiCookie(cookie))));
-+    Release();
-+    return;
-+  }
-+  // Chrome responds with a missing (undefined) result when nothing matched.
-+  Respond(NoArguments());
-+  Release();
-+}
-+
-+// ---------------------------------------------------------------------------
-+// cookies.getAll
-+// ---------------------------------------------------------------------------
-+
-+CookiesGetAllFunction::CookiesGetAllFunction() = default;
-+CookiesGetAllFunction::~CookiesGetAllFunction() = default;
-+
-+bool CookiesGetAllFunction::MatchesFilters(
-+    const net::CanonicalCookie& cookie) const {
-+  if (name_ && cookie.Name() != *name_) {
-+    return false;
-+  }
-+  if (domain_ && !cookie.IsDomainMatch(*domain_)) {
-+    return false;
-+  }
-+  if (path_ && cookie.Path() != *path_) {
-+    return false;
-+  }
-+  if (secure_ && cookie.SecureAttribute() != *secure_) {
-+    return false;
-+  }
-+  if (session_ && (!cookie.IsPersistent()) != *session_) {
-+    return false;
-+  }
-+  return true;
-+}
-+
-+ExtensionFunction::ResponseAction CookiesGetAllFunction::Run() {
-+  std::optional<api::cookies::GetAll::Params> params =
-+      api::cookies::GetAll::Params::Create(args());
-+  EXTENSION_FUNCTION_VALIDATE(params);
-+  const auto& details = params->details;
-+  if (details.store_id && !IsKnownStoreId(*details.store_id)) {
-+    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
-+        kStoreIdNotFound, *details.store_id)));
-+  }
-+  if (details.url) {
-+    GURL url(*details.url);
-+    if (!url.is_valid()) {
-+      return RespondNow(Error(
-+          ErrorUtils::FormatErrorMessage(kInvalidUrl, *details.url)));
-+    }
-+    if (!ExtensionCanAccessUrl(extension(), url)) {
-+      return RespondNow(Error(CannotAccessError(url)));
-+    }
-+    url_ = details.url;
-+  }
-+  name_ = details.name;
-+  domain_ = details.domain;
-+  path_ = details.path;
-+  secure_ = details.secure;
-+  session_ = details.session;
-+
-+  network::mojom::CookieManager* manager = GetCookieManager(browser_context());
-+  if (!manager) {
-+    return RespondNow(Error(kNoCookieStore));
-+  }
-+  cookie_manager_ = manager;
-+  if (url_) {
-+    net::CookieOptions options;
-+    options.set_include_httponly();
-+    options.set_same_site_cookie_context(
-+        net::CookieOptions::SameSiteCookieContext::MakeInclusive());
-+    options.set_do_not_update_access_time();
-+    cookie_manager_->GetCookieList(
-+        GURL(*url_), options, net::CookiePartitionKeyCollection::ContainsAll(),
-+        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-+            base::BindOnce(&CookiesGetAllFunction::OnGotCookieList,
-+                           weak_factory_.GetWeakPtr()),
-+            net::CookieAccessResultList(), net::CookieAccessResultList()));
-+  } else {
-+    cookie_manager_->GetAllCookies(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-+        base::BindOnce(&CookiesGetAllFunction::OnGotAllCookies,
-+                       weak_factory_.GetWeakPtr()),
-+        net::CookieList()));
-+  }
-+  // The dispatcher drops its reference once Run() returns; keep this object
-+  // alive until the async callback responds, then balance with Release().
-+  AddRef();
-+  return RespondLater();
-+}
-+
-+void CookiesGetAllFunction::OnGotCookieList(
-+    const net::CookieAccessResultList& cookie_list,
-+    const net::CookieAccessResultList& /* excluded_cookies */) {
-+  std::vector<net::CanonicalCookie> cookies;
-+  for (const auto& with_access : cookie_list) {
-+    const net::CanonicalCookie& cookie = with_access.cookie;
-+    if (!MatchesFilters(cookie)) {
-+      continue;
-+    }
-+    if (!ExtensionCanAccessUrl(extension(), CookieOriginUrl(cookie))) {
-+      continue;
-+    }
-+    cookies.push_back(cookie);
-+  }
-+  RespondWithCookies(cookies);
-+}
-+
-+void CookiesGetAllFunction::OnGotAllCookies(
-+    const net::CookieList& cookie_list) {
-+  std::vector<net::CanonicalCookie> cookies;
-+  for (const auto& cookie : cookie_list) {
-+    if (!MatchesFilters(cookie)) {
-+      continue;
-+    }
-+    if (!ExtensionCanAccessUrl(extension(), CookieOriginUrl(cookie))) {
-+      continue;
-+    }
-+    cookies.push_back(cookie);
-+  }
-+  RespondWithCookies(cookies);
-+}
-+
-+void CookiesGetAllFunction::RespondWithCookies(
-+    const std::vector<net::CanonicalCookie>& cookies) {
-+  std::vector<api::cookies::Cookie> result;
-+  result.reserve(cookies.size());
-+  for (const auto& cookie : cookies) {
-+    result.push_back(CookieToApiCookie(cookie));
-+  }
-+  Respond(ArgumentList(api::cookies::GetAll::Results::Create(result)));
-+  Release();
-+}
-+
-+// ---------------------------------------------------------------------------
-+// cookies.set
-+// ---------------------------------------------------------------------------
-+
-+CookiesSetFunction::CookiesSetFunction() = default;
-+CookiesSetFunction::~CookiesSetFunction() = default;
-+
-+ExtensionFunction::ResponseAction CookiesSetFunction::Run() {
-+  std::optional<api::cookies::Set::Params> params =
-+      api::cookies::Set::Params::Create(args());
-+  EXTENSION_FUNCTION_VALIDATE(params);
-+
-+  const auto& details = params->details;
-+  if (details.store_id && !IsKnownStoreId(*details.store_id)) {
-+    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
-+        kStoreIdNotFound, *details.store_id)));
-+  }
-+  url_ = GURL(details.url);
-+  if (!url_.is_valid()) {
-+    return RespondNow(Error(
-+        ErrorUtils::FormatErrorMessage(kInvalidUrl, details.url)));
-+  }
-+  if (!ExtensionCanAccessUrl(extension(), url_)) {
-+    return RespondNow(Error(CannotAccessError(url_)));
-+  }
-+
-+  const std::string name = details.name.value_or("");
-+  const std::string value = details.value.value_or("");
-+  const std::string domain = details.domain.value_or(std::string());
-+  std::string path = details.path.value_or(std::string());
-+  if (path.empty() || path[0] != '/') {
-+    path = "/";
-+  }
-+  net::CookieSameSite same_site = net::CookieSameSite::LAX_MODE;
-+  switch (details.same_site) {
-+    case api::cookies::SameSiteStatus::kNone:
-+      // Field absent: keep Chrome's default for extension-set cookies.
-+      same_site = net::CookieSameSite::LAX_MODE;
-+      break;
-+    case api::cookies::SameSiteStatus::kNoRestriction:
-+      same_site = net::CookieSameSite::NO_RESTRICTION;
-+      break;
-+    case api::cookies::SameSiteStatus::kLax:
-+      same_site = net::CookieSameSite::LAX_MODE;
-+      break;
-+    case api::cookies::SameSiteStatus::kStrict:
-+      same_site = net::CookieSameSite::STRICT_MODE;
-+      break;
-+    case api::cookies::SameSiteStatus::kUnspecified:
-+      same_site = net::CookieSameSite::UNSPECIFIED;
-+      break;
-+  }
-+  const base::Time now = base::Time::Now();
-+  base::Time expiration;
-+  if (details.expiration_date) {
-+    expiration =
-+        base::Time::FromSecondsSinceUnixEpoch(*details.expiration_date);
-+  }
-+
-+  net::CookieInclusionStatus status;
-+  std::unique_ptr<net::CanonicalCookie> cookie =
-+      net::CanonicalCookie::CreateSanitizedCookie(
-+          url_, name, value, domain, path, now, expiration, now,
-+          details.secure.value_or(false), details.http_only.value_or(false),
-+          same_site, net::COOKIE_PRIORITY_DEFAULT,
-+          /*partition_key=*/std::nullopt, &status);
-+  if (!cookie) {
-+    const std::string debug = status.GetDebugString();
-+    return RespondNow(Error(debug.empty() ? "Failed to set cookie." : debug));
-+  }
-+
-+  network::mojom::CookieManager* manager = GetCookieManager(browser_context());
-+  if (!manager) {
-+    return RespondNow(Error(kNoCookieStore));
-+  }
-+  cookie_manager_ = manager;
-+  name_ = name;
-+
-+  cookie_manager_->SetCanonicalCookie(
-+      *cookie, url_, net::CookieOptions::MakeAllInclusive(),
-+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-+          base::BindOnce(&CookiesSetFunction::OnCookieSet,
-+                         weak_factory_.GetWeakPtr()),
-+          net::CookieAccessResult()));
-+  // The dispatcher drops its reference once Run() returns; keep this object
-+  // alive until the async callback responds, then balance with Release().
-+  AddRef();
-+  return RespondLater();
-+}
-+
-+void CookiesSetFunction::OnCookieSet(net::CookieAccessResult result) {
-+  if (!result.status.IsInclude()) {
-+    const std::string debug = result.status.GetDebugString();
-+    Respond(Error(debug.empty() ? "Failed to set cookie." : debug));
-+    return;
-+  }
-+  // Report the cookie as actually stored; Chrome re-reads it so that
-+  // normalization performed by the cookie store is reflected.
-+  net::CookieOptions options;
-+  options.set_include_httponly();
-+  options.set_same_site_cookie_context(
-+      net::CookieOptions::SameSiteCookieContext::MakeInclusive());
-+  options.set_do_not_update_access_time();
-+  cookie_manager_->GetCookieList(
-+      url_, options, net::CookiePartitionKeyCollection::ContainsAll(),
-+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-+          base::BindOnce(&CookiesSetFunction::OnGotCookieAfterSet,
-+                         weak_factory_.GetWeakPtr()),
-+          net::CookieAccessResultList(), net::CookieAccessResultList()));
-+}
-+
-+void CookiesSetFunction::OnGotCookieAfterSet(
-+    const net::CookieAccessResultList& cookie_list,
-+    const net::CookieAccessResultList& /* excluded_cookies */) {
-+  // Match by name: GetCookieList returns every cookie for the url, so
-+  // front() may be an unrelated cookie already present on that host.
-+  for (const auto& with_access : cookie_list) {
-+    if (with_access.cookie.Name() != name_) {
-+      continue;
-+    }
-+    Respond(ArgumentList(api::cookies::Set::Results::Create(
-+        CookieToApiCookie(with_access.cookie))));
-+    Release();
-+    return;
-+  }
-+  Respond(NoArguments());
-+  Release();
-+}
-+
-+// ---------------------------------------------------------------------------
-+// cookies.remove
-+// ---------------------------------------------------------------------------
-+
-+CookiesRemoveFunction::CookiesRemoveFunction() = default;
-+CookiesRemoveFunction::~CookiesRemoveFunction() = default;
-+
-+ExtensionFunction::ResponseAction CookiesRemoveFunction::Run() {
-+  std::optional<api::cookies::Remove::Params> params =
-+      api::cookies::Remove::Params::Create(args());
-+  EXTENSION_FUNCTION_VALIDATE(params);
-+
-+  const api::cookies::CookieDetails& details = params->details;
-+  if (details.store_id && !IsKnownStoreId(*details.store_id)) {
-+    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
-+        kStoreIdNotFound, *details.store_id)));
-+  }
-+  url_ = GURL(details.url);
-+  if (!url_.is_valid()) {
-+    return RespondNow(Error(
-+        ErrorUtils::FormatErrorMessage(kInvalidUrl, details.url)));
-+  }
-+  if (!ExtensionCanAccessUrl(extension(), url_)) {
-+    return RespondNow(Error(CannotAccessError(url_)));
-+  }
-+  if (details.name.empty()) {
-+    return RespondNow(Error(kMissingName));
-+  }
-+  name_ = details.name;
-+
-+  network::mojom::CookieManager* manager = GetCookieManager(browser_context());
-+  if (!manager) {
-+    return RespondNow(Error(kNoCookieStore));
-+  }
-+  cookie_manager_ = manager;
-+
-+  auto filter = network::mojom::CookieDeletionFilter::New();
-+  filter->url = url_;
-+  filter->cookie_name = name_;
-+  cookie_manager_->DeleteCookies(std::move(filter),
-+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-+          base::BindOnce(&CookiesRemoveFunction::OnCookieRemoved,
-+                         weak_factory_.GetWeakPtr()),
-+          0u));
-+  // The dispatcher drops its reference once Run() returns; keep this object
-+  // alive until the async callback responds, then balance with Release().
-+  AddRef();
-+  return RespondLater();
-+}
-+
-+void CookiesRemoveFunction::OnCookieRemoved(uint32_t num_deleted) {
-+  if (num_deleted == 0) {
-+    // Nothing matched: Chrome responds with no arguments.
-+    Respond(NoArguments());
-+    Release();
-+    return;
-+  }
-+  api::cookies::Remove::Results::Details details;
-+  details.url = url_.spec();
-+  details.name = name_;
-+  details.store_id = kElectronCookieStoreId;
-+  Respond(ArgumentList(api::cookies::Remove::Results::Create(details)));
-+  Release();
-+}
-+
-+// ---------------------------------------------------------------------------
-+// cookies.getAllCookieStores
-+// ---------------------------------------------------------------------------
-+
-+ExtensionFunction::ResponseAction CookiesGetAllCookieStoresFunction::Run() {
-+  // A single cookie store per session: this build has no multi-profile or
-+  // container stores. `tabIds` is left empty; the store is still reported so
-+  // extensions that map tab -> store keep working.
-+  api::cookies::CookieStore store;
-+  store.id = kElectronCookieStoreId;
-+  std::vector<api::cookies::CookieStore> stores;
-+  stores.push_back(std::move(store));
-+  return RespondNow(ArgumentList(
-+      api::cookies::GetAllCookieStores::Results::Create(stores)));
-+}
-+
-+// ---------------------------------------------------------------------------
-+// cookies.getPartitionKey
-+// ---------------------------------------------------------------------------
-+
-+ExtensionFunction::ResponseAction CookiesGetPartitionKeyFunction::Run() {
-+  std::optional<api::cookies::GetPartitionKey::Params> params =
-+      api::cookies::GetPartitionKey::Params::Create(args());
-+  EXTENSION_FUNCTION_VALIDATE(params);
-+
-+  // Unpartitioned cookies have no top-level site, which is what this build
-+  // serves.
-+  api::cookies::GetPartitionKey::Results::Details details;
-+  details.partition_key = api::cookies::CookiePartitionKey();
-+  return RespondNow(ArgumentList(
-+      api::cookies::GetPartitionKey::Results::Create(details)));
-+}
-+
-+// ---------------------------------------------------------------------------
-+// cookies.onChanged
-+// ---------------------------------------------------------------------------
-+
-+CookiesEventRouter::CookiesEventRouter(content::BrowserContext* context)
-+    : context_(context) {
-+  if (network::mojom::CookieManager* manager = GetCookieManager(context)) {
-+    manager->AddGlobalChangeListener(receiver_.BindNewPipeAndPassRemote());
-+    receiver_.set_disconnect_handler(
-+        base::BindOnce(&CookiesEventRouter::OnConnectionError,
-+                       weak_factory_.GetWeakPtr()));
-+  }
-+}
-+
-+CookiesEventRouter::~CookiesEventRouter() = default;
-+
-+void CookiesEventRouter::OnConnectionError() {
-+  receiver_.reset();
-+}
-+
-+void CookiesEventRouter::OnCookieChange(const net::CookieChangeInfo& change) {
-+  auto* router = EventRouter::Get(context_);
-+  auto* registry = ExtensionRegistry::Get(context_);
-+  if (!router || !registry) {
-+    return;
-+  }
-+  const net::CanonicalCookie& cookie = change.cookie;
-+  const GURL url = CookieOriginUrl(cookie);
-+  if (!url.is_valid()) {
-+    return;
-+  }
-+
-+  api::cookies::OnChanged::ChangeInfo change_info;
-+  change_info.removed = change.cause != net::CookieChangeCause::INSERTED;
-+  change_info.cookie = CookieToApiCookie(cookie);
-+  switch (change.cause) {
-+    case net::CookieChangeCause::EXPLICIT:
-+      change_info.cause = api::cookies::OnChangedCause::kExplicit;
-+      break;
-+    case net::CookieChangeCause::OVERWRITE:
-+      change_info.cause = api::cookies::OnChangedCause::kOverwrite;
-+      break;
-+    case net::CookieChangeCause::EXPIRED:
-+      change_info.cause = api::cookies::OnChangedCause::kExpired;
-+      break;
-+    case net::CookieChangeCause::EVICTED:
-+      change_info.cause = api::cookies::OnChangedCause::kEvicted;
-+      break;
-+    case net::CookieChangeCause::EXPIRED_OVERWRITE:
-+      change_info.cause = api::cookies::OnChangedCause::kExpiredOverwrite;
-+      break;
-+    default:
-+      change_info.cause = api::cookies::OnChangedCause::kExplicit;
-+      break;
-+  }
-+
-+  base::ListValue args;
-+  args.Append(change_info.ToValue());
-+
-+  for (const auto& extension : registry->enabled_extensions()) {
-+    const auto* permissions = extension->permissions_data();
-+    if (!permissions->HasAPIPermission(mojom::APIPermissionID::kCookie) ||
-+        !permissions->CanAccessPage(url, -1, nullptr)) {
-+      continue;
-+    }
-+    auto event = std::make_unique<Event>(
-+        events::COOKIES_ON_CHANGED, "cookies.onChanged", args.Clone(),
-+        context_);
-+    router->DispatchEventToExtension(extension->id(), std::move(event));
-+  }
-+}
-+
-+void EnsureCookiesEventRouter(content::BrowserContext* context) {
-+  if (context->GetUserData(kExtensionCookiesRouterKey)) {
-+    return;
-+  }
-+  context->SetUserData(kExtensionCookiesRouterKey,
-+                       std::make_unique<CookiesEventRouter>(context));
-+}
-+
-+}  // namespace extensions
-+
-+
-+
-+
-+
-+
-+
-+
-+
-+
-+
-diff --git a/shell/browser/extensions/api/cookies/cookies_api.h b/shell/browser/extensions/api/cookies/cookies_api.h
-new file mode 100644
-index 0000000000..3514c2f46d
---- /dev/null
-+++ b/shell/browser/extensions/api/cookies/cookies_api.h
-@@ -0,0 +1,202 @@
-+// Copyright (c) 2026 Anthropic PBC
-+// Use of this source code is governed by the MIT license that can be
-+// found in the LICENSE file.
-+
-+#ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COOKIES_COOKIES_API_H_
-+#define ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COOKIES_COOKIES_API_H_
-+
-+#include <optional>
-+#include <string>
-+#include <vector>
-+
-+#include "base/memory/raw_ptr.h"
-+#include "base/memory/weak_ptr.h"
-+#include "base/supports_user_data.h"
-+#include "extensions/browser/extension_function.h"
-+#include "mojo/public/cpp/bindings/receiver.h"
-+#include "mojo/public/cpp/bindings/remote.h"
-+#include "net/cookies/canonical_cookie.h"
-+#include "services/network/public/mojom/cookie_manager.mojom.h"
-+// Generated from //electron/shell/common/extensions/api/cookies.json into
-+// gen/electron/shell/common/extensions/api/cookies.h. `-Igen` plus `-I../..`
-+// is how every other Electron target reaches it.
-+#include "electron/shell/common/extensions/api/cookies.h"
-+#include "url/gurl.h"
-+
-+namespace content {
-+class BrowserContext;
-+}  // namespace content
-+
-+namespace extensions {
-+
-+// The cookie store id used by every cookie store this build exposes. Chrome's
-+// per-profile / container store ids have no analogue here: an Electron session
-+// is the cookie store.
-+inline constexpr char kElectronCookieStoreId[] = "0";
-+
-+// Serializes a canonical cookie into the generated `cookies.Cookie` type.
-+api::cookies::Cookie CookieToApiCookie(const net::CanonicalCookie& cookie);
-+
-+// chrome.cookies.get()
-+class CookiesGetFunction : public ExtensionFunction {
-+ public:
-+  DECLARE_EXTENSION_FUNCTION("cookies.get", COOKIES_GET)
-+
-+  CookiesGetFunction();
-+
-+ protected:
-+  ~CookiesGetFunction() override;
-+
-+  // ExtensionFunction:
-+  ResponseAction Run() override;
-+
-+ private:
-+  void OnGotCookieList(const net::CookieAccessResultList& cookie_list,
-+                       const net::CookieAccessResultList& excluded_cookies);
-+  void OnCookieManagerDisconnected();
-+
-+  GURL url_;
-+  std::optional<std::string> name_;
-+  // Raw pointer into the session's StoragePartition, exactly as Electron's own
-+  // session.cookies implementation uses it. The CookieManager outlives this
-+  // ExtensionFunction because it belongs to the BrowserContext.
-+  raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
-+  base::WeakPtrFactory<CookiesGetFunction> weak_factory_{this};
-+};
-+
-+// chrome.cookies.getAll()
-+class CookiesGetAllFunction : public ExtensionFunction {
-+ public:
-+  DECLARE_EXTENSION_FUNCTION("cookies.getAll", COOKIES_GETALL)
-+
-+  CookiesGetAllFunction();
-+
-+ protected:
-+  ~CookiesGetAllFunction() override;
-+
-+  // ExtensionFunction:
-+  ResponseAction Run() override;
-+
-+ private:
-+  void OnGotAllCookies(const net::CookieList& cookie_list);
-+  void OnGotCookieList(const net::CookieAccessResultList& cookie_list,
-+                       const net::CookieAccessResultList& excluded_cookies);
-+  void OnTimerProbeRespond();
-+  void RespondWithCookies(const std::vector<net::CanonicalCookie>& cookies);
-+
-+  bool MatchesFilters(const net::CanonicalCookie& cookie) const;
-+
-+  std::optional<std::string> url_;
-+  std::optional<std::string> name_;
-+  std::optional<std::string> domain_;
-+  std::optional<std::string> path_;
-+  std::optional<bool> secure_;
-+  std::optional<bool> session_;
-+  raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
-+  base::WeakPtrFactory<CookiesGetAllFunction> weak_factory_{this};
-+};
-+
-+// chrome.cookies.set()
-+class CookiesSetFunction : public ExtensionFunction {
-+ public:
-+  DECLARE_EXTENSION_FUNCTION("cookies.set", COOKIES_SET)
-+
-+  CookiesSetFunction();
-+
-+ protected:
-+  ~CookiesSetFunction() override;
-+
-+  // ExtensionFunction:
-+  ResponseAction Run() override;
-+
-+ private:
-+  void OnCookieSet(net::CookieAccessResult result);
-+  void OnGotCookieAfterSet(const net::CookieAccessResultList& cookie_list,
-+                           const net::CookieAccessResultList& excluded_cookies);
-+  void OnCookieManagerDisconnected();
-+
-+  GURL url_;
-+  std::string name_;
-+  std::u16string error_;
-+  raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
-+  base::WeakPtrFactory<CookiesSetFunction> weak_factory_{this};
-+};
-+
-+// chrome.cookies.remove()
-+class CookiesRemoveFunction : public ExtensionFunction {
-+ public:
-+  DECLARE_EXTENSION_FUNCTION("cookies.remove", COOKIES_REMOVE)
-+
-+  CookiesRemoveFunction();
-+
-+ protected:
-+  ~CookiesRemoveFunction() override;
-+
-+  // ExtensionFunction:
-+  ResponseAction Run() override;
-+
-+ private:
-+  void OnCookieRemoved(uint32_t num_deleted);
-+  void OnCookieManagerDisconnected();
-+
-+  GURL url_;
-+  std::string name_;
-+  raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
-+  base::WeakPtrFactory<CookiesRemoveFunction> weak_factory_{this};
-+};
-+
-+// chrome.cookies.getAllCookieStores()
-+class CookiesGetAllCookieStoresFunction : public ExtensionFunction {
-+ public:
-+  DECLARE_EXTENSION_FUNCTION("cookies.getAllCookieStores",
-+                             COOKIES_GETALLCOOKIESTORES)
-+
-+ protected:
-+  ~CookiesGetAllCookieStoresFunction() override = default;
-+
-+  // ExtensionFunction:
-+  ResponseAction Run() override;
-+};
-+
-+// chrome.cookies.getPartitionKey()
-+class CookiesGetPartitionKeyFunction : public ExtensionFunction {
-+ public:
-+  DECLARE_EXTENSION_FUNCTION("cookies.getPartitionKey", COOKIES_GETPARTITIONKEY)
-+
-+ protected:
-+  ~CookiesGetPartitionKeyFunction() override = default;
-+
-+  // ExtensionFunction:
-+  ResponseAction Run() override;
-+};
-+
-+// chrome.cookies.onChanged
-+//
-+// One global change listener per browser context, using the same
-+// CookieManager::AddGlobalChangeListener primitive Chrome uses. Inherits
-+// SupportsUserData::Data so it can be owned by the BrowserContext.
-+class CookiesEventRouter : public base::SupportsUserData::Data,
-+                           public network::mojom::CookieChangeListener {
-+ public:
-+  explicit CookiesEventRouter(content::BrowserContext* context);
-+  ~CookiesEventRouter() override;
-+
-+  // network::mojom::CookieChangeListener:
-+  void OnCookieChange(const net::CookieChangeInfo& change) override;
-+
-+ private:
-+  void OnConnectionError();
-+
-+  const raw_ptr<content::BrowserContext> context_;
-+  mojo::Receiver<network::mojom::CookieChangeListener> receiver_{this};
-+  base::WeakPtrFactory<CookiesEventRouter> weak_factory_{this};
-+};
-+
-+// Creates (once per browser context) the object that relays cookie changes to
-+// extension `cookies.onChanged` listeners.
-+void EnsureCookiesEventRouter(content::BrowserContext* context);
-+
-+}  // namespace extensions
-+
-+#endif  // ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COOKIES_COOKIES_API_H_
-+
+ }  // namespace extensions
 diff --git a/shell/common/extensions/api/cookies.json b/shell/common/extensions/api/cookies.json
 new file mode 100644
-index 0000000000..27d9d56851
 --- /dev/null
 +++ b/shell/common/extensions/api/cookies.json
 @@ -0,0 +1,237 @@
@@ -1214,3 +448,1063 @@ index 0000000000..27d9d56851
 +    ]
 +  }
 +]
+diff --git a/shell/browser/extensions/api/cookies/cookies_api.h b/shell/browser/extensions/api/cookies/cookies_api.h
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/cookies/cookies_api.h
+@@ -0,0 +1,208 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COOKIES_COOKIES_API_H_
++#define ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COOKIES_COOKIES_API_H_
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/supports_user_data.h"
++#include "extensions/browser/extension_function.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "net/cookies/canonical_cookie.h"
++#include "net/cookies/cookie_partition_key.h"
++#include "net/cookies/cookie_partition_key_collection.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
++// Generated from //electron/shell/common/extensions/api/cookies.json into
++// gen/electron/shell/common/extensions/api/cookies.h. `-Igen` plus `-I../..`
++// is how every other Electron target reaches it.
++#include "electron/shell/common/extensions/api/cookies.h"
++#include "url/gurl.h"
++
++namespace content {
++class BrowserContext;
++}  // namespace content
++
++namespace extensions {
++
++// The cookie store id used by every cookie store this build exposes. Chrome's
++// per-profile / container store ids have no analogue here: an Electron session
++// is the cookie store.
++inline constexpr char kElectronCookieStoreId[] = "0";
++
++// Serializes a canonical cookie into the generated `cookies.Cookie` type.
++api::cookies::Cookie CookieToApiCookie(const net::CanonicalCookie& cookie);
++
++// chrome.cookies.get()
++class CookiesGetFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("cookies.get", COOKIES_GET)
++
++  CookiesGetFunction();
++
++ protected:
++  ~CookiesGetFunction() override;
++
++  // ExtensionFunction:
++  ResponseAction Run() override;
++
++ private:
++  void OnGotCookieList(const net::CookieAccessResultList& cookie_list,
++                       const net::CookieAccessResultList& excluded_cookies);
++  void OnCookieManagerDisconnected();
++
++  GURL url_;
++  std::optional<std::string> name_;
++  // Raw pointer into the session's StoragePartition, exactly as Electron's own
++  // session.cookies implementation uses it. The CookieManager outlives this
++  // ExtensionFunction because it belongs to the BrowserContext.
++  net::CookiePartitionKeyCollection partition_key_collection_;
++  raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
++  base::WeakPtrFactory<CookiesGetFunction> weak_factory_{this};
++};
++
++// chrome.cookies.getAll()
++class CookiesGetAllFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("cookies.getAll", COOKIES_GETALL)
++
++  CookiesGetAllFunction();
++
++ protected:
++  ~CookiesGetAllFunction() override;
++
++  // ExtensionFunction:
++  ResponseAction Run() override;
++
++ private:
++  void OnGotAllCookies(const net::CookieList& cookie_list);
++  void OnGotCookieList(const net::CookieAccessResultList& cookie_list,
++                       const net::CookieAccessResultList& excluded_cookies);
++  void OnTimerProbeRespond();
++  void RespondWithCookies(const std::vector<net::CanonicalCookie>& cookies);
++
++  bool MatchesFilters(const net::CanonicalCookie& cookie) const;
++
++  std::optional<std::string> url_;
++  std::optional<std::string> name_;
++  std::optional<std::string> domain_;
++  std::optional<std::string> path_;
++  std::optional<bool> secure_;
++  std::optional<bool> session_;
++  net::CookiePartitionKeyCollection partition_key_collection_;
++  raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
++  base::WeakPtrFactory<CookiesGetAllFunction> weak_factory_{this};
++};
++
++// chrome.cookies.set()
++class CookiesSetFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("cookies.set", COOKIES_SET)
++
++  CookiesSetFunction();
++
++ protected:
++  ~CookiesSetFunction() override;
++
++  // ExtensionFunction:
++  ResponseAction Run() override;
++
++ private:
++  void OnCookieSet(net::CookieAccessResult result);
++  void OnGotCookieAfterSet(const net::CookieAccessResultList& cookie_list,
++                           const net::CookieAccessResultList& excluded_cookies);
++  void OnCookieManagerDisconnected();
++
++  GURL url_;
++  std::string name_;
++  std::optional<net::CookiePartitionKey> cookie_partition_key_;
++  net::CookiePartitionKeyCollection readback_partition_key_collection_;
++  std::u16string error_;
++  raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
++  base::WeakPtrFactory<CookiesSetFunction> weak_factory_{this};
++};
++
++// chrome.cookies.remove()
++class CookiesRemoveFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("cookies.remove", COOKIES_REMOVE)
++
++  CookiesRemoveFunction();
++
++ protected:
++  ~CookiesRemoveFunction() override;
++
++  // ExtensionFunction:
++  ResponseAction Run() override;
++
++ private:
++  void OnCookieRemoved(uint32_t num_deleted);
++  void OnCookieManagerDisconnected();
++
++  GURL url_;
++  std::string name_;
++  raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
++  base::WeakPtrFactory<CookiesRemoveFunction> weak_factory_{this};
++};
++
++// chrome.cookies.getAllCookieStores()
++class CookiesGetAllCookieStoresFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("cookies.getAllCookieStores",
++                             COOKIES_GETALLCOOKIESTORES)
++
++ protected:
++  ~CookiesGetAllCookieStoresFunction() override = default;
++
++  // ExtensionFunction:
++  ResponseAction Run() override;
++};
++
++// chrome.cookies.getPartitionKey()
++class CookiesGetPartitionKeyFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("cookies.getPartitionKey", COOKIES_GETPARTITIONKEY)
++
++ protected:
++  ~CookiesGetPartitionKeyFunction() override = default;
++
++  // ExtensionFunction:
++  ResponseAction Run() override;
++};
++
++// chrome.cookies.onChanged
++//
++// One global change listener per browser context, using the same
++// CookieManager::AddGlobalChangeListener primitive Chrome uses. Inherits
++// SupportsUserData::Data so it can be owned by the BrowserContext.
++class CookiesEventRouter : public base::SupportsUserData::Data,
++                           public network::mojom::CookieChangeListener {
++ public:
++  explicit CookiesEventRouter(content::BrowserContext* context);
++  ~CookiesEventRouter() override;
++
++  // network::mojom::CookieChangeListener:
++  void OnCookieChange(const net::CookieChangeInfo& change) override;
++
++ private:
++  void OnConnectionError();
++
++  const raw_ptr<content::BrowserContext> context_;
++  mojo::Receiver<network::mojom::CookieChangeListener> receiver_{this};
++  base::WeakPtrFactory<CookiesEventRouter> weak_factory_{this};
++};
++
++// Creates (once per browser context) the object that relays cookie changes to
++// extension `cookies.onChanged` listeners.
++void EnsureCookiesEventRouter(content::BrowserContext* context);
++
++}  // namespace extensions
++
++#endif  // ELECTRON_SHELL_BROWSER_EXTENSIONS_API_COOKIES_COOKIES_API_H_
++
+diff --git a/shell/browser/extensions/api/cookies/cookies_api.cc b/shell/browser/extensions/api/cookies/cookies_api.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/cookies/cookies_api.cc
+@@ -0,0 +1,842 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/extensions/api/cookies/cookies_api.h"
++
++#include <expected>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/time/time.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_api_frame_id_map.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/common/error_utils.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/permissions/permissions_data.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "net/cookies/cookie_constants.h"
++#include "net/cookies/cookie_partition_key.h"
++#include "net/cookies/cookie_partition_key_collection.h"
++#include "net/cookies/cookie_util.h"
++#include "shell/browser/extensions/electron_extension_tab_util.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "url/url_constants.h"
++
++namespace extensions {
++
++namespace {
++
++constexpr char kStoreIdNotFound[] = "No cookie store exists with the ID '*'.";
++constexpr char kNoCookieStore[] = "No cookie store is available.";
++constexpr char kInvalidUrl[] = "Invalid url: *";
++constexpr char kMissingName[] = "Cookie name is required.";
++constexpr char kCannotAccessUrl[] =
++    "Cannot access \"*\" at origin \"*\".";
++
++constexpr char kExtensionCookiesRouterKey[] =
++    "electron.extension_cookies_router";
++
++network::mojom::CookieManager* GetCookieManager(
++    content::BrowserContext* context) {
++  auto* partition = context->GetDefaultStoragePartition();
++  return partition ? partition->GetCookieManagerForBrowserProcess() : nullptr;
++}
++
++bool IsKnownStoreId(const std::string& id) {
++  return id == kElectronCookieStoreId;
++}
++
++api::cookies::SameSiteStatus SameSiteToApi(net::CookieSameSite same_site) {
++  switch (same_site) {
++    case net::CookieSameSite::NO_RESTRICTION:
++      return api::cookies::SameSiteStatus::kNoRestriction;
++    case net::CookieSameSite::LAX_MODE:
++      return api::cookies::SameSiteStatus::kLax;
++    case net::CookieSameSite::STRICT_MODE:
++      return api::cookies::SameSiteStatus::kStrict;
++    case net::CookieSameSite::UNSPECIFIED:
++      return api::cookies::SameSiteStatus::kUnspecified;
++  }
++  return api::cookies::SameSiteStatus::kUnspecified;
++}
++
++// The url a cookie belongs to, used for the host-permission gate and for
++// `cookies.onChanged` filtering. Chrome applies the same check in
++// AppendCookieToVectorIfMatchAndHasHostPermission().
++GURL CookieOriginUrl(const net::CanonicalCookie& cookie) {
++  GURL url(net::cookie_util::CookieOriginToURL(cookie.Domain(),
++                                               cookie.SecureAttribute()));
++  if (!url.is_valid()) {
++    url = GURL("http://" + cookie.Domain() + cookie.Path());
++  }
++  return url;
++}
++
++bool ExtensionCanAccessUrl(const Extension* extension, const GURL& url) {
++  return extension->permissions_data()->CanAccessPage(url, -1, nullptr);
++}
++
++// Mirrors Chrome's
++// cookies_helpers::CookiePartitionKeyCollectionFromApiPartitionKey():
++// an omitted partitionKey yields an EMPTY collection, and an empty collection
++// matches *only unpartitioned* cookies. Using ContainsAll() here instead would
++// hand extensions partitioned cookies they never asked for.
++net::CookiePartitionKeyCollection CookiePartitionKeyCollectionFromApi(
++    const std::optional<api::cookies::CookiePartitionKey>& partition_key) {
++  if (!partition_key) {
++    return net::CookiePartitionKeyCollection();
++  }
++  if (!partition_key->top_level_site) {
++    return net::CookiePartitionKeyCollection::ContainsAll();
++  }
++  if (partition_key->top_level_site->empty()) {
++    return net::CookiePartitionKeyCollection();
++  }
++  if (!partition_key->has_cross_site_ancestor) {
++    return net::CookiePartitionKeyCollection::MatchesSite(
++        net::SchemefulSite(GURL(*partition_key->top_level_site)));
++  }
++  base::expected<net::CookiePartitionKey, std::string> key =
++      net::CookiePartitionKey::FromUntrustedInput(
++          *partition_key->top_level_site,
++          *partition_key->has_cross_site_ancestor);
++  if (!key.has_value()) {
++    return net::CookiePartitionKeyCollection();
++  }
++  return net::CookiePartitionKeyCollection(std::move(key).value());
++}
++
++// Mirrors Chrome's cookies_helpers::CookieMatchesPartitionKeyCollection().
++// CookieMonster::GetCookieList() always returns unpartitioned cookies, so the
++// extension layer has to narrow the result itself.
++bool CookieMatchesPartitionKeyCollection(
++    const net::CookiePartitionKeyCollection& collection,
++    const net::CanonicalCookie& cookie) {
++  if (collection.ContainsAllKeys()) {
++    return true;
++  }
++  const std::optional<net::CookiePartitionKey> key = cookie.PartitionKey();
++  return (!key && collection.IsEmpty()) ||
++         (key && collection.Contains(*key));
++}
++
++// Builds the single partition key to store a cookie under, or nullopt for an
++// unpartitioned cookie.
++std::optional<net::CookiePartitionKey> CookiePartitionKeyFromApi(
++    const std::optional<api::cookies::CookiePartitionKey>& partition_key) {
++  if (!partition_key || !partition_key->top_level_site ||
++      partition_key->top_level_site->empty()) {
++    return std::nullopt;
++  }
++  base::expected<net::CookiePartitionKey, std::string> key =
++      net::CookiePartitionKey::FromUntrustedInput(
++          *partition_key->top_level_site,
++          partition_key->has_cross_site_ancestor.value_or(false));
++  if (!key.has_value()) {
++    return std::nullopt;
++  }
++  return std::move(key).value();
++}
++
++std::string CannotAccessError(const GURL& url) {
++  const GURL origin_url(
++      net::cookie_util::CookieOriginToURL(url.host(),
++                                          url.SchemeIs(url::kHttpsScheme)));
++  return ErrorUtils::FormatErrorMessage(
++      kCannotAccessUrl, origin_url.is_valid() ? origin_url.spec() : url.spec(),
++      url.DeprecatedGetOriginAsURL().spec());
++}
++
++}  // namespace
++
++api::cookies::Cookie CookieToApiCookie(const net::CanonicalCookie& cookie) {
++  api::cookies::Cookie result;
++  result.name = cookie.Name();
++  result.value = cookie.Value();
++  result.domain = cookie.Domain();
++  result.host_only = net::cookie_util::DomainIsHostOnly(cookie.Domain());
++  result.path = cookie.Path();
++  result.secure = cookie.SecureAttribute();
++  result.http_only = cookie.IsHttpOnly();
++  result.same_site = SameSiteToApi(cookie.SameSite());
++  result.session = !cookie.IsPersistent();
++  result.store_id = kElectronCookieStoreId;
++  if (cookie.IsPersistent()) {
++    result.expiration_date = cookie.ExpiryDate().InSecondsFSinceUnixEpoch();
++  }
++  // Report the real partition key. This build keeps CHIPS partitioned cookies
++  // in the same CookieMonster (the app's cross-site cookie shim writes them),
++  // and cookie reads use CookiePartitionKeyCollection::ContainsAll(), so
++  // returned cookies may well be partitioned. Omitting the key would present
++  // them as unpartitioned cookies of the same name, which is both wrong and
++  // dangerous: an extension that re-set such a cookie would silently downgrade
++  // it to an unpartitioned one.
++  if (cookie.PartitionKey().has_value()) {
++    base::expected<net::CookiePartitionKey::SerializedCookiePartitionKey,
++                   std::string>
++        serialized = net::CookiePartitionKey::Serialize(*cookie.PartitionKey());
++    if (serialized.has_value()) {
++      api::cookies::CookiePartitionKey key;
++      key.top_level_site = serialized->TopLevelSite();
++      key.has_cross_site_ancestor = serialized->has_cross_site_ancestor();
++      result.partition_key = std::move(key);
++    }
++  }
++  return result;
++}
++
++// ---------------------------------------------------------------------------
++// cookies.get
++// ---------------------------------------------------------------------------
++
++CookiesGetFunction::CookiesGetFunction() = default;
++CookiesGetFunction::~CookiesGetFunction() = default;
++
++ExtensionFunction::ResponseAction CookiesGetFunction::Run() {
++  std::optional<api::cookies::Get::Params> params =
++      api::cookies::Get::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const api::cookies::CookieDetails& details = params->details;
++  url_ = GURL(details.url);
++  if (!url_.is_valid()) {
++    return RespondNow(Error(ErrorUtils::FormatErrorMessage(kInvalidUrl,
++                                                           details.url)));
++  }
++  if (details.store_id && !IsKnownStoreId(*details.store_id)) {
++    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++        kStoreIdNotFound, *details.store_id)));
++  }
++  if (!ExtensionCanAccessUrl(extension(), url_)) {
++    return RespondNow(Error(CannotAccessError(url_)));
++  }
++  name_ = details.name;
++
++  network::mojom::CookieManager* manager = GetCookieManager(browser_context());
++  if (!manager) {
++    return RespondNow(Error(kNoCookieStore));
++  }
++  cookie_manager_ = manager;
++
++  net::CookieOptions options;
++  options.set_include_httponly();
++  options.set_same_site_cookie_context(
++      net::CookieOptions::SameSiteCookieContext::MakeInclusive());
++  options.set_do_not_update_access_time();
++  partition_key_collection_ =
++      CookiePartitionKeyCollectionFromApi(details.partition_key);
++  cookie_manager_->GetCookieList(
++      url_, options, partition_key_collection_,
++      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++          base::BindOnce(&CookiesGetFunction::OnGotCookieList,
++                         weak_factory_.GetWeakPtr()),
++          net::CookieAccessResultList(), net::CookieAccessResultList()));
++  // The dispatcher drops its reference once Run() returns; keep this object
++  // alive until the async callback responds, then balance with Release().
++  AddRef();
++  return RespondLater();
++}
++
++void CookiesGetFunction::OnGotCookieList(
++    const net::CookieAccessResultList& cookie_list,
++    const net::CookieAccessResultList& /* excluded_cookies */) {
++  for (const auto& with_access : cookie_list) {
++    const net::CanonicalCookie& cookie = with_access.cookie;
++    if (!CookieMatchesPartitionKeyCollection(partition_key_collection_,
++                                             cookie)) {
++      continue;
++    }
++    if (name_ && cookie.Name() != *name_) {
++      continue;
++    }
++    if (!ExtensionCanAccessUrl(extension(), CookieOriginUrl(cookie))) {
++      continue;
++    }
++    Respond(ArgumentList(
++        api::cookies::Get::Results::Create(CookieToApiCookie(cookie))));
++    Release();
++    return;
++  }
++  // Chrome responds with a missing (undefined) result when nothing matched.
++  Respond(NoArguments());
++  Release();
++}
++
++// ---------------------------------------------------------------------------
++// cookies.getAll
++// ---------------------------------------------------------------------------
++
++CookiesGetAllFunction::CookiesGetAllFunction() = default;
++CookiesGetAllFunction::~CookiesGetAllFunction() = default;
++
++bool CookiesGetAllFunction::MatchesFilters(
++    const net::CanonicalCookie& cookie) const {
++  if (name_ && cookie.Name() != *name_) {
++    return false;
++  }
++  if (domain_ && !cookie.IsDomainMatch(*domain_)) {
++    return false;
++  }
++  if (path_ && cookie.Path() != *path_) {
++    return false;
++  }
++  if (secure_ && cookie.SecureAttribute() != *secure_) {
++    return false;
++  }
++  if (session_ && (!cookie.IsPersistent()) != *session_) {
++    return false;
++  }
++  return true;
++}
++
++ExtensionFunction::ResponseAction CookiesGetAllFunction::Run() {
++  std::optional<api::cookies::GetAll::Params> params =
++      api::cookies::GetAll::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++  const auto& details = params->details;
++  if (details.store_id && !IsKnownStoreId(*details.store_id)) {
++    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++        kStoreIdNotFound, *details.store_id)));
++  }
++  if (details.url) {
++    GURL url(*details.url);
++    if (!url.is_valid()) {
++      return RespondNow(Error(
++          ErrorUtils::FormatErrorMessage(kInvalidUrl, *details.url)));
++    }
++    if (!ExtensionCanAccessUrl(extension(), url)) {
++      return RespondNow(Error(CannotAccessError(url)));
++    }
++    url_ = details.url;
++  }
++  name_ = details.name;
++  domain_ = details.domain;
++  path_ = details.path;
++  secure_ = details.secure;
++  session_ = details.session;
++
++  network::mojom::CookieManager* manager = GetCookieManager(browser_context());
++  if (!manager) {
++    return RespondNow(Error(kNoCookieStore));
++  }
++  cookie_manager_ = manager;
++  if (url_) {
++    net::CookieOptions options;
++    options.set_include_httponly();
++    options.set_same_site_cookie_context(
++        net::CookieOptions::SameSiteCookieContext::MakeInclusive());
++    options.set_do_not_update_access_time();
++    partition_key_collection_ =
++        CookiePartitionKeyCollectionFromApi(details.partition_key);
++    cookie_manager_->GetCookieList(
++        GURL(*url_), options, partition_key_collection_,
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            base::BindOnce(&CookiesGetAllFunction::OnGotCookieList,
++                           weak_factory_.GetWeakPtr()),
++            net::CookieAccessResultList(), net::CookieAccessResultList()));
++  } else {
++    cookie_manager_->GetAllCookies(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++        base::BindOnce(&CookiesGetAllFunction::OnGotAllCookies,
++                       weak_factory_.GetWeakPtr()),
++        net::CookieList()));
++  }
++  // The dispatcher drops its reference once Run() returns; keep this object
++  // alive until the async callback responds, then balance with Release().
++  AddRef();
++  return RespondLater();
++}
++
++void CookiesGetAllFunction::OnGotCookieList(
++    const net::CookieAccessResultList& cookie_list,
++    const net::CookieAccessResultList& /* excluded_cookies */) {
++  std::vector<net::CanonicalCookie> cookies;
++  for (const auto& with_access : cookie_list) {
++    const net::CanonicalCookie& cookie = with_access.cookie;
++    if (!CookieMatchesPartitionKeyCollection(partition_key_collection_,
++                                             cookie)) {
++      continue;
++    }
++    if (!MatchesFilters(cookie)) {
++      continue;
++    }
++    if (!ExtensionCanAccessUrl(extension(), CookieOriginUrl(cookie))) {
++      continue;
++    }
++    cookies.push_back(cookie);
++  }
++  RespondWithCookies(cookies);
++}
++
++void CookiesGetAllFunction::OnGotAllCookies(
++    const net::CookieList& cookie_list) {
++  std::vector<net::CanonicalCookie> cookies;
++  for (const auto& cookie : cookie_list) {
++    if (!CookieMatchesPartitionKeyCollection(partition_key_collection_,
++                                             cookie)) {
++      continue;
++    }
++    if (!MatchesFilters(cookie)) {
++      continue;
++    }
++    if (!ExtensionCanAccessUrl(extension(), CookieOriginUrl(cookie))) {
++      continue;
++    }
++    cookies.push_back(cookie);
++  }
++  RespondWithCookies(cookies);
++}
++
++void CookiesGetAllFunction::RespondWithCookies(
++    const std::vector<net::CanonicalCookie>& cookies) {
++  std::vector<api::cookies::Cookie> result;
++  result.reserve(cookies.size());
++  for (const auto& cookie : cookies) {
++    result.push_back(CookieToApiCookie(cookie));
++  }
++  Respond(ArgumentList(api::cookies::GetAll::Results::Create(result)));
++  Release();
++}
++
++// ---------------------------------------------------------------------------
++// cookies.set
++// ---------------------------------------------------------------------------
++
++CookiesSetFunction::CookiesSetFunction() = default;
++CookiesSetFunction::~CookiesSetFunction() = default;
++
++ExtensionFunction::ResponseAction CookiesSetFunction::Run() {
++  std::optional<api::cookies::Set::Params> params =
++      api::cookies::Set::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const auto& details = params->details;
++  if (details.store_id && !IsKnownStoreId(*details.store_id)) {
++    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++        kStoreIdNotFound, *details.store_id)));
++  }
++  url_ = GURL(details.url);
++  if (!url_.is_valid()) {
++    return RespondNow(Error(
++        ErrorUtils::FormatErrorMessage(kInvalidUrl, details.url)));
++  }
++  if (!ExtensionCanAccessUrl(extension(), url_)) {
++    return RespondNow(Error(CannotAccessError(url_)));
++  }
++
++  const std::string name = details.name.value_or("");
++  const std::string value = details.value.value_or("");
++  const std::string domain = details.domain.value_or(std::string());
++  std::string path = details.path.value_or(std::string());
++  if (path.empty() || path[0] != '/') {
++    path = "/";
++  }
++  // Chrome's default when the optional `sameSite` is omitted is "no attribute
++  // at all" (UNSPECIFIED), not SameSite=Lax. The two differ observably: the
++  // cookie round-trips as sameSite "unspecified" instead of "lax", and Lax
++  // semantics are then applied by the browser's default policy rather than
++  // being baked into the stored cookie. `kNone` is the generated enum's
++  // sentinel for "field absent", so it must map to UNSPECIFIED too.
++  net::CookieSameSite same_site = net::CookieSameSite::UNSPECIFIED;
++  switch (details.same_site) {
++    case api::cookies::SameSiteStatus::kNone:
++    case api::cookies::SameSiteStatus::kUnspecified:
++      same_site = net::CookieSameSite::UNSPECIFIED;
++      break;
++    case api::cookies::SameSiteStatus::kNoRestriction:
++      same_site = net::CookieSameSite::NO_RESTRICTION;
++      break;
++    case api::cookies::SameSiteStatus::kLax:
++      same_site = net::CookieSameSite::LAX_MODE;
++      break;
++    case api::cookies::SameSiteStatus::kStrict:
++      same_site = net::CookieSameSite::STRICT_MODE;
++      break;
++  }
++  const base::Time now = base::Time::Now();
++  base::Time expiration;
++  if (details.expiration_date) {
++    expiration =
++        base::Time::FromSecondsSinceUnixEpoch(*details.expiration_date);
++  }
++
++  // Honour partitionKey instead of silently dropping it: dropping would turn
++  // a requested partitioned cookie into an unpartitioned one, which is a
++  // security downgrade (any embedding site could then read it).
++  cookie_partition_key_ = CookiePartitionKeyFromApi(details.partition_key);
++  net::CookieInclusionStatus status;
++  std::unique_ptr<net::CanonicalCookie> cookie =
++      net::CanonicalCookie::CreateSanitizedCookie(
++          url_, name, value, domain, path, now, expiration, now,
++          details.secure.value_or(false), details.http_only.value_or(false),
++          same_site, net::COOKIE_PRIORITY_DEFAULT, cookie_partition_key_,
++          &status);
++  if (!cookie) {
++    const std::string debug = status.GetDebugString();
++    return RespondNow(Error(debug.empty() ? "Failed to set cookie." : debug));
++  }
++
++  network::mojom::CookieManager* manager = GetCookieManager(browser_context());
++  if (!manager) {
++    return RespondNow(Error(kNoCookieStore));
++  }
++  cookie_manager_ = manager;
++  name_ = name;
++
++  cookie_manager_->SetCanonicalCookie(
++      *cookie, url_, net::CookieOptions::MakeAllInclusive(),
++      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++          base::BindOnce(&CookiesSetFunction::OnCookieSet,
++                         weak_factory_.GetWeakPtr()),
++          net::CookieAccessResult()));
++  // The dispatcher drops its reference once Run() returns; keep this object
++  // alive until the async callback responds, then balance with Release().
++  AddRef();
++  return RespondLater();
++}
++
++void CookiesSetFunction::OnCookieSet(net::CookieAccessResult result) {
++  if (!result.status.IsInclude()) {
++    const std::string debug = result.status.GetDebugString();
++    Respond(Error(debug.empty() ? "Failed to set cookie." : debug));
++    return;
++  }
++  // Report the cookie as actually stored; Chrome re-reads it so that
++  // normalization performed by the cookie store is reflected.
++  net::CookieOptions options;
++  options.set_include_httponly();
++  options.set_same_site_cookie_context(
++      net::CookieOptions::SameSiteCookieContext::MakeInclusive());
++  options.set_do_not_update_access_time();
++  net::CookiePartitionKeyCollection collection;
++  if (cookie_partition_key_) {
++    collection = net::CookiePartitionKeyCollection(*cookie_partition_key_);
++  }
++  readback_partition_key_collection_ = collection;
++  cookie_manager_->GetCookieList(
++      url_, options, collection,
++      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++          base::BindOnce(&CookiesSetFunction::OnGotCookieAfterSet,
++                         weak_factory_.GetWeakPtr()),
++          net::CookieAccessResultList(), net::CookieAccessResultList()));
++}
++
++void CookiesSetFunction::OnGotCookieAfterSet(
++    const net::CookieAccessResultList& cookie_list,
++    const net::CookieAccessResultList& /* excluded_cookies */) {
++  // Match by name: GetCookieList returns every cookie for the url, so
++  // front() may be an unrelated cookie already present on that host.
++  for (const auto& with_access : cookie_list) {
++    if (with_access.cookie.Name() != name_) {
++      continue;
++    }
++    if (!CookieMatchesPartitionKeyCollection(readback_partition_key_collection_,
++                                             with_access.cookie)) {
++      continue;
++    }
++    Respond(ArgumentList(api::cookies::Set::Results::Create(
++        CookieToApiCookie(with_access.cookie))));
++    Release();
++    return;
++  }
++  Respond(NoArguments());
++  Release();
++}
++
++// ---------------------------------------------------------------------------
++// cookies.remove
++// ---------------------------------------------------------------------------
++
++CookiesRemoveFunction::CookiesRemoveFunction() = default;
++CookiesRemoveFunction::~CookiesRemoveFunction() = default;
++
++ExtensionFunction::ResponseAction CookiesRemoveFunction::Run() {
++  std::optional<api::cookies::Remove::Params> params =
++      api::cookies::Remove::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const api::cookies::CookieDetails& details = params->details;
++  if (details.store_id && !IsKnownStoreId(*details.store_id)) {
++    return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++        kStoreIdNotFound, *details.store_id)));
++  }
++  url_ = GURL(details.url);
++  if (!url_.is_valid()) {
++    return RespondNow(Error(
++        ErrorUtils::FormatErrorMessage(kInvalidUrl, details.url)));
++  }
++  if (!ExtensionCanAccessUrl(extension(), url_)) {
++    return RespondNow(Error(CannotAccessError(url_)));
++  }
++  if (details.name.empty()) {
++    return RespondNow(Error(kMissingName));
++  }
++  name_ = details.name;
++
++  network::mojom::CookieManager* manager = GetCookieManager(browser_context());
++  if (!manager) {
++    return RespondNow(Error(kNoCookieStore));
++  }
++  cookie_manager_ = manager;
++
++  auto filter = network::mojom::CookieDeletionFilter::New();
++  filter->url = url_;
++  filter->cookie_name = name_;
++  cookie_manager_->DeleteCookies(std::move(filter),
++      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++          base::BindOnce(&CookiesRemoveFunction::OnCookieRemoved,
++                         weak_factory_.GetWeakPtr()),
++          0u));
++  // The dispatcher drops its reference once Run() returns; keep this object
++  // alive until the async callback responds, then balance with Release().
++  AddRef();
++  return RespondLater();
++}
++
++void CookiesRemoveFunction::OnCookieRemoved(uint32_t num_deleted) {
++  if (num_deleted == 0) {
++    // Nothing matched: Chrome responds with no arguments.
++    Respond(NoArguments());
++    Release();
++    return;
++  }
++  api::cookies::Remove::Results::Details details;
++  details.url = url_.spec();
++  details.name = name_;
++  details.store_id = kElectronCookieStoreId;
++  Respond(ArgumentList(api::cookies::Remove::Results::Create(details)));
++  Release();
++}
++
++// ---------------------------------------------------------------------------
++// cookies.getAllCookieStores
++// ---------------------------------------------------------------------------
++
++ExtensionFunction::ResponseAction CookiesGetAllCookieStoresFunction::Run() {
++  // A single cookie store per session: this build has no multi-profile or
++  // container stores. `tabIds` is left empty; the store is still reported so
++  // extensions that map tab -> store keep working.
++  api::cookies::CookieStore store;
++  store.id = kElectronCookieStoreId;
++  std::vector<api::cookies::CookieStore> stores;
++  stores.push_back(std::move(store));
++  return RespondNow(ArgumentList(
++      api::cookies::GetAllCookieStores::Results::Create(stores)));
++}
++
++// ---------------------------------------------------------------------------
++// cookies.getPartitionKey
++// ---------------------------------------------------------------------------
++
++ExtensionFunction::ResponseAction CookiesGetPartitionKeyFunction::Run() {
++  std::optional<api::cookies::GetPartitionKey::Params> params =
++      api::cookies::GetPartitionKey::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const auto& frame = params->details;
++  std::optional<int> frame_id = frame.frame_id;
++  std::optional<int> tab_id = frame.tab_id;
++
++  content::RenderFrameHost* render_frame_host = nullptr;
++  content::WebContents* web_contents = nullptr;
++
++  if (frame.document_id) {
++    ExtensionApiFrameIdMap::DocumentId document_id =
++        ExtensionApiFrameIdMap::DocumentIdFromString(*frame.document_id);
++    if (!document_id) {
++      return RespondNow(Error("Invalid `documentId`."));
++    }
++    render_frame_host =
++        ExtensionApiFrameIdMap::Get()->GetRenderFrameHostByDocumentId(
++            document_id);
++    if (!render_frame_host) {
++      return RespondNow(Error("Invalid `documentId`."));
++    }
++    web_contents = content::WebContents::FromRenderFrameHost(render_frame_host);
++    if (!web_contents || web_contents->GetBrowserContext() != browser_context()) {
++      return RespondNow(Error("Invalid `documentId`."));
++    }
++    // Validate the supplied tab/frame ids against the frame we resolved.
++    if (tab_id && GetElectronTabContentsById(*tab_id, browser_context()) !=
++                      web_contents) {
++      return RespondNow(
++          Error("Provided `tabId` and `frameId` do not match the frame."));
++    }
++    if (frame_id &&
++        ExtensionApiFrameIdMap::GetFrameId(render_frame_host) != *frame_id) {
++      return RespondNow(
++          Error("Provided `tabId` and `frameId` do not match the frame."));
++    }
++  } else if (tab_id) {
++    // Chrome defaults to the main frame when only a tab is given.
++    if (!frame_id) {
++      frame_id = 0;
++    }
++    web_contents = GetElectronTabContentsById(*tab_id, browser_context());
++    if (!web_contents) {
++      return RespondNow(Error("Invalid `tabId`."));
++    }
++    render_frame_host = ExtensionApiFrameIdMap::GetRenderFrameHostById(
++        web_contents, *frame_id);
++    if (!render_frame_host) {
++      return RespondNow(Error("Invalid `frameId`."));
++    }
++  } else if (frame_id) {
++    if (*frame_id == 0) {
++      return RespondNow(
++          Error("`frameId` may not be 0 if no `tabId` is present."));
++    }
++    if (*frame_id < 0) {
++      return RespondNow(Error("Invalid `frameId`."));
++    }
++    render_frame_host =
++        ExtensionApiFrameIdMap::Get()->GetRenderFrameHostByFrameId(*frame_id);
++    if (!render_frame_host) {
++      return RespondNow(Error("Invalid `frameId`."));
++    }
++    web_contents = content::WebContents::FromRenderFrameHost(render_frame_host);
++    if (!web_contents || web_contents->GetBrowserContext() != browser_context()) {
++      return RespondNow(Error("Invalid `frameId`."));
++    }
++  } else {
++    // Chrome rejects this; returning an empty key instead would tell the
++    // extension "this frame is unpartitioned", which it cannot know.
++    return RespondNow(
++        Error("Either `documentId` or `tabId` must be specified."));
++  }
++
++  CHECK(render_frame_host);
++
++  std::optional<net::CookiePartitionKey> partition_key =
++      render_frame_host->GetStorageKey().ToCookiePartitionKey();
++  if (!partition_key.has_value()) {
++    return RespondNow(Error("PartitionKey requested is not serializable."));
++  }
++  base::expected<net::CookiePartitionKey::SerializedCookiePartitionKey,
++                 std::string>
++      serialized = net::CookiePartitionKey::Serialize(*partition_key);
++  if (!serialized.has_value()) {
++    return RespondNow(Error("PartitionKey requested is not serializable."));
++  }
++
++  // Chrome gates the answer on host permissions for both the top-level site
++  // and the frame itself, so an extension cannot probe arbitrary frames.
++  if (!ExtensionCanAccessUrl(extension(), GURL(serialized->TopLevelSite()))) {
++    return RespondNow(Error(CannotAccessError(GURL(serialized->TopLevelSite()))));
++  }
++  if (!ExtensionCanAccessUrl(extension(),
++                             render_frame_host->GetLastCommittedURL())) {
++    return RespondNow(
++        Error(CannotAccessError(render_frame_host->GetLastCommittedURL())));
++  }
++
++  api::cookies::CookiePartitionKey key;
++  key.top_level_site = serialized->TopLevelSite();
++  key.has_cross_site_ancestor = serialized->has_cross_site_ancestor();
++
++  api::cookies::GetPartitionKey::Results::Details details;
++  details.partition_key = std::move(key);
++  return RespondNow(ArgumentList(
++      api::cookies::GetPartitionKey::Results::Create(details)));
++}
++
++// ---------------------------------------------------------------------------
++// cookies.onChanged
++// ---------------------------------------------------------------------------
++
++CookiesEventRouter::CookiesEventRouter(content::BrowserContext* context)
++    : context_(context) {
++  if (network::mojom::CookieManager* manager = GetCookieManager(context)) {
++    manager->AddGlobalChangeListener(receiver_.BindNewPipeAndPassRemote());
++    receiver_.set_disconnect_handler(
++        base::BindOnce(&CookiesEventRouter::OnConnectionError,
++                       weak_factory_.GetWeakPtr()));
++  }
++}
++
++CookiesEventRouter::~CookiesEventRouter() = default;
++
++void CookiesEventRouter::OnConnectionError() {
++  receiver_.reset();
++}
++
++void CookiesEventRouter::OnCookieChange(const net::CookieChangeInfo& change) {
++  auto* router = EventRouter::Get(context_);
++  auto* registry = ExtensionRegistry::Get(context_);
++  if (!router || !registry) {
++    return;
++  }
++  const net::CanonicalCookie& cookie = change.cookie;
++  const GURL url = CookieOriginUrl(cookie);
++  if (!url.is_valid()) {
++    return;
++  }
++
++  api::cookies::OnChanged::ChangeInfo change_info;
++  change_info.removed = change.cause != net::CookieChangeCause::INSERTED;
++  change_info.cookie = CookieToApiCookie(cookie);
++  switch (change.cause) {
++    case net::CookieChangeCause::EXPLICIT:
++      change_info.cause = api::cookies::OnChangedCause::kExplicit;
++      break;
++    case net::CookieChangeCause::OVERWRITE:
++      change_info.cause = api::cookies::OnChangedCause::kOverwrite;
++      break;
++    case net::CookieChangeCause::EXPIRED:
++      change_info.cause = api::cookies::OnChangedCause::kExpired;
++      break;
++    case net::CookieChangeCause::EVICTED:
++      change_info.cause = api::cookies::OnChangedCause::kEvicted;
++      break;
++    case net::CookieChangeCause::EXPIRED_OVERWRITE:
++      change_info.cause = api::cookies::OnChangedCause::kExpiredOverwrite;
++      break;
++    default:
++      change_info.cause = api::cookies::OnChangedCause::kExplicit;
++      break;
++  }
++
++  base::ListValue args;
++  args.Append(change_info.ToValue());
++
++  for (const auto& extension : registry->enabled_extensions()) {
++    const auto* permissions = extension->permissions_data();
++    if (!permissions->HasAPIPermission(mojom::APIPermissionID::kCookie) ||
++        !permissions->CanAccessPage(url, -1, nullptr)) {
++      continue;
++    }
++    auto event = std::make_unique<Event>(
++        events::COOKIES_ON_CHANGED, "cookies.onChanged", args.Clone(),
++        context_);
++    router->DispatchEventToExtension(extension->id(), std::move(event));
++  }
++}
++
++void EnsureCookiesEventRouter(content::BrowserContext* context) {
++  if (context->GetUserData(kExtensionCookiesRouterKey)) {
++    return;
++  }
++  context->SetUserData(kExtensionCookiesRouterKey,
++                       std::make_unique<CookiesEventRouter>(context));
++}
++
++}  // namespace extensions
++
++
++
++
++
++
++
++
++
++
++
