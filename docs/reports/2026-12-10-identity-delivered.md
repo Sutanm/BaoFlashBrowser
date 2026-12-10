@@ -84,7 +84,12 @@ provider 的回调改写到 `https://<id>.chromiumapp.org/...`；换一个分区
 | `probe-extension-identity.cjs` | `getRedirectURL` 扩展页 + Service Worker | 通过 |
 | `probe-dnr-redirect-transform.cjs` | 原有 DNR 基线 | 通过 |
 
-`vue-tsc --noEmit` 干净。
+`vue-tsc --noEmit` 干净；单测 797/797；`startup` 冒烟 3/3。
+
+全量冒烟（43 文件，并行 4）**1 个失败**：`tests/smoke/tearoff.test.cjs:893`
+「拖动期跟随窗口应当置顶」。**与本次改动无关**——把 `app/src/main` 退回改动前的
+提交（`c383256`）重编再跑，同一条仍然失败。属于既有/环境相关（窗口置顶与前台激活），
+本轮未处理，登记在此以免下次再被当成新回归。
 
 ## 五、下一步（按价值排序）
 

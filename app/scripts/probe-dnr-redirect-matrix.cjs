@@ -123,6 +123,12 @@ async function main() {
     console.log(JSON.stringify(report, null, 2))
     console.log('===END===')
     assert.equal(result.steps.includes('added=added'), true, `规则添加失败：${result.steps.join(' | ')}`)
+    // 四象限都必须被改写：Host 变成 localhost:<port>。这是本探针的全部意义——
+    // 「302 目标不改写」正是上一轮交接文档的核心误判（真因见 probe-dnr-urlfilter-anchor）。
+    for (const [name, hosts] of Object.entries(report.summary)) {
+      assert.deepEqual(hosts, [`localhost:${port}`],
+        `${name} 没有被改写（期望 Host=localhost:${port}）：${JSON.stringify(hosts)}`)
+    }
   } finally {
     await browser?.close()
     server.close()

@@ -10,6 +10,7 @@
 //   T2  302 → /t2?code=X    filter `|http://127.0.0.1:P/t2`    预期改写  （只锚开头）
 //   T3  302 → /t3           filter `|http://127.0.0.1:P/t3|`   预期改写  （对照组：无查询串）
 const http = require('node:http')
+const assert = require('node:assert/strict')
 const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
@@ -105,6 +106,18 @@ async function main() {
       }
     }, null, 2))
     console.log('===END===')
+
+    // 这三条断言就是本探针的结论，也是上一轮误判的解毒剂：
+    //   T1 尾部 `|` + 查询串 → 匹配不上（不改写），精确复现「实验 B」；
+    //   T2 只去掉尾部 `|`   → 改写，证明 302 目标本身完全没问题；
+    //   T3 尾部 `|` 无查询串 → 改写，对照说明 T1 的差异变量就是查询串。
+    assert.deepEqual(hostOf('/t1?code=X'), [`127.0.0.1:${port}`],
+      `尾部锚点 + 查询串本应匹配不上：${JSON.stringify(hostOf('/t1?code=X'))}`)
+    assert.deepEqual(hostOf('/t2?code=X'), [`localhost:${port}`],
+      `只锚开头时 302 目标本应被改写：${JSON.stringify(hostOf('/t2?code=X'))}`)
+    assert.deepEqual(hostOf('/t3'), [`localhost:${port}`],
+      `无查询串时尾部锚点本应命中：${JSON.stringify(hostOf('/t3'))}`)
+    console.log('urlFilter 锚点语义确认：TailPip 与查询串是上一轮假阴性的全部原因。')
   } finally {
     await browser?.close()
     server.close()
