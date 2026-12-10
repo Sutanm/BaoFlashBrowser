@@ -126,6 +126,39 @@ apiFunctions.setHandleRequest('getRedirectURL', function(path) {
 
 ---
 
+## 三补、渲染进程 custom binding 的尝试记录（2026-12-10 第二轮）
+
+按原计划先补 custom binding 基础设施，走了三步、全部编译通过：
+
+1. `extensions/renderer/resources/identity_custom_bindings.js` —— 照 Chrome 的实现
+   （`apiBridge.registerCustomHook` + `apiFunctions.setHandleRequest('getRedirectURL', ...)`，
+   纯 JS，不需要 native 辅助）。
+2. 资源登记：`extensions/renderer/resources/BUILD.gn` 的 `generate_grd` `input_files`
+   加进该文件；**已验证资源真的进包**——
+   `out/Rel/gen/extensions/grit/extensions_renderer_generated_resources.h:44`
+   有 `IDR_EXTENSIONS_RENDERER_GENERATED_IDENTITY_CUSTOM_BINDINGS_JS 45919`。
+3. 关联：`core_extensions_renderer_api_provider.cc` 加脚本映射
+   `{"identity", IDR_...}`，并按 `contextMenus` 的形态注册了 native handler
+   （`IdentityCustomBindings`，空的 `AddRoutes`）。
+
+**结果：`chrome.identity.getRedirectURL()` 仍然返回 `undefined`。**
+
+已排除的因素：
+
+- 资源没进包 —— **否**，IDR 常量已生成；
+- 缺 native handler —— **否**，已注册；
+- feature 需要 `custom_bindings` 开关 —— **否**，源码里没有这个字段，且 Chrome 的
+  `_api_features.json` 里 `identity` 段与我们的形状完全相同
+  （`dependencies` + `contexts`）。
+
+**仍未定位**：脚本已打包、handler 已注册，但绑定没有被激活。
+
+一个值得注意的对照：`context_menus_custom_bindings.js` 在我们构建里**确实生效**
+（0027 观察到的 `generatedId` 注入就是它做的），说明机制本身可用。两者的差异是
+Chrome 给 `identity` 注册的是 **`IdentityHooksDelegate`**（`RegisterHooksDelegate`）
+而不是 native handler —— 下一步应该先确认 script 映射的消费方到底按什么 key 查找，
+以及 hooks delegate 是否是激活的必要条件。
+
 ## 四、下一步（建议顺序）
 
 1. **先补渲染进程 custom binding 能力**（卡点 1）
