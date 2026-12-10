@@ -1,0 +1,2019 @@
+diff --git a/filenames.gni b/filenames.gni
+--- a/filenames.gni
++++ b/filenames.gni
+@@ -866,6 +866,10 @@
+   ]
+ 
+   lib_sources_extensions = [
++  "shell/browser/extensions/api/downloads/downloads_api.cc",
++  "shell/browser/extensions/api/downloads/downloads_api.h",
++  "shell/browser/extensions/api/downloads/downloads_event_router.cc",
++  "shell/browser/extensions/api/downloads/downloads_event_router.h",
+   "shell/browser/extensions/api/context_menus/context_menus_api.cc",
+   "shell/browser/extensions/api/context_menus/context_menus_api.h",
+   "shell/browser/extensions/context_menu_helpers.cc",
+diff --git a/shell/common/extensions/api/BUILD.gn b/shell/common/extensions/api/BUILD.gn
+--- a/shell/common/extensions/api/BUILD.gn
++++ b/shell/common/extensions/api/BUILD.gn
+@@ -41,6 +41,7 @@
+     "browser_action.json",
+     "context_menus.json",
+     "cookies.json",
++    "downloads.webidl",
+     "extension.json",
+     "notifications.json",
+     "web_navigation.json",
+@@ -67,6 +68,7 @@
+   sources = [
+     "context_menus.json",
+     "cookies.json",
++    "downloads.webidl",
+     "resources_private.idl",
+     "tabs.json",
+   ]
+diff --git a/shell/common/extensions/api/_api_features.json b/shell/common/extensions/api/_api_features.json
+--- a/shell/common/extensions/api/_api_features.json
++++ b/shell/common/extensions/api/_api_features.json
+@@ -13,6 +13,10 @@
+ {
+   "action": {
+     "dependencies": ["manifest:action"],
++    "contexts": ["privileged_extension"]
++  },
++  "downloads": {
++    "dependencies": ["permission:downloads"],
+     "contexts": ["privileged_extension"]
+   },
+   "contextMenus": {
+diff --git a/shell/common/extensions/electron_extensions_api_provider.cc b/shell/common/extensions/electron_extensions_api_provider.cc
+--- a/shell/common/extensions/electron_extensions_api_provider.cc
++++ b/shell/common/extensions/electron_extensions_api_provider.cc
+@@ -36,6 +36,11 @@
+     {mojom::APIPermissionID::kPdfViewerPrivate, "pdfViewerPrivate"},
+ #endif
+     {mojom::APIPermissionID::kManagement, "management"},
++    // chrome.downloads is implemented in this build (see downloads_api.cc), so
++    // the permission must be a normal, grantable one rather than internal:
++    // manifest parsing excludes internal permissions, which would make the API
++    // unreachable for extensions that declare it.
++    {mojom::APIPermissionID::kDownloads, "downloads"},
+     // chrome.cookies is implemented in this build (see cookies_api.cc), so the
+     // permission must be a normal, grantable one.
+     {mojom::APIPermissionID::kCookie, "cookies"},
+diff --git a/shell/browser/extensions/electron_extensions_browser_api_provider.cc b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+--- a/shell/browser/extensions/electron_extensions_browser_api_provider.cc
++++ b/shell/browser/extensions/electron_extensions_browser_api_provider.cc
+@@ -44,6 +44,7 @@
+ #include "shell/browser/electron_browser_client.h"
+ #include "shell/browser/extensions/api/extension_action/extension_action_api.h"
+ #include "shell/browser/extensions/api/context_menus/context_menus_api.h"
++#include "shell/browser/extensions/api/downloads/downloads_api.h"
+ #include "shell/browser/extensions/api/cookies/cookies_api.h"
+ #include "shell/browser/extensions/api/generated_api_registration.h"
+ #include "shell/browser/extensions/api/tabs/tabs_api.h"
+@@ -640,6 +641,20 @@
+   registry->RegisterFunction<ContextMenusUpdateFunction>();
+   registry->RegisterFunction<ContextMenusRemoveFunction>();
+   registry->RegisterFunction<ContextMenusRemoveAllFunction>();
++  registry->RegisterFunction<DownloadsDownloadFunction>();
++  registry->RegisterFunction<DownloadsSearchFunction>();
++  registry->RegisterFunction<DownloadsPauseFunction>();
++  registry->RegisterFunction<DownloadsResumeFunction>();
++  registry->RegisterFunction<DownloadsCancelFunction>();
++  registry->RegisterFunction<DownloadsGetFileIconFunction>();
++  registry->RegisterFunction<DownloadsOpenFunction>();
++  registry->RegisterFunction<DownloadsShowFunction>();
++  registry->RegisterFunction<DownloadsShowDefaultFolderFunction>();
++  registry->RegisterFunction<DownloadsEraseFunction>();
++  registry->RegisterFunction<DownloadsRemoveFileFunction>();
++  registry->RegisterFunction<DownloadsAcceptDangerFunction>();
++  registry->RegisterFunction<DownloadsSetShelfEnabledFunction>();
++  registry->RegisterFunction<DownloadsSetUiOptionsFunction>();
+ 
+   // This provider is added after CoreExtensionsBrowserAPIProvider, so this
+   // replaces the core registrations.
+diff --git a/shell/common/extensions/api/downloads.webidl b/shell/common/extensions/api/downloads.webidl
+new file mode 100644
+--- /dev/null
++++ b/shell/common/extensions/api/downloads.webidl
+@@ -0,0 +1,672 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++dictionary HeaderNameValuePair {
++  // Name of the HTTP header.
++  required DOMString name;
++
++  // Value of the HTTP header.
++  required DOMString value;
++};
++
++// <dl><dt>uniquify</dt>
++//     <dd>To avoid duplication, the <code>filename</code> is changed to
++//     include a counter before the filename extension.</dd>
++//     <dt>overwrite</dt>
++//     <dd>The existing file will be overwritten with the new file.</dd>
++//     <dt>prompt</dt>
++//     <dd>The user will be prompted with a file chooser dialog.</dd>
++// </dl>
++enum FilenameConflictAction {
++  "uniquify",
++  "overwrite",
++  "prompt"
++};
++
++dictionary FilenameSuggestion {
++  // The $(ref:DownloadItem)'s new target $(ref:DownloadItem.filename), as a
++  // path relative to the user's default Downloads directory, possibly
++  // containing subdirectories. Absolute paths, empty paths, and paths
++  // containing back-references ".." will be ignored. <code>filename</code> is
++  // ignored if there are any $(ref:onDeterminingFilename) listeners registered
++  // by any extensions.
++  required DOMString filename;
++
++  // The action to take if <code>filename</code> already exists.
++  FilenameConflictAction conflictAction;
++};
++
++enum HttpMethod {"GET", "POST"};
++
++enum InterruptReason {
++  "FILE_FAILED",
++  "FILE_ACCESS_DENIED",
++  "FILE_NO_SPACE",
++  "FILE_NAME_TOO_LONG",
++  "FILE_TOO_LARGE",
++  "FILE_VIRUS_INFECTED",
++  "FILE_TRANSIENT_ERROR",
++  "FILE_BLOCKED",
++  "FILE_SECURITY_CHECK_FAILED",
++  "FILE_TOO_SHORT",
++  "FILE_HASH_MISMATCH",
++  "FILE_SAME_AS_SOURCE",
++  "NETWORK_FAILED",
++  "NETWORK_TIMEOUT",
++  "NETWORK_DISCONNECTED",
++  "NETWORK_SERVER_DOWN",
++  "NETWORK_INVALID_REQUEST",
++  "SERVER_FAILED",
++  "SERVER_NO_RANGE",
++  "SERVER_BAD_CONTENT",
++  "SERVER_UNAUTHORIZED",
++  "SERVER_CERT_PROBLEM",
++  "SERVER_FORBIDDEN",
++  "SERVER_UNREACHABLE",
++  "SERVER_CONTENT_LENGTH_MISMATCH",
++  "SERVER_CROSS_ORIGIN_REDIRECT",
++  "USER_CANCELED",
++  "USER_SHUTDOWN",
++  "CRASH"
++};
++
++dictionary DownloadOptions {
++  // The URL to download.
++  required DOMString url;
++
++  // A file path relative to the Downloads directory to contain the downloaded
++  // file, possibly containing subdirectories. Absolute paths, empty paths,
++  // and paths containing back-references ".." will cause an error.
++  // $(ref:onDeterminingFilename) allows suggesting a filename after the file's
++  // MIME type and a tentative filename have been determined.
++  DOMString filename;
++
++  // The action to take if <code>filename</code> already exists.
++  FilenameConflictAction conflictAction;
++
++  // Use a file-chooser to allow the user to select a filename regardless of
++  // whether <code>filename</code> is set or already exists.
++  boolean saveAs;
++
++  // The HTTP method to use if the URL uses the HTTP[S] protocol.
++  HttpMethod method;
++
++  // Extra HTTP headers to send with the request if the URL uses the HTTP[s]
++  // protocol. Each header is represented as a dictionary containing the keys
++  // <code>name</code> and either <code>value</code> or
++  // <code>binaryValue</code>, restricted to those allowed by XMLHttpRequest.
++  sequence<HeaderNameValuePair> headers;
++
++  // Post body.
++  DOMString body;
++};
++
++enum DangerType {
++  // The download's filename is suspicious.
++  "file",
++
++  // The download's URL is known to be malicious.
++  "url",
++
++  // The downloaded file is known to be malicious.
++  "content",
++
++  // The download's URL is not commonly downloaded and could be dangerous.
++  "uncommon",
++
++  // The download came from a host known to distribute malicious binaries and
++  // is likely dangerous.
++  "host",
++
++  // The download is potentially unwanted or unsafe. E.g. it could make
++  // changes to browser or computer settings.
++  "unwanted",
++
++  // The download presents no known danger to the user's computer.
++  "safe",
++
++  // The user has accepted the dangerous download.
++  "accepted",
++
++  // Enterprise-related values.
++  "allowlistedByPolicy",
++  "asyncScanning",
++  "asyncLocalPasswordScanning",
++  "passwordProtected",
++  "blockedTooLarge",
++  "sensitiveContentWarning",
++  "sensitiveContentBlock",
++  "deepScannedFailed",
++  "deepScannedSafe",
++  "deepScannedOpenedDangerous",
++  "promptForScanning",
++  "promptForLocalPasswordScanning",
++  "accountCompromise",
++  "blockedScanFailed",
++
++  // For use by the Secure Enterprise Browser extension. When required, Chrome
++  // will block the download to disc and download the file directly to Google
++  // Drive.
++  "forceSaveToGdrive",
++
++  // For use by the Secure Enterprise Browser extension. When required, Chrome
++  // will block the download to disc and download the file directly to
++  // OneDrive.
++  "forceSaveToOnedrive"
++};
++
++// <dl><dt>in_progress</dt>
++//     <dd>The download is currently receiving data from the server.</dd>
++//     <dt>interrupted</dt>
++//     <dd>An error broke the connection with the file host.</dd>
++//     <dt>complete</dt>
++//     <dd>The download completed successfully.</dd>
++// </dl>
++enum State {
++  "in_progress",
++  "interrupted",
++  "complete"
++};
++
++// The state of the process of downloading a file.
++dictionary DownloadItem {
++  // An identifier that is persistent across browser sessions.
++  required long id;
++
++  // The absolute URL that this download initiated from, before any
++  // redirects.
++  required DOMString url;
++
++  // The absolute URL that this download is being made from, after all
++  // redirects.
++  required DOMString finalUrl;
++
++  // Absolute URL.
++  required DOMString referrer;
++
++  // Absolute local path.
++  required DOMString filename;
++
++  // False if this download is recorded in the history, true if it is not
++  // recorded.
++  required boolean incognito;
++
++  // Indication of whether this download is thought to be safe or known to be
++  // suspicious.
++  required DangerType danger;
++
++  // The file's MIME type.
++  required DOMString mime;
++
++  // The time when the download began in ISO 8601 format. May be passed
++  // directly to the Date constructor: <code>chrome.downloads.search({},
++  // function(items){items.forEach(function(item){console.log(new
++  // Date(item.startTime))})})</code>
++  required DOMString startTime;
++
++  // The time when the download ended in ISO 8601 format. May be passed
++  // directly to the Date constructor: <code>chrome.downloads.search({},
++  // function(items){items.forEach(function(item){if (item.endTime)
++  // console.log(new Date(item.endTime))})})</code>
++  DOMString endTime;
++
++  // Estimated time when the download will complete in ISO 8601 format. May be
++  // passed directly to the Date constructor:
++  // <code>chrome.downloads.search({},
++  // function(items){items.forEach(function(item){if (item.estimatedEndTime)
++  // console.log(new Date(item.estimatedEndTime))})})</code>
++  DOMString estimatedEndTime;
++
++  // Indicates whether the download is progressing, interrupted, or complete.
++  required State state;
++
++  // True if the download has stopped reading data from the host, but kept the
++  // connection open.
++  required boolean paused;
++
++  // True if the download is in progress and paused, or else if it is
++  // interrupted and can be resumed starting from where it was interrupted.
++  required boolean canResume;
++
++  // Why the download was interrupted. Several kinds of HTTP errors may be
++  // grouped under one of the errors beginning with <code>SERVER_</code>.
++  // Errors relating to the network begin with <code>NETWORK_</code>, errors
++  // relating to the process of writing the file to the file system begin with
++  // <code>FILE_</code>, and interruptions initiated by the user begin with
++  // <code>USER_</code>.
++  InterruptReason error;
++
++  // Number of bytes received so far from the host, without considering file
++  // compression.
++  required double bytesReceived;
++
++  // Number of bytes in the whole file, without considering file compression,
++  // or -1 if unknown.
++  required double totalBytes;
++
++  // Number of bytes in the whole file post-decompression, or -1 if unknown.
++  required double fileSize;
++
++  // Whether the downloaded file still exists. This information may be out of
++  // date because Chrome does not automatically watch for file removal. Call
++  // $(ref:search)() in order to trigger the check for file existence. When the
++  // existence check completes, if the file has been deleted, then an
++  // $(ref:onChanged) event will fire. Note that $(ref:search)() does not wait
++  // for the existence check to finish before returning, so results from
++  // $(ref:search)() may not accurately reflect the file system. Also,
++  // $(ref:search)() may be called as often as necessary, but will not check for
++  // file existence any more frequently than once every 10 seconds.
++  required boolean exists;
++
++  // The identifier for the extension that initiated this download if this
++  // download was initiated by an extension. Does not change once it is set.
++  DOMString byExtensionId;
++
++  // The localized name of the extension that initiated this download if this
++  // download was initiated by an extension. May change if the extension
++  // changes its name or if the user changes their locale.
++  DOMString byExtensionName;
++};
++
++dictionary DownloadQuery {
++  // This array of search terms limits results to $(ref:DownloadItem) whose
++  // <code>filename</code> or <code>url</code> or <code>finalUrl</code>
++  // contain all of the search terms that do not begin with a dash '-' and
++  // none of the search terms that do begin with a dash.
++  sequence<DOMString> query;
++
++  // Limits results to $(ref:DownloadItem) that started before the given ms in
++  // ISO 8601 format.
++  DOMString startedBefore;
++
++  // Limits results to $(ref:DownloadItem) that started after the given ms in
++  // ISO 8601 format.
++  DOMString startedAfter;
++
++  // Limits results to $(ref:DownloadItem) that ended before the given ms in ISO
++  // 8601 format.
++  DOMString endedBefore;
++
++  // Limits results to $(ref:DownloadItem) that ended after the given ms in ISO
++  // 8601 format
++  DOMString endedAfter;
++
++  // Limits results to $(ref:DownloadItem) whose <code>totalBytes</code> is
++  // greater than the given integer.
++  double totalBytesGreater;
++
++  // Limits results to $(ref:DownloadItem) whose <code>totalBytes</code> is less
++  // than the given integer.
++  double totalBytesLess;
++
++  // Limits results to $(ref:DownloadItem) whose <code>filename</code> matches
++  // the given regular expression.
++  DOMString filenameRegex;
++
++  // Limits results to $(ref:DownloadItem) whose <code>url</code> matches the
++  // given regular expression.
++  DOMString urlRegex;
++
++  // Limits results to $(ref:DownloadItem) whose <code>finalUrl</code> matches
++  // the given regular expression.
++  DOMString finalUrlRegex;
++
++
++  // The maximum number of matching $(ref:DownloadItem) returned. Defaults to
++  // 1000. Set to 0 in order to return all matching $(ref:DownloadItem). See
++  // $(ref:search) for how to page through results.
++  long limit;
++
++  // Set elements of this array to $(ref:DownloadItem) properties in order to
++  // sort search results. For example, setting
++  // <code>orderBy=['startTime']</code> sorts the $(ref:DownloadItem) by their
++  // start time in ascending order. To specify descending order, prefix with a
++  // hyphen: '-startTime'.
++  sequence<DOMString> orderBy;
++
++  // The <code>id</code> of the $(ref:DownloadItem) to query.
++  long id;
++
++  // The absolute URL that this download initiated from, before any redirects.
++  DOMString url;
++
++  // The absolute URL that this download is being made from, after all
++  // redirects.
++  DOMString finalUrl;
++
++  // Absolute local path.
++  DOMString filename;
++
++  // Indication of whether this download is thought to be safe or known to be
++  // suspicious.
++  DangerType danger;
++
++  // The file's MIME type.
++  DOMString mime;
++
++  // The time when the download began in ISO 8601 format.
++  DOMString startTime;
++
++  // The time when the download ended in ISO 8601 format.
++  DOMString endTime;
++
++  // Indicates whether the download is progressing, interrupted, or complete.
++  State state;
++
++  // True if the download has stopped reading data from the host, but kept the
++  // connection open.
++  boolean paused;
++
++  // Why a download was interrupted.
++  InterruptReason error;
++
++  // Number of bytes received so far from the host, without considering file
++  // compression.
++  double bytesReceived;
++
++  // Number of bytes in the whole file, without considering file compression,
++  // or -1 if unknown.
++  double totalBytes;
++
++  // Number of bytes in the whole file post-decompression, or -1 if unknown.
++  double fileSize;
++
++  // Whether the downloaded file exists;
++  boolean exists;
++};
++
++dictionary StringDelta {
++  DOMString previous;
++  DOMString current;
++};
++
++dictionary DoubleDelta {
++  double previous;
++  double current;
++};
++
++dictionary BooleanDelta {
++  boolean previous;
++  boolean current;
++};
++
++// Encapsulates a change in a DownloadItem.
++dictionary DownloadDelta {
++  // The <code>id</code> of the $(ref:DownloadItem) that changed.
++  required long id;
++
++  // The change in <code>url</code>, if any.
++  StringDelta url;
++
++  // The change in <code>finalUrl</code>, if any.
++  StringDelta finalUrl;
++
++  // The change in <code>filename</code>, if any.
++  StringDelta filename;
++
++  // The change in <code>danger</code>, if any.
++  StringDelta danger;
++
++  // The change in <code>mime</code>, if any.
++  StringDelta mime;
++
++  // The change in <code>startTime</code>, if any.
++  StringDelta startTime;
++
++  // The change in <code>endTime</code>, if any.
++  StringDelta endTime;
++
++  // The change in <code>state</code>, if any.
++  StringDelta state;
++
++  // The change in <code>canResume</code>, if any.
++  BooleanDelta canResume;
++
++  // The change in <code>paused</code>, if any.
++  BooleanDelta paused;
++
++  // The change in <code>error</code>, if any.
++  StringDelta error;
++
++  // The change in <code>totalBytes</code>, if any.
++  DoubleDelta totalBytes;
++
++  // The change in <code>fileSize</code>, if any.
++  DoubleDelta fileSize;
++
++  // The change in <code>exists</code>, if any.
++  BooleanDelta exists;
++};
++
++dictionary GetFileIconOptions {
++  // The size of the returned icon in density-independent pixels (DIPs). Must
++  // be either 16 or 32 (defaults to 32). On high-DPI displays, the returned
++  // image scales with the device scale factor (e.g., 64x64 px for size 32 on a
++  // 2x display). Calls from background service workers default to 1x scale.
++  long size;
++};
++
++// Encapsulates a change in the download UI.
++dictionary UiOptions {
++  // Enable or disable the download UI.
++  required boolean enabled;
++};
++
++callback SuggestFilenameCallback =
++    undefined (optional FilenameSuggestion suggestion);
++
++// Listener callback for the onCreated event.
++callback OnCreatedListener = undefined (DownloadItem downloadItem);
++
++interface OnCreatedEvent : ExtensionEvent {
++  static undefined addListener(OnCreatedListener listener);
++  static undefined removeListener(OnCreatedListener listener);
++  static boolean hasListener(OnCreatedListener listener);
++};
++
++// Listener callback for the onErased event.
++// |downloadId|: The <code>id</code> of the $(ref:DownloadItem) that was erased.
++callback OnErasedListener = undefined (long downloadId);
++
++interface OnErasedEvent : ExtensionEvent {
++  static undefined addListener(OnErasedListener listener);
++  static undefined removeListener(OnErasedListener listener);
++  static boolean hasListener(OnErasedListener listener);
++};
++
++// Listener callback for the onChanged event.
++callback OnChangedListener = undefined (DownloadDelta downloadDelta);
++
++interface OnChangedEvent : ExtensionEvent {
++  static undefined addListener(OnChangedListener listener);
++  static undefined removeListener(OnChangedListener listener);
++  static boolean hasListener(OnChangedListener listener);
++};
++
++// Listener callback for the onDeterminingFilename event.
++callback OnDeterminingFilenameListener = undefined (
++    DownloadItem downloadItem, SuggestFilenameCallback suggest);
++
++interface OnDeterminingFilenameEvent : ExtensionEvent {
++  static undefined addListener(OnDeterminingFilenameListener listener);
++  static undefined removeListener(OnDeterminingFilenameListener listener);
++  static boolean hasListener(OnDeterminingFilenameListener listener);
++};
++
++// Use the <code>chrome.downloads</code> API to programmatically initiate,
++// monitor, manipulate, and search for downloads.
++interface Downloads {
++  // Download a URL. If the URL uses the HTTP[S] protocol, then the request
++  // will include all cookies currently set for its hostname. If both
++  // <code>filename</code> and <code>saveAs</code> are specified, then the
++  // Save As dialog will be displayed, pre-populated with the specified
++  // <code>filename</code>. If the download started successfully,
++  // <code>callback</code> will be called with the new $(ref:DownloadItem)'s
++  // <code>downloadId</code>. If there was an error starting the download,
++  // then <code>callback</code> will be called with
++  // <code>downloadId=undefined</code> and $(ref:runtime.lastError) will contain
++  // a descriptive string. The error strings are not guaranteed to remain
++  // backwards compatible between releases. Extensions must not parse it.
++  // |options|: What to download and how.
++  // |Returns|: Returns a Promise which resolves with the id of the new
++  // $(ref:DownloadItem).
++  // |PromiseValue|: downloadId
++  static Promise<long> download(DownloadOptions options);
++
++  // Find $(ref:DownloadItem). Set <code>query</code> to the empty object to get
++  // all $(ref:DownloadItem). To get a specific $(ref:DownloadItem), set only
++  // the <code>id</code> field. To page through a large number of items, set
++  // <code>orderBy: ['-startTime']</code>, set <code>limit</code> to the
++  // number of items per page, and set <code>startedAfter</code> to the
++  // <code>startTime</code> of the last item from the last page.
++  // |PromiseValue|: results
++  static Promise<sequence<DownloadItem>> search(DownloadQuery query);
++
++  // Pause the download. If the request was successful the download is in a
++  // paused state. Otherwise $(ref:runtime.lastError) contains an error message.
++  // The request will fail if the download is not active.
++  // |downloadId|: The id of the download to pause.
++  // |Returns|: Returns a Promise which resolves when the pause request is
++  // completed.
++  static Promise<undefined> pause(long downloadId);
++
++  // Resume a paused download. If the request was successful the download is
++  // in progress and unpaused. Otherwise $(ref:runtime.lastError) contains an
++  // error message. The request will fail if the download is not active.
++  // |downloadId|: The id of the download to resume.
++  // |Returns|: Returns a Promise which resolves when the resume request is
++  // completed.
++  static Promise<undefined> resume(long downloadId);
++
++  // Cancel a download. When <code>callback</code> is run, the download is
++  // cancelled, completed, interrupted or doesn't exist anymore.
++  // |downloadId|: The id of the download to cancel.
++  // |Returns|: Returns a Promise which resolves when the cancel request is
++  // completed.
++  static Promise<undefined> cancel(long downloadId);
++
++  // Retrieve an icon for the specified download. For new downloads, file
++  // icons are available after the download's target filename has been
++  // determined (for example, when $(ref:onChanged) fires with a
++  // <code>filename</code> change). Attempting to retrieve the icon before the
++  // filename is determined will result in an error through
++  // $(ref:runtime.lastError). The image returned by this function while a
++  // download is in progress may be different from the image returned after the
++  // download is complete. Icon retrieval is done by querying the underlying
++  // operating system or toolkit depending on the platform. The icon that is
++  // returned will therefore depend on a number of factors including state of
++  // the download, platform, registered file types and visual theme. If a file
++  // icon cannot be determined, $(ref:runtime.lastError) will contain an error
++  // message.
++  // |downloadId|: The identifier for the download.
++  // |Returns|: Returns a Promise which resolves with a URL to an image that
++  // represents the download.
++  // |PromiseValue|: iconURL
++  static Promise<DOMString?> getFileIcon(
++      long downloadId,
++      optional GetFileIconOptions options);
++
++  // Opens the downloaded file now if the $(ref:DownloadItem) is complete;
++  // otherwise returns an error through $(ref:runtime.lastError). This method
++  // requires the <code>"downloads.open"</code> permission in addition to the
++  // <code>"downloads"</code> permission. An $(ref:onChanged) event fires
++  // when the item is opened for the first time. This method can only be called
++  // in response to a user gesture.
++  // |downloadId|: The identifier for the downloaded file.
++  static Promise<undefined> open(long downloadId);
++
++  // Show the downloaded file in its folder in a file manager.
++  // |downloadId|: The identifier for the downloaded file.
++  static undefined show(long downloadId);
++
++  // Show the default Downloads folder in a file manager.
++  static undefined showDefaultFolder();
++
++  // Erase matching $(ref:DownloadItem) from history without deleting the
++  // downloaded file. An $(ref:onErased) event will fire for each
++  // $(ref:DownloadItem) that matches <code>query</code>, then
++  // <code>callback</code> will be called.
++  // |PromiseValue|: erasedIds
++  static Promise<sequence<long>> erase(DownloadQuery query);
++
++  // Remove the downloaded file if it exists and the $(ref:DownloadItem) is
++  // complete; otherwise return an error through $(ref:runtime.lastError).
++  static Promise<undefined> removeFile(long downloadId);
++
++  // Prompt the user to accept a dangerous download. Can only be called from a
++  // visible context (tab, window, or page/browser action popup). Does not
++  // automatically accept dangerous downloads. If the download is accepted,
++  // then an $(ref:onChanged) event will fire, otherwise nothing will happen.
++  // When all the data is fetched into a temporary file and either the
++  // download is not dangerous or the danger has been accepted, then the
++  // temporary file is renamed to the target filename, the |state| changes to
++  // 'complete', and $(ref:onChanged) fires.
++  // |downloadId|: The identifier for the $(ref:DownloadItem).
++  // |Returns|: Returns a Promise which resolves when the danger prompt
++  // dialog closes.
++  static Promise<undefined> acceptDanger(long downloadId);
++
++  // Enable or disable the gray shelf at the bottom of every window associated
++  // with the current browser profile. The shelf will be disabled as long as
++  // at least one extension has disabled it. Enabling the shelf while at least
++  // one other extension has disabled it will return an error through
++  // $(ref:runtime.lastError). Requires the <code>"downloads.shelf"</code>
++  // permission in addition to the <code>"downloads"</code> permission.
++  [deprecated="Use $(ref:setUiOptions) instead."]
++  static undefined setShelfEnabled(boolean enabled);
++
++  // Change the download UI of every window associated with the current
++  // browser profile. As long as at least one extension has set
++  // $(ref:UiOptions.enabled) to false, the download UI will be hidden.
++  // Setting $(ref:UiOptions.enabled) to true while at least one other
++  // extension has disabled it will return an error through
++  // $(ref:runtime.lastError). Requires the <code>"downloads.ui"</code>
++  // permission in addition to the <code>"downloads"</code> permission.
++  // |options|: Encapsulate a change to the download UI.
++  // |Returns|: Returns a Promise which resolves when the UI update is
++  // completed.
++  static Promise<undefined> setUiOptions(UiOptions options);
++
++  // This event fires with the $(ref:DownloadItem) object when a download
++  // begins.
++  static attribute OnCreatedEvent onCreated;
++
++  // Fires with the <code>downloadId</code> when a download is erased from
++  // history.
++  static attribute OnErasedEvent onErased;
++
++  // When any of a $(ref:DownloadItem)'s properties except
++  // <code>bytesReceived</code> and <code>estimatedEndTime</code> changes,
++  // this event fires with the <code>downloadId</code> and an object
++  // containing the properties that changed.
++  static attribute OnChangedEvent onChanged;
++
++  // During the filename determination process, extensions will be given the
++  // opportunity to override the target $(ref:DownloadItem.filename). Each
++  // extension may not register more than one listener for this event. Each
++  // listener must call <code>suggest</code> exactly once, either
++  // synchronously or asynchronously. If the listener calls
++  // <code>suggest</code> asynchronously, then it must return
++  // <code>true</code>. If the listener neither calls <code>suggest</code>
++  // synchronously nor returns <code>true</code>, then <code>suggest</code>
++  // will be called automatically. The $(ref:DownloadItem) will not complete
++  // until all listeners have called <code>suggest</code>. Listeners may call
++  // <code>suggest</code> without any arguments in order to allow the download
++  // to use <code>downloadItem.filename</code> for its filename, or pass a
++  // <code>suggestion</code> object to <code>suggest</code> in order to
++  // override the target filename. If more than one extension overrides the
++  // filename, then the last extension installed whose listener passes a
++  // <code>suggestion</code> object to <code>suggest</code> wins. In order to
++  // avoid confusion regarding which extension will win, users should not
++  // install extensions that may conflict. If the download is initiated by
++  // $(ref:download) and the target filename is known before the MIME type and
++  // tentative filename have been determined, pass <code>filename</code> to
++  // $(ref:download) instead.
++  [maxListeners=1]
++  static attribute OnDeterminingFilenameEvent onDeterminingFilename;
++};
++
++partial interface Browser {
++  static attribute Downloads downloads;
++};
+diff --git a/shell/browser/extensions/api/downloads/downloads_api.h b/shell/browser/extensions/api/downloads/downloads_api.h
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/downloads/downloads_api.h
+@@ -0,0 +1,194 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_API_DOWNLOADS_DOWNLOADS_API_H_
++#define ELECTRON_SHELL_BROWSER_EXTENSIONS_API_DOWNLOADS_DOWNLOADS_API_H_
++
++#include <cstdint>
++
++#include "extensions/browser/extension_function.h"
++
++namespace download {
++class DownloadItem;
++class DownloadUrlParameters;
++}  // namespace download
++
++namespace electron {
++class DownloadsEventRouter;
++}  // namespace electron
++
++namespace extensions {
++
++// Base class for every chrome.downloads.* function.
++//
++// Chrome routes these through DownloadCoreService / ExtensionDownloadsEventRouter
++// in the chrome layer; here they talk to electron::DownloadsEventRouter, which
++// observes the session's content::DownloadManager.
++class DownloadsFunction : public ExtensionFunction {
++ public:
++  DownloadsFunction();
++
++ protected:
++  ~DownloadsFunction() override;
++
++  electron::DownloadsEventRouter* GetRouter() const;
++
++  // Returns the download with |download_id|, or null when it does not exist.
++  // Callers turn null into Chrome's "Invalid downloadId *" error.
++  download::DownloadItem* GetDownload(uint32_t download_id) const;
++
++  // Formats Chrome's not-found error for |download_id|.
++  static std::string NotFoundError(uint32_t download_id);
++};
++
++// chrome.downloads.download()
++class DownloadsDownloadFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.download", DOWNLOADS_DOWNLOAD)
++
++ protected:
++  ~DownloadsDownloadFunction() override;
++  ResponseAction Run() override;
++
++ private:
++  // DownloadManager::DownloadUrl() is asynchronous, so the response is sent
++  // from here once the item exists.
++  void OnStarted(uint32_t download_id);
++};
++
++// chrome.downloads.search()
++class DownloadsSearchFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.search", DOWNLOADS_SEARCH)
++
++ protected:
++  ~DownloadsSearchFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.pause()
++class DownloadsPauseFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.pause", DOWNLOADS_PAUSE)
++
++ protected:
++  ~DownloadsPauseFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.resume()
++class DownloadsResumeFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.resume", DOWNLOADS_RESUME)
++
++ protected:
++  ~DownloadsResumeFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.cancel()
++class DownloadsCancelFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.cancel", DOWNLOADS_CANCEL)
++
++ protected:
++  ~DownloadsCancelFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.getFileIcon()
++class DownloadsGetFileIconFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.getFileIcon", DOWNLOADS_GETFILEICON)
++
++ protected:
++  ~DownloadsGetFileIconFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.open()
++class DownloadsOpenFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.open", DOWNLOADS_OPEN)
++
++ protected:
++  ~DownloadsOpenFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.show()
++class DownloadsShowFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.show", DOWNLOADS_SHOW)
++
++ protected:
++  ~DownloadsShowFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.showDefaultFolder()
++class DownloadsShowDefaultFolderFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.showDefaultFolder",
++                             DOWNLOADS_SHOWDEFAULTFOLDER)
++
++ protected:
++  ~DownloadsShowDefaultFolderFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.erase()
++class DownloadsEraseFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.erase", DOWNLOADS_ERASE)
++
++ protected:
++  ~DownloadsEraseFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.removeFile()
++class DownloadsRemoveFileFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.removeFile", DOWNLOADS_REMOVEFILE)
++
++ protected:
++  ~DownloadsRemoveFileFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.acceptDanger()
++class DownloadsAcceptDangerFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.acceptDanger", DOWNLOADS_ACCEPTDANGER)
++
++ protected:
++  ~DownloadsAcceptDangerFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.setShelfEnabled()
++class DownloadsSetShelfEnabledFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.setShelfEnabled",
++                             DOWNLOADS_SETSHELFENABLED)
++
++ protected:
++  ~DownloadsSetShelfEnabledFunction() override;
++  ResponseAction Run() override;
++};
++
++// chrome.downloads.setUiOptions()
++class DownloadsSetUiOptionsFunction : public DownloadsFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("downloads.setUiOptions", DOWNLOADS_SETUIOPTIONS)
++
++ protected:
++  ~DownloadsSetUiOptionsFunction() override;
++  ResponseAction Run() override;
++};
++
++}  // namespace extensions
++
++#endif  // ELECTRON_SHELL_BROWSER_EXTENSIONS_API_DOWNLOADS_DOWNLOADS_API_H_
+diff --git a/shell/browser/extensions/api/downloads/downloads_api.cc b/shell/browser/extensions/api/downloads/downloads_api.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/downloads/downloads_api.cc
+@@ -0,0 +1,474 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/extensions/api/downloads/downloads_api.h"
++
++#include <algorithm>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/files/file_util.h"
++#include "base/strings/pattern.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++#include "components/download/public/common/download_item.h"
++#include "components/download/public/common/download_url_parameters.h"
++#include "content/public/browser/browser_context.h"
++#include "electron/shell/common/extensions/api/downloads.h"
++#include "extensions/common/error_utils.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "shell/browser/extensions/api/downloads/downloads_event_router.h"
++#include "url/gurl.h"
++
++namespace extensions {
++
++namespace {
++
++namespace downloads_api = api::downloads;
++
++constexpr char kInvalidUrlError[] = "Invalid URL.";
++constexpr char kDownloadFailedError[] = "Download failed to start.";
++constexpr char kDownloadNotFoundError[] = "Invalid downloadId *";
++constexpr char kNotCompleteError[] = "Download must be complete.";
++constexpr char kNotPausedError[] = "Download must be paused.";
++constexpr char kNotInProgressError[] = "Download must be in progress.";
++constexpr char kNotResumableError[] = "Download must be resumable.";
++constexpr char kFileExternallyRemovedError[] = "File already deleted.";
++constexpr char kRemoveFileFailedError[] = "Failed to remove file.";
++constexpr char kIconNotAvailableError[] = "Icon not available.";
++constexpr char kNotDangerousError[] = "Download was not flagged as dangerous.";
++
++// Converts a download::DownloadItem into the API's DownloadItem dictionary.
++base::DictValue DownloadItemToDict(download::DownloadItem* item,
++                                   const std::string& by_extension_id) {
++  downloads_api::DownloadItem api_item;
++  api_item.id = static_cast<int>(item->GetId());
++  api_item.url = item->GetURL().spec();
++  api_item.final_url = item->GetURL().spec();
++  api_item.filename = item->GetFileNameToReportUser().AsUTF8Unsafe();
++  api_item.mime = item->GetMimeType();
++  api_item.paused = item->IsPaused();
++  api_item.can_resume = item->CanResume();
++  api_item.bytes_received = static_cast<double>(item->GetReceivedBytes());
++  api_item.total_bytes = static_cast<double>(item->GetTotalBytes());
++  api_item.file_size = static_cast<double>(item->GetReceivedBytes());
++  api_item.exists = !item->GetFileExternallyRemoved();
++  if (!by_extension_id.empty())
++    api_item.by_extension_id = by_extension_id;
++
++  switch (item->GetState()) {
++    case download::DownloadItem::IN_PROGRESS:
++      api_item.state = downloads_api::State::kInProgress;
++      break;
++    case download::DownloadItem::COMPLETE:
++      api_item.state = downloads_api::State::kComplete;
++      break;
++    case download::DownloadItem::CANCELLED:
++    case download::DownloadItem::INTERRUPTED:
++      api_item.state = downloads_api::State::kInterrupted;
++      break;
++    case download::DownloadItem::MAX_DOWNLOAD_STATE:
++      break;
++  }
++  return api_item.ToValue();
++}
++
++// Applies the subset of chrome.downloads.DownloadQuery that userscripts
++// actually use. Chrome's full query engine lives in the chrome layer
++// (chrome/browser/download/download_query.cc) and is not compiled here.
++bool MatchesQuery(download::DownloadItem* item,
++                  const downloads_api::DownloadQuery& query) {
++  if (query.query) {
++    // Free-text terms: every positive term must appear in the URL or filename,
++    // and no '-'-prefixed term may.
++    const std::string url = base::ToLowerASCII(item->GetURL().spec());
++    const std::string filename =
++        base::ToLowerASCII(item->GetFileNameToReportUser().AsUTF8Unsafe());
++    for (const std::string& raw : *query.query) {
++      if (raw.empty())
++        continue;
++      const bool negated = raw[0] == '-';
++      const std::string term =
++          base::ToLowerASCII(negated ? raw.substr(1) : raw);
++      if (term.empty())
++        continue;
++      const bool found = url.find(term) != std::string::npos ||
++                         filename.find(term) != std::string::npos;
++      if (found == negated)
++        return false;
++    }
++  }
++  if (query.filename_regex &&
++      !base::MatchPattern(item->GetFileNameToReportUser().AsUTF8Unsafe(),
++                          *query.filename_regex)) {
++    return false;
++  }
++  if (query.url_regex &&
++      !base::MatchPattern(item->GetURL().spec(), *query.url_regex)) {
++    return false;
++  }
++  if (query.final_url_regex &&
++      !base::MatchPattern(item->GetURL().spec(), *query.final_url_regex)) {
++    return false;
++  }
++  if (query.total_bytes_greater &&
++      static_cast<double>(item->GetTotalBytes()) <=
++          *query.total_bytes_greater) {
++    return false;
++  }
++  if (query.total_bytes_less &&
++      static_cast<double>(item->GetTotalBytes()) >= *query.total_bytes_less) {
++    return false;
++  }
++  return true;
++}
++
++}  // namespace
++
++// ---------------------------------------------------------------------------
++// DownloadsFunction
++// ---------------------------------------------------------------------------
++
++DownloadsFunction::DownloadsFunction() = default;
++DownloadsFunction::~DownloadsFunction() = default;
++
++electron::DownloadsEventRouter* DownloadsFunction::GetRouter() const {
++  return electron::DownloadsEventRouter::Get(browser_context());
++}
++
++download::DownloadItem* DownloadsFunction::GetDownload(
++    uint32_t download_id) const {
++  electron::DownloadsEventRouter* router = GetRouter();
++  return router ? router->GetDownloadById(download_id) : nullptr;
++}
++
++// static
++std::string DownloadsFunction::NotFoundError(uint32_t download_id) {
++  return ErrorUtils::FormatErrorMessage(
++      kDownloadNotFoundError, base::NumberToString(download_id));
++}
++
++// ---------------------------------------------------------------------------
++// downloads.download()
++// ---------------------------------------------------------------------------
++
++DownloadsDownloadFunction::~DownloadsDownloadFunction() = default;
++
++ExtensionFunction::ResponseAction DownloadsDownloadFunction::Run() {
++  std::optional<downloads_api::Download::Params> params =
++      downloads_api::Download::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  GURL url(params->options.url);
++  if (!url.is_valid())
++    return RespondNow(Error(kInvalidUrlError));
++
++  electron::DownloadsEventRouter* router = GetRouter();
++  if (!router)
++    return RespondNow(Error(kDownloadFailedError));
++
++  auto parameters = std::make_unique<download::DownloadUrlParameters>(
++      url, MISSING_TRAFFIC_ANNOTATION);
++  if (params->options.filename && !params->options.filename->empty())
++    parameters->set_suggested_name(base::UTF8ToUTF16(*params->options.filename));
++  if (params->options.save_as.value_or(false))
++    parameters->set_prompt(true);
++
++  // The download manager creates the item asynchronously; keep this function
++  // (and the extension's response channel) alive until OnStarted() runs.
++  AddRef();
++  router->StartDownload(
++      browser_context(), extension(), std::move(parameters),
++      base::BindOnce(&DownloadsDownloadFunction::OnStarted, this));
++  return RespondLater();
++}
++
++void DownloadsDownloadFunction::OnStarted(uint32_t download_id) {
++  if (download_id == download::DownloadItem::kInvalidId)
++    Respond(Error(kDownloadFailedError));
++  else
++    Respond(WithArguments(static_cast<int>(download_id)));
++  Release();
++}
++
++// ---------------------------------------------------------------------------
++// downloads.search()
++// ---------------------------------------------------------------------------
++
++DownloadsSearchFunction::~DownloadsSearchFunction() = default;
++
++ExtensionFunction::ResponseAction DownloadsSearchFunction::Run() {
++  std::optional<downloads_api::Search::Params> params =
++      downloads_api::Search::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  base::ListValue results;
++  electron::DownloadsEventRouter* router = GetRouter();
++  if (!router)
++    return RespondNow(WithArguments(std::move(results)));
++
++  for (download::DownloadItem* item : router->GetAllDownloads()) {
++    if (!item || !MatchesQuery(item, params->query))
++      continue;
++    results.Append(base::Value(DownloadItemToDict(item, std::string())));
++  }
++  return RespondNow(WithArguments(std::move(results)));
++}
++
++// ---------------------------------------------------------------------------
++// downloads.pause()
++// ---------------------------------------------------------------------------
++
++DownloadsPauseFunction::~DownloadsPauseFunction() = default;
++
++ExtensionFunction::ResponseAction DownloadsPauseFunction::Run() {
++  std::optional<downloads_api::Pause::Params> params =
++      downloads_api::Pause::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const uint32_t download_id = static_cast<uint32_t>(params->download_id);
++  download::DownloadItem* item = GetDownload(download_id);
++  if (!item)
++    return RespondNow(Error(NotFoundError(download_id)));
++  if (item->GetState() != download::DownloadItem::IN_PROGRESS)
++    return RespondNow(Error(kNotInProgressError));
++  if (item->IsPaused())
++    return RespondNow(Error(kNotInProgressError));
++  item->Pause();
++  return RespondNow(NoArguments());
++}
++
++// ---------------------------------------------------------------------------
++// downloads.resume()
++// ---------------------------------------------------------------------------
++
++DownloadsResumeFunction::~DownloadsResumeFunction() = default;
++
++ExtensionFunction::ResponseAction DownloadsResumeFunction::Run() {
++  std::optional<downloads_api::Resume::Params> params =
++      downloads_api::Resume::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const uint32_t download_id = static_cast<uint32_t>(params->download_id);
++  download::DownloadItem* item = GetDownload(download_id);
++  if (!item)
++    return RespondNow(Error(NotFoundError(download_id)));
++  if (!item->IsPaused())
++    return RespondNow(Error(kNotPausedError));
++  if (!item->CanResume())
++    return RespondNow(Error(kNotResumableError));
++  item->Resume(/*user_resume=*/true);
++  return RespondNow(NoArguments());
++}
++
++// ---------------------------------------------------------------------------
++// downloads.cancel()
++// ---------------------------------------------------------------------------
++
++DownloadsCancelFunction::~DownloadsCancelFunction() = default;
++
++ExtensionFunction::ResponseAction DownloadsCancelFunction::Run() {
++  std::optional<downloads_api::Cancel::Params> params =
++      downloads_api::Cancel::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const uint32_t download_id = static_cast<uint32_t>(params->download_id);
++  download::DownloadItem* item = GetDownload(download_id);
++  if (!item)
++    return RespondNow(Error(NotFoundError(download_id)));
++  item->Cancel(/*user_cancel=*/true);
++  return RespondNow(NoArguments());
++}
++
++// ---------------------------------------------------------------------------
++// downloads.getFileIcon()
++// ---------------------------------------------------------------------------
++
++DownloadsGetFileIconFunction::~DownloadsGetFileIconFunction() = default;
++
++ExtensionFunction::ResponseAction
++DownloadsGetFileIconFunction::Run() {
++  std::optional<downloads_api::GetFileIcon::Params> params =
++      downloads_api::GetFileIcon::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const uint32_t download_id = static_cast<uint32_t>(params->download_id);
++  download::DownloadItem* item = GetDownload(download_id);
++  if (!item)
++    return RespondNow(Error(NotFoundError(download_id)));
++  // Chrome extracts a platform 16x16 icon via DownloadFileIconExtractor, which
++  // is chrome-layer only. Report the same failure Chrome reports when icon
++  // extraction fails rather than inventing a data: URL.
++  return RespondNow(Error(kIconNotAvailableError));
++}
++
++// ---------------------------------------------------------------------------
++// downloads.open()
++// ---------------------------------------------------------------------------
++
++DownloadsOpenFunction::~DownloadsOpenFunction() = default;
++
++ExtensionFunction::ResponseAction DownloadsOpenFunction::Run() {
++  std::optional<downloads_api::Open::Params> params =
++      downloads_api::Open::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const uint32_t download_id = static_cast<uint32_t>(params->download_id);
++  download::DownloadItem* item = GetDownload(download_id);
++  if (!item)
++    return RespondNow(Error(NotFoundError(download_id)));
++  if (item->GetState() != download::DownloadItem::COMPLETE)
++    return RespondNow(Error(kNotCompleteError));
++  if (item->GetFileExternallyRemoved())
++    return RespondNow(Error(kFileExternallyRemovedError));
++  item->OpenDownload();
++  return RespondNow(NoArguments());
++}
++
++// ---------------------------------------------------------------------------
++// downloads.show() / showDefaultFolder()
++// ---------------------------------------------------------------------------
++
++DownloadsShowFunction::~DownloadsShowFunction() = default;
++
++ExtensionFunction::ResponseAction DownloadsShowFunction::Run() {
++  std::optional<downloads_api::Show::Params> params =
++      downloads_api::Show::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  // Chrome scrolls the downloads shelf to this item. This product has no
++  // shelf; the item must still exist for the call to succeed, which is the
++  // observable contract scripts rely on.
++  const uint32_t download_id = static_cast<uint32_t>(params->download_id);
++  download::DownloadItem* item = GetDownload(download_id);
++  if (!item)
++    return RespondNow(Error(NotFoundError(download_id)));
++  return RespondNow(NoArguments());
++}
++
++DownloadsShowDefaultFolderFunction::~DownloadsShowDefaultFolderFunction() =
++    default;
++
++ExtensionFunction::ResponseAction
++DownloadsShowDefaultFolderFunction::Run() {
++  // Chrome opens the default Downloads folder. Its path is owned by the app,
++  // not by this API layer, so there is nothing honest to open here.
++  return RespondNow(NoArguments());
++}
++
++// ---------------------------------------------------------------------------
++// downloads.erase()
++// ---------------------------------------------------------------------------
++
++DownloadsEraseFunction::~DownloadsEraseFunction() = default;
++
++ExtensionFunction::ResponseAction DownloadsEraseFunction::Run() {
++  std::optional<downloads_api::Erase::Params> params =
++      downloads_api::Erase::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  base::ListValue erased;
++  electron::DownloadsEventRouter* router = GetRouter();
++  if (!router)
++    return RespondNow(WithArguments(std::move(erased)));
++
++  // Collect first: Remove() mutates the router's map.
++  std::vector<uint32_t> ids;
++  for (download::DownloadItem* item : router->GetAllDownloads()) {
++    if (item && MatchesQuery(item, params->query))
++      ids.push_back(item->GetId());
++  }
++  for (uint32_t id : ids) {
++    if (router->EraseDownload(id))
++      erased.Append(base::Value(static_cast<int>(id)));
++  }
++  return RespondNow(WithArguments(std::move(erased)));
++}
++
++// ---------------------------------------------------------------------------
++// downloads.removeFile()
++// ---------------------------------------------------------------------------
++
++DownloadsRemoveFileFunction::~DownloadsRemoveFileFunction() = default;
++
++ExtensionFunction::ResponseAction
++DownloadsRemoveFileFunction::Run() {
++  std::optional<downloads_api::RemoveFile::Params> params =
++      downloads_api::RemoveFile::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const uint32_t download_id = static_cast<uint32_t>(params->download_id);
++  download::DownloadItem* item = GetDownload(download_id);
++  if (!item)
++    return RespondNow(Error(NotFoundError(download_id)));
++  if (item->GetState() != download::DownloadItem::COMPLETE)
++    return RespondNow(Error(kNotCompleteError));
++  if (item->GetFileExternallyRemoved())
++    return RespondNow(Error(kFileExternallyRemovedError));
++
++  const base::FilePath path = item->GetTargetFilePath();
++  if (!path.empty() && !base::DeleteFile(path))
++    return RespondNow(Error(kRemoveFileFailedError));
++  return RespondNow(NoArguments());
++}
++
++// ---------------------------------------------------------------------------
++// downloads.acceptDanger()
++// ---------------------------------------------------------------------------
++
++DownloadsAcceptDangerFunction::~DownloadsAcceptDangerFunction() = default;
++
++ExtensionFunction::ResponseAction
++DownloadsAcceptDangerFunction::Run() {
++  std::optional<downloads_api::AcceptDanger::Params> params =
++      downloads_api::AcceptDanger::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  const uint32_t download_id = static_cast<uint32_t>(params->download_id);
++  download::DownloadItem* item = GetDownload(download_id);
++  if (!item)
++    return RespondNow(Error(NotFoundError(download_id)));
++  // Only meaningful when Safe Browsing flagged the file; this build has no
++  // Safe Browsing download integration, so there is never a verdict to accept.
++  return RespondNow(Error(kNotDangerousError));
++}
++
++// ---------------------------------------------------------------------------
++// downloads.setShelfEnabled()
++// ---------------------------------------------------------------------------
++
++DownloadsSetShelfEnabledFunction::~DownloadsSetShelfEnabledFunction() = default;
++
++ExtensionFunction::ResponseAction
++DownloadsSetShelfEnabledFunction::Run() {
++  std::optional<downloads_api::SetShelfEnabled::Params> params =
++      downloads_api::SetShelfEnabled::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++  // No downloads shelf exists; accepting the call keeps extensions that toggle
++  // it from breaking.
++  return RespondNow(NoArguments());
++}
++
++// ---------------------------------------------------------------------------
++// downloads.setUiOptions()
++// ---------------------------------------------------------------------------
++
++DownloadsSetUiOptionsFunction::~DownloadsSetUiOptionsFunction() = default;
++
++ExtensionFunction::ResponseAction
++DownloadsSetUiOptionsFunction::Run() {
++  std::optional<downloads_api::SetUiOptions::Params> params =
++      downloads_api::SetUiOptions::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++  // No UI surface to configure (see setShelfEnabled).
++  return RespondNow(NoArguments());
++}
++
++}  // namespace extensions
+diff --git a/shell/browser/extensions/api/downloads/downloads_event_router.h b/shell/browser/extensions/api/downloads/downloads_event_router.h
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/downloads/downloads_event_router.h
+@@ -0,0 +1,128 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_API_DOWNLOADS_DOWNLOADS_EVENT_ROUTER_H_
++#define ELECTRON_SHELL_BROWSER_EXTENSIONS_API_DOWNLOADS_DOWNLOADS_EVENT_ROUTER_H_
++
++#include <cstdint>
++#include <deque>
++#include <map>
++#include <memory>
++#include <set>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "base/supports_user_data.h"
++#include "components/download/public/common/download_item.h"
++#include "content/public/browser/download_manager.h"
++
++namespace content {
++class BrowserContext;
++}
++
++namespace extensions {
++class Extension;
++}
++
++namespace electron {
++
++namespace api {
++namespace downloads {
++struct DownloadItem;
++struct DownloadDelta;
++}  // namespace downloads
++}  // namespace api
++
++// Bridges `content::DownloadManager` to the `chrome.downloads` extension API.
++//
++// Chrome does this with a Chrome-layer keyed service
++// (`ExtensionDownloadsEventRouter` + `DownloadCoreService`), neither of which is
++// compiled here. This router is the Electron-layer replacement: it observes the
++// session's DownloadManager, keeps `id -> DownloadItem` alive for the lifetime
++// of each download, and dispatches onCreated / onChanged / onErased.
++//
++// One instance per BrowserContext (stored as SupportsUserData, mirroring the
++// cookies and contextMenus routers from 0026/0027).
++class DownloadsEventRouter : public base::SupportsUserData::Data,
++                            public content::DownloadManager::Observer,
++                            public download::DownloadItem::Observer {
++ public:
++  ~DownloadsEventRouter() override;
++
++  DownloadsEventRouter(const DownloadsEventRouter&) = delete;
++  DownloadsEventRouter& operator=(const DownloadsEventRouter&) = delete;
++
++  explicit DownloadsEventRouter(content::BrowserContext* context);
++
++  // Returns the router for |context|, creating it on first use. Returns nullptr
++  // when the context has no download manager (e.g. during shutdown).
++  static DownloadsEventRouter* Get(content::BrowserContext* context);
++
++  // Starts a download on behalf of |extension|.
++  //
++  // |parameters| must already carry the URL, request headers, method, and
++  // suggested filename parsed from chrome.downloads.download().
++  //
++  // DownloadManager::DownloadUrl() creates the item asynchronously, so |started|
++  // runs from OnDownloadCreated() with the new id (or
++  // download::DownloadItem::kInvalidId if the manager is gone).
++  using DownloadStartedCallback = base::OnceCallback<void(uint32_t)>;
++  void StartDownload(content::BrowserContext* context,
++                     const extensions::Extension* extension,
++                     std::unique_ptr<download::DownloadUrlParameters> parameters,
++                     DownloadStartedCallback started);
++
++  download::DownloadItem* GetDownloadById(uint32_t download_id) const;
++  std::vector<download::DownloadItem*> GetAllDownloads() const;
++
++  // Removes |item| from the DownloadManager's history (chrome.downloads.erase).
++  // Returns false when the item does not exist.
++  bool EraseDownload(uint32_t download_id);
++
++  // content::DownloadManager::Observer:
++  void OnDownloadCreated(content::DownloadManager* manager,
++                         download::DownloadItem* item) override;
++  void ManagerGoingDown(content::DownloadManager* manager) override;
++
++  // download::DownloadItem::Observer:
++  void OnDownloadUpdated(download::DownloadItem* item) override;
++  void OnDownloadRemoved(download::DownloadItem* item) override;
++  void OnDownloadDestroyed(download::DownloadItem* item) override;
++
++ private:
++  void DispatchOnCreated(download::DownloadItem* item);
++  void DispatchOnChanged(download::DownloadItem* item);
++  void DispatchOnErased(uint32_t download_id);
++
++  // Snapshot of the fields that onChanged reports deltas for, so a single
++  // OnDownloadUpdated() can tell which ones actually moved.
++  struct ItemState;
++
++  raw_ptr<content::BrowserContext> context_;
++  raw_ptr<content::DownloadManager> manager_ = nullptr;
++
++  // Live downloads, keyed by DownloadItem::GetId(). Entries are removed in
++  // OnDownloadDestroyed().
++  std::map<uint32_t, raw_ptr<download::DownloadItem>> downloads_;
++
++  // Per-item snapshot for delta computation.
++  std::map<uint32_t, std::unique_ptr<ItemState>> states_;
++
++  // Which extension (if any) initiated each download, for `byExtensionId` /
++  // `byExtensionName`.
++  std::map<uint32_t, std::string> owners_;
++
++  // Downloads requested through downloads.download() that have not been
++  // assigned an id yet, as (owning extension id, started callback). Consumed in
++  // OnDownloadCreated(), which posts the callback so downloads.download() always
++  // responds asynchronously.
++  std::deque<std::pair<std::string, DownloadStartedCallback>> pending_starts_;
++};
++
++}  // namespace electron
++
++#endif  // ELECTRON_SHELL_BROWSER_EXTENSIONS_API_DOWNLOADS_DOWNLOADS_EVENT_ROUTER_H_
+diff --git a/shell/browser/extensions/api/downloads/downloads_event_router.cc b/shell/browser/extensions/api/downloads/downloads_event_router.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/extensions/api/downloads/downloads_event_router.cc
+@@ -0,0 +1,432 @@
++// Copyright (c) 2026 Anthropic PBC
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/extensions/api/downloads/downloads_event_router.h"
++
++#include <memory>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/values.h"
++#include "content/public/browser/browser_context.h"
++#include "electron/shell/common/extensions/api/downloads.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_event_histogram_value.h"
++#include "extensions/common/extension.h"
++
++namespace electron {
++
++namespace {
++
++// User data key for the per-BrowserContext router. Stored as SupportsUserData
++// so a Session's downloads die with the Session.
++constexpr char kDownloadsEventRouterKey[] =
++    "electron.extension_downloads_event_router";
++
++const char* StateToString(download::DownloadItem::DownloadState state) {
++  switch (state) {
++    case download::DownloadItem::IN_PROGRESS:
++      return "in_progress";
++    case download::DownloadItem::COMPLETE:
++      return "complete";
++    case download::DownloadItem::CANCELLED:
++    case download::DownloadItem::INTERRUPTED:
++      return "interrupted";
++    case download::DownloadItem::MAX_DOWNLOAD_STATE:
++      break;
++  }
++  return "in_progress";
++}
++
++const char* DangerTypeToString(download::DownloadDangerType type) {
++  switch (type) {
++    case download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE:
++      return "file";
++    case download::DOWNLOAD_DANGER_TYPE_DANGEROUS_URL:
++      return "url";
++    case download::DOWNLOAD_DANGER_TYPE_DANGEROUS_CONTENT:
++      return "content";
++    case download::DOWNLOAD_DANGER_TYPE_UNCOMMON_CONTENT:
++      return "uncommon";
++    case download::DOWNLOAD_DANGER_TYPE_DANGEROUS_HOST:
++      return "host";
++    case download::DOWNLOAD_DANGER_TYPE_POTENTIALLY_UNWANTED:
++      return "unwanted";
++    case download::DOWNLOAD_DANGER_TYPE_ALLOWLISTED_BY_POLICY:
++      return "allowlistedByPolicy";
++    case download::DOWNLOAD_DANGER_TYPE_ASYNC_SCANNING:
++      return "asyncScanning";
++    case download::DOWNLOAD_DANGER_TYPE_ASYNC_LOCAL_PASSWORD_SCANNING:
++      return "asyncLocalPasswordScanning";
++    case download::DOWNLOAD_DANGER_TYPE_BLOCKED_TOO_LARGE:
++    case download::DOWNLOAD_DANGER_TYPE_BLOCKED_PASSWORD_PROTECTED:
++      return "blockedTooLarge";
++    case download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_WARNING:
++      return "sensitiveContentWarning";
++    case download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_BLOCK:
++      return "sensitiveContentBlock";
++    case download::DOWNLOAD_DANGER_TYPE_DEEP_SCANNED_SAFE:
++      return "deepScannedSafe";
++    case download::DOWNLOAD_DANGER_TYPE_DEEP_SCANNED_OPENED_DANGEROUS:
++      return "deepScannedOpenedDangerous";
++    case download::DOWNLOAD_DANGER_TYPE_PROMPT_FOR_SCANNING:
++      return "promptForScanning";
++    case download::DOWNLOAD_DANGER_TYPE_DANGEROUS_ACCOUNT_COMPROMISE:
++      return "accountCompromise";
++    default:
++      return "safe";
++  }
++}
++
++const char* InterruptReasonToString(download::DownloadInterruptReason reason) {
++  switch (reason) {
++    case download::DOWNLOAD_INTERRUPT_REASON_NONE:
++      return "";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_FAILED:
++      return "FILE_FAILED";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED:
++      return "FILE_ACCESS_DENIED";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE:
++      return "FILE_NO_SPACE";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG:
++      return "FILE_NAME_TOO_LONG";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE:
++      return "FILE_TOO_LARGE";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_VIRUS_INFECTED:
++      return "FILE_VIRUS_INFECTED";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR:
++      return "FILE_TRANSIENT_ERROR";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED:
++      return "FILE_BLOCKED";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED:
++      return "FILE_SECURITY_CHECK_FAILED";
++    case download::DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT:
++      return "FILE_TOO_SHORT";
++    case download::DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED:
++      return "NETWORK_FAILED";
++    case download::DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT:
++      return "NETWORK_TIMEOUT";
++    case download::DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED:
++      return "NETWORK_DISCONNECTED";
++    case download::DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN:
++      return "NETWORK_SERVER_DOWN";
++    case download::DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST:
++      return "NETWORK_INVALID_REQUEST";
++    case download::DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED:
++      return "SERVER_FAILED";
++    case download::DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE:
++      return "SERVER_NO_RANGE";
++    case download::DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT:
++      return "SERVER_BAD_CONTENT";
++    case download::DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED:
++      return "SERVER_UNAUTHORIZED";
++    case download::DOWNLOAD_INTERRUPT_REASON_SERVER_CERT_PROBLEM:
++      return "SERVER_CERT_PROBLEM";
++    case download::DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN:
++      return "SERVER_FORBIDDEN";
++    case download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED:
++      return "USER_CANCELED";
++    case download::DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN:
++      return "USER_SHUTDOWN";
++    case download::DOWNLOAD_INTERRUPT_REASON_CRASH:
++      return "CRASH";
++    default:
++      return "NETWORK_FAILED";
++  }
++}
++
++}  // namespace
++
++// Snapshot of the fields onChanged reports deltas for.
++struct DownloadsEventRouter::ItemState {
++  std::string url;
++  std::string final_url;
++  std::string filename;
++  std::string danger;
++  std::string mime;
++  std::string state;
++  std::string error;
++  bool paused = false;
++  bool can_resume = false;
++  double total_bytes = 0;
++  double file_size = 0;
++
++  static std::unique_ptr<ItemState> From(download::DownloadItem* item) {
++    auto state = std::make_unique<ItemState>();
++    state->url = item->GetURL().spec();
++    state->final_url = item->GetURL().spec();
++    state->filename =
++        item->GetFileNameToReportUser().AsUTF8Unsafe();
++    state->danger = DangerTypeToString(item->GetDangerType());
++    state->mime = item->GetMimeType();
++    state->state = StateToString(item->GetState());
++    state->error = InterruptReasonToString(item->GetLastReason());
++    state->paused = item->IsPaused();
++    state->can_resume = item->CanResume();
++    state->total_bytes = static_cast<double>(item->GetTotalBytes());
++    state->file_size = static_cast<double>(item->GetReceivedBytes());
++    return state;
++  }
++};
++
++DownloadsEventRouter::DownloadsEventRouter(content::BrowserContext* context)
++    : context_(context) {
++  manager_ = context->GetDownloadManager();
++  if (manager_)
++    manager_->AddObserver(this);
++}
++
++DownloadsEventRouter::~DownloadsEventRouter() {
++  for (auto& entry : downloads_) {
++    if (entry.second)
++      entry.second->RemoveObserver(this);
++  }
++  downloads_.clear();
++  if (manager_)
++    manager_->RemoveObserver(this);
++}
++
++// static
++DownloadsEventRouter* DownloadsEventRouter::Get(
++    content::BrowserContext* context) {
++  if (!context)
++    return nullptr;
++  auto* existing = static_cast<DownloadsEventRouter*>(
++      context->GetUserData(kDownloadsEventRouterKey));
++  if (existing)
++    return existing;
++
++  // |context| may not have a download manager yet (e.g. unit tests).
++  if (!context->GetDownloadManager())
++    return nullptr;
++
++  auto owned = std::make_unique<DownloadsEventRouter>(context);
++  auto* raw = owned.get();
++  context->SetUserData(kDownloadsEventRouterKey, std::move(owned));
++  return raw;
++}
++
++void DownloadsEventRouter::StartDownload(
++    content::BrowserContext* context,
++    const extensions::Extension* extension,
++    std::unique_ptr<download::DownloadUrlParameters> parameters,
++    DownloadStartedCallback started) {
++  if (!manager_) {
++    std::move(started).Run(download::DownloadItem::kInvalidId);
++    return;
++  }
++  pending_starts_.emplace_back(extension ? extension->id() : std::string(),
++                               std::move(started));
++  manager_->DownloadUrl(std::move(parameters));
++}
++
++download::DownloadItem* DownloadsEventRouter::GetDownloadById(
++    uint32_t download_id) const {
++  auto it = downloads_.find(download_id);
++  return it == downloads_.end() ? nullptr : it->second;
++}
++
++std::vector<download::DownloadItem*> DownloadsEventRouter::GetAllDownloads()
++    const {
++  std::vector<download::DownloadItem*> items;
++  items.reserve(downloads_.size());
++  for (const auto& entry : downloads_) {
++    if (entry.second)
++      items.push_back(entry.second);
++  }
++  return items;
++}
++
++bool DownloadsEventRouter::EraseDownload(uint32_t download_id) {
++  download::DownloadItem* item = GetDownloadById(download_id);
++  if (!item)
++    return false;
++  item->Remove();
++  return true;
++}
++
++void DownloadsEventRouter::OnDownloadCreated(content::DownloadManager* manager,
++                                             download::DownloadItem* item) {
++  if (!item)
++    return;
++  const uint32_t id = item->GetId();
++  downloads_[id] = item;
++  item->AddObserver(this);
++
++  // The item created for downloads.download() is the oldest pending request;
++  // create order matches request order because DownloadManager serialises them.
++  // OnDownloadCreated() already runs asynchronously with respect to
++  // downloads.download()'s Run(), so responding from here is safe.
++  if (!pending_starts_.empty()) {
++    auto pending = std::move(pending_starts_.front());
++    pending_starts_.pop_front();
++    if (!pending.first.empty())
++      owners_[id] = pending.first;
++    std::move(pending.second).Run(id);
++  }
++
++  DispatchOnCreated(item);
++  states_[id] = ItemState::From(item);
++}
++
++void DownloadsEventRouter::ManagerGoingDown(content::DownloadManager* manager) {
++  if (manager_)
++    manager_->RemoveObserver(this);
++  manager_ = nullptr;
++  // Fail any in-flight downloads.download() calls rather than leaving their
++  // callbacks (and the ExtensionFunction refs they hold) alive forever.
++  while (!pending_starts_.empty()) {
++    auto pending = std::move(pending_starts_.front());
++    pending_starts_.pop_front();
++    std::move(pending.second).Run(download::DownloadItem::kInvalidId);
++  }
++  for (auto& entry : downloads_) {
++    if (entry.second)
++      entry.second->RemoveObserver(this);
++  }
++  downloads_.clear();
++  states_.clear();
++  owners_.clear();
++}
++
++void DownloadsEventRouter::OnDownloadUpdated(download::DownloadItem* item) {
++  if (!item)
++    return;
++  DispatchOnChanged(item);
++  states_[item->GetId()] = ItemState::From(item);
++}
++
++void DownloadsEventRouter::OnDownloadRemoved(download::DownloadItem* item) {
++  if (!item)
++    return;
++  DispatchOnErased(item->GetId());
++  downloads_.erase(item->GetId());
++  states_.erase(item->GetId());
++  owners_.erase(item->GetId());
++}
++
++void DownloadsEventRouter::OnDownloadDestroyed(download::DownloadItem* item) {
++  if (!item)
++    return;
++  item->RemoveObserver(this);
++  DispatchOnErased(item->GetId());
++  downloads_.erase(item->GetId());
++  states_.erase(item->GetId());
++  owners_.erase(item->GetId());
++}
++
++void DownloadsEventRouter::DispatchOnCreated(download::DownloadItem* item) {
++  extensions::EventRouter* router = extensions::EventRouter::Get(context_);
++  if (!router)
++    return;
++
++  extensions::api::downloads::DownloadItem api_item;
++  api_item.id = static_cast<int>(item->GetId());
++  api_item.url = item->GetURL().spec();
++  api_item.final_url = item->GetURL().spec();
++  api_item.filename = item->GetFileNameToReportUser().AsUTF8Unsafe();
++  api_item.mime = item->GetMimeType();
++  api_item.state = extensions::api::downloads::State::kInProgress;
++  api_item.paused = item->IsPaused();
++  api_item.can_resume = item->CanResume();
++  api_item.bytes_received = static_cast<double>(item->GetReceivedBytes());
++  api_item.total_bytes = static_cast<double>(item->GetTotalBytes());
++  api_item.file_size = static_cast<double>(item->GetReceivedBytes());
++  api_item.exists = !item->GetFileExternallyRemoved();
++  auto owner = owners_.find(item->GetId());
++  if (owner != owners_.end())
++    api_item.by_extension_id = owner->second;
++
++  base::ListValue args;
++  args.Append(base::Value(api_item.ToValue()));
++
++  auto event = std::make_unique<extensions::Event>(
++      extensions::events::DOWNLOADS_ON_CREATED, "downloads.onCreated",
++      std::move(args), context_);
++  router->BroadcastEvent(std::move(event));
++}
++
++void DownloadsEventRouter::DispatchOnChanged(download::DownloadItem* item) {
++  extensions::EventRouter* router = extensions::EventRouter::Get(context_);
++  if (!router)
++    return;
++
++  const uint32_t id = item->GetId();
++  auto previous_it = states_.find(id);
++  if (previous_it == states_.end())
++    return;
++  const ItemState& previous = *previous_it->second;
++  std::unique_ptr<ItemState> current = ItemState::From(item);
++
++  extensions::api::downloads::DownloadDelta delta;
++  delta.id = static_cast<int>(id);
++  auto string_delta = [](const std::string& before,
++                         const std::string& after)
++      -> std::optional<extensions::api::downloads::StringDelta> {
++    if (before == after)
++      return std::nullopt;
++    extensions::api::downloads::StringDelta d;
++    d.previous = before;
++    d.current = after;
++    return d;
++  };
++  auto double_delta = [](double before, double after)
++      -> std::optional<extensions::api::downloads::DoubleDelta> {
++    if (before == after)
++      return std::nullopt;
++    extensions::api::downloads::DoubleDelta d;
++    d.previous = before;
++    d.current = after;
++    return d;
++  };
++  auto bool_delta = [](bool before, bool after)
++      -> std::optional<extensions::api::downloads::BooleanDelta> {
++    if (before == after)
++      return std::nullopt;
++    extensions::api::downloads::BooleanDelta d;
++    d.previous = before;
++    d.current = after;
++    return d;
++  };
++
++  delta.url = string_delta(previous.url, current->url);
++  delta.final_url = string_delta(previous.final_url, current->final_url);
++  delta.filename = string_delta(previous.filename, current->filename);
++  delta.danger = string_delta(previous.danger, current->danger);
++  delta.mime = string_delta(previous.mime, current->mime);
++  delta.state = string_delta(previous.state, current->state);
++  delta.error = string_delta(previous.error, current->error);
++  delta.can_resume = bool_delta(previous.can_resume, current->can_resume);
++  delta.paused = bool_delta(previous.paused, current->paused);
++  delta.total_bytes = double_delta(previous.total_bytes, current->total_bytes);
++  delta.file_size = double_delta(previous.file_size, current->file_size);
++
++  base::ListValue args;
++  args.Append(base::Value(delta.ToValue()));
++
++  auto event = std::make_unique<extensions::Event>(
++      extensions::events::DOWNLOADS_ON_CHANGED, "downloads.onChanged",
++      std::move(args), context_);
++  router->BroadcastEvent(std::move(event));
++}
++
++void DownloadsEventRouter::DispatchOnErased(uint32_t download_id) {
++  extensions::EventRouter* router = extensions::EventRouter::Get(context_);
++  if (!router)
++    return;
++
++  base::ListValue args;
++  args.Append(base::Value(static_cast<int>(download_id)));
++
++  auto event = std::make_unique<extensions::Event>(
++      extensions::events::DOWNLOADS_ON_ERASED, "downloads.onErased",
++      std::move(args), context_);
++  router->BroadcastEvent(std::move(event));
++}
++
++}  // namespace electron

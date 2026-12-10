@@ -273,9 +273,9 @@ async function main() {
     }, control)
     assert.equal(controlWarnings.warnings.length, 1,
       `对照组应当产生一条 ExtensionLoadWarning：${JSON.stringify(controlWarnings.warnings)}`)
-    // cookies 与 contextMenus 已由内核实现（0026 / 0027），官方清单里未识别的
-    // 只剩 identity 与 downloads。
-    for (const name of ['identity', 'downloads']) {
+    // cookies / contextMenus / downloads 的权限均已由内核注册（0026 / 0027 / 0028），
+    // 官方清单里未识别的只剩 identity。
+    for (const name of ['identity']) {
       assert.match(controlWarnings.warnings[0], new RegExp(`Permission '${name}' is unknown\\.`),
         `对照组的警告里缺少 ${name}`)
     }
