@@ -1652,3 +1652,50 @@ sticky 头部压住的那个点，`DOM.getNodeForLocation` 返回的是 **`comma
 
 > 若内核提供**增量** AX 接口（例如 `Accessibility.getChildAXNodes` 这类按需取子节点），
 > 才可能同时省掉两者。那属于"内核突破"候选，不在当前范围。
+
+## 30. 要不要做内核增量 AX 接口？——不需要（2026-12-11）
+
+§29.7 定性了"`queryAXTree` 贵在每次全树更新 + 全树遍历"。于是自然要问：
+是不是该在内核里加一个增量接口。**先查了协议，发现增量接口已经存在。**
+
+### 30.1 协议里已有的三个增量接口
+
+| 方法 | 用途 |
+| --- | --- |
+| `Accessibility.getRootAXNode(frameId?)` | 取该帧的 AX 根节点（含 `childIds`） |
+| `Accessibility.getChildAXNodes(id, frameId?)` | **按节点 id 取子节点**——真·增量 |
+| `Accessibility.getAXNodeAndAncestors(nodeId / backendNodeId / objectId)` | 取某节点 + 其祖先链 |
+
+### 30.2 实测（4399，同机）
+
+| 调用 | 耗时 |
+| --- | --- |
+| `getRootAXNode` | **53 ms**（这一次付了"全树更新"的钱） |
+| **`getChildAXNodes` 单次** | **1 ms** |
+| 逐层下钻 2 次 | 合计 1 ms |
+| **`getAXNodeAndAncestors`** | **1 ms / 1 节点** |
+| `getPartialAXTree(fetchRelatives:true)` | 1 ms / 3 节点 |
+
+⇒ **增量接口单次成本是 1 ms 量级，比 `queryAXTree` 的 110–140 ms 便宜两个数量级。**
+贵的那个是"每次调用都重新确认全树最新 + 遍历整棵树做匹配"；按节点取值不碰全树。
+
+### 30.3 结论：不需要内核补丁
+
+| 问题 | 判断 |
+| --- | --- |
+| 缺增量接口吗 | **不缺**，`getChildAXNodes` / `getAXNodeAndAncestors` 就是 |
+| 全树更新的钱要付吗 | 要，但只付一次（`getRootAXNode` 53 ms），不是每次查询都付 |
+| 每候选成本 | **约 1 ms**（`getAXNodeAndAncestors` 实测 1 ms / 1 节点） |
+| 300 候选的总价 | 约 **300 ms + 53 ms ≈ 350 ms**（4399 规模） |
+| 内核补丁能改善吗 | **改善有限**：最多省掉那 53 ms 的一次性更新；300 ms 的逐节点取值是接口本身的下限 |
+
+**所以不做内核补丁。** 真正该做的是"别用 `queryAXTree`"（已在 §29 决定），
+而不是改内核——问题在**用法**，不在**能力**。
+
+### 30.4 一个零风险的后续优化
+
+`getAXNodeAndAncestors` 返回"节点 + 祖先链"，比 `getPartialAXTree(fetchRelatives:true)`
+少返回兄弟/子节点（1 个 vs 3 个）。本轮实测两者都是 1 ms，**没测出差异**；
+但语义上它更贴合 H24（只需要祖先链），**若将来要微调，换它是零风险的**。
+
+允许集里那三个增量方法**已撤回登记**：目前没有调用方，按 H31 的原则不长期挂空权限。

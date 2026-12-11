@@ -113,3 +113,4 @@ export function classifyMethod(method: string): Classification {
 export function allowedMethods(): string[] {
   return [...ALLOWED.keys()].sort()
 }
+
