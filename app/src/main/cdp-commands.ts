@@ -71,11 +71,12 @@ const FORBIDDEN_PREFIX = new Map<string, string>([
   ['Network.', '不在 A3 范围']
 ])
 
-/** 参数约束（H19）。返回错误说明则拒绝调用，返回 undefined 表示通过。 */
+/** 参数约束（H19 / H25）。返回错误说明则拒绝调用，返回 undefined 表示通过。 */
 export function checkParams(method: string, params: Record<string, unknown> = {}): string | undefined {
-  if (method === 'Accessibility.getPartialAXTree' && params.fetchRelatives !== false) {
-    // 协议默认是 true，会顺手抓祖先/兄弟/子节点：既慢又改变语义
-    return 'fetchRelatives 必须显式为 false'
+  if (method === 'Accessibility.getPartialAXTree' && params.fetchRelatives !== true) {
+    // 必须显式 true：观察链路要靠它带回祖先链（命中项常是候选内部的文本元素），
+    // 详见契约 H24/H25。早期 H19 曾要求 false，那会丢失祖先，已废止。
+    return 'fetchRelatives 必须显式为 true'
   }
   if (method === 'DOM.describeNode') {
     const depth = params.depth

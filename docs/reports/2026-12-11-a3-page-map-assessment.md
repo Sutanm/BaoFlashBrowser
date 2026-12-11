@@ -483,6 +483,61 @@ Chrome 官方的长任务指引给的也是同一个方向：`scheduler.yield()`
 > 第二版因默认 userData 被占而 `Unable to move the cache` 直接起不来。
 > 两者都不是结论问题，但都得先修才能出数。
 
+#### 2.8.10 R1：候选 → CDP 节点的桥（2026-12-11）
+
+设计观察链路时假设可以「脚本出候选 → `objectId` → `DOM.requestNode` → 节点」。
+核对协议后发现两个硬事实，之后实测又推翻了第三条假设。
+
+**三个否定结果：**
+
+| 假设 | 实测 |
+| --- | --- |
+| 一次 `Runtime.evaluate` 能给每个候选一个 `objectId` | ❌ 只回**整个返回值**的一个 `objectId`；拆元素要 `Runtime.getProperties`，等于多开第二个 `Runtime.*` |
+| `DOM.describeNode` 能给出 `parentId`，从而沿 DOM 祖先链回溯 | ❌ **`parentId` 不返回**，walk 在第 0 跳就断 |
+| 命中测试返回的就是候选本身 | ❌ 点 `<button><span><b>` 的中心，返回的是 **`<b>`**（role=`none`） |
+
+**七种形态的命中结果：**
+
+| 候选 | 命中自身 | 说明 |
+| --- | --- | --- |
+| 容器 div / 普通按钮 / 四层嵌套按钮 / 纯文本 p | ✅ | — |
+| 按钮内含 span/b | ❌ | 返回最内层 `<b>` |
+| 被浮层遮挡的按钮 | ❌ | 返回浮层（**这是正确行为**） |
+| 半出视口 | ❌ | `No node found`（中心已在视口外） |
+
+**解法：`getPartialAXTree({fetchRelatives:true})` 带回祖先链。**
+
+命中 `<b>` 时，一次调用拿到的 role 序列是
+`["none","button","generic","none","RootWebArea"]`——按钮就在里面，5 节点 / 2.3 KB。
+
+**成本（p50, n=50）**：
+
+| 调用 | p50 |
+| --- | --- |
+| `getPartialAXTree(false)` | 0.174 ms |
+| **`getPartialAXTree(true)`** | **0.325 ms** |
+| `getNodeForLocation` | 0.090 ms |
+
+⇒ 带祖先**不到两倍**，不必为省钱先取一次再补。
+
+**最终链路（不需要 `Runtime.*`）**：
+
+```
+script 出 rect（只是几何提示）
+  → getNodeForLocation(中心)           0.09 ms
+  → getPartialAXTree(fetchRelatives:true) 0.33 ms → 祖先链 + role
+  → 取最近的交互型祖先为目标
+  → getContentQuads(目标)               0.10 ms
+──────────────────────────────────────
+单候选 ≈ 0.5 ms；300 候选 ≈ 150 ms，单次阻塞 < 1 ms
+```
+
+> 300 候选的 150 ms 比早先估的"≈70 ms"高，因为那版假设了 `fetchRelatives:false`。
+> 但仍远优于 `getFullAXTree` 的 758 ms / 冻结 470 ms。
+
+**副产品**：脚本产出的只是几何提示，**身份一律来自命中测试 + AX 祖先链**。
+于是"把脚本里的 JS 对象映射回 CDP 节点"这个缺口根本不存在——H21 原设想的 `objectId` 路线作废。
+
 #### 实测到的七个坑（每一条都会改变实现）
 
 | # | 坑 | 后果 |

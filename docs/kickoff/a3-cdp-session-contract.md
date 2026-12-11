@@ -93,7 +93,7 @@ export interface CdpSession {
 
 | 类 | 方法 | 强制参数（H19） |
 | --- | --- | --- |
-| **只读观察** | `DOM.getNodeForLocation`、`getContentQuads`、`describeNode`、`getDocument`、`resolveNode`、`getBoxModel`、`pushNodesByBackendIdsToFrontend`、**`requestNode`**、**`getFrameOwner`**、`Accessibility.getPartialAXTree`、`Page.getLayoutMetrics`、`getFrameTree` | `getPartialAXTree` **必须 `fetchRelatives:false`**（协议默认 `true`，会抓祖先/兄弟/子节点）；`describeNode` 的 `depth` ≤ 1；`getDocument` 的 `depth` ≤ 2 |
+| **只读观察** | `DOM.getNodeForLocation`、`getContentQuads`、`describeNode`、`getDocument`、`resolveNode`、`getBoxModel`、`pushNodesByBackendIdsToFrontend`、**`requestNode`**、**`getFrameOwner`**、`Accessibility.getPartialAXTree`、`Page.getLayoutMetrics`、`getFrameTree` | `getPartialAXTree` **必须 `fetchRelatives:true`**（H25：观察链路要靠它带回祖先链）；`describeNode` 的 `depth` ≤ 1；`getDocument` 的 `depth` ≤ 2 |
 | **观察脚本** | `evaluateObservationScript`（A3 自有、编译期固定的只读脚本，见 H21） | 脚本 id 白名单；返回 `returnByValue` |
 | **视觉瞬态** | `Overlay.highlightQuad` / `highlightNode` / `hideHighlight` | 必须持 `VisualLock`（H18） |
 | **离线例外** | `DOMSnapshot.captureSnapshot` | **移出在线观察路径**（H20）：无视口裁剪参数、无法在执行前限量 |
@@ -119,7 +119,7 @@ export interface CdpSession {
 | **H6** | `consume.close()` → 释放该消费者全部域 → 若已是最后一个消费者则 detach（沿用现有语义） | 不新增清理路径 |
 | **H7** | `send` 在 `consumer.closed` / 连接停止 / `target` 已分离时，沿用既有 `closed` / `detached` / `target-detached` | A3 不需要新的失效传播 |
 | **H8** | **`Emulation.*` 消费者不可用**，`CdpDomain` 不含 `Emulation` | 它会同时改变 quads 与 `capturePage` 的视口，打破 `DIP = CSS × zoom` / `物理 = CSS × DPR` 而不报错。宿主若确需使用，必须同时广播 `transform-stale` 使全部 A3 引用失效 |
-| **H9** | **禁止 `Accessibility.getFullAXTree`**。几何扫描必须**分片让出**（每 8 ms 或更短），AX 只按候选逐个取 `getPartialAXTree({backendNodeId, fetchRelatives:false})` | **已实测**：`getFullAXTree` 758 ms 且冻结 rAF **470 ms**；而分片扫描 8000 元素只用 20 ms、单次阻塞 8.3 ms，逐节点 `getPartialAXTree` ≈0.15 ms/次。阻塞发生在**渲染进程主线程**，hub 排队无法缓解 |
+| **H9** | **禁止 `Accessibility.getFullAXTree`**。几何扫描必须**分片让出**（每 8 ms 或更短），AX 只按候选逐个取 `getPartialAXTree({backendNodeId, fetchRelatives:true})`（H25：需祖先链） | **已实测**：`getFullAXTree` 758 ms 且冻结 rAF **470 ms**；而分片扫描 8000 元素只用 20 ms、单次阻塞 8.3 ms，逐节点 `getPartialAXTree` ≈0.15 ms/次。阻塞发生在**渲染进程主线程**，hub 排队无法缓解 |
 | **H9b** | 任何**在页面内遍历几何**的命令，都必须由 A3 侧实现**时间预算让出**（`scheduler.yield()` 或等价物），单次阻塞目标 ≤ 10 ms | 实测 8 ms 预算下 8003 元素扫描最大阻塞 8.3 ms；4 ms 预算下 4.4 ms。这是把"冻结"变成"分片"的唯一手段 |
 | **H10** | `CdpChildTarget` 增 `targetId`（必填）与 `generation`（每次 attach 递增）；`send` 的 `target` 只接受句柄，不接受裸 `sessionId`；过期 `generation` → `target-detached` | 没有 `targetId` 就无法把 Page Map 的 `frameId` 关联到 CDP session；没有 `generation` 无法防 sessionId 复用串帧 |
 | **H11** | 方法分类见 §3.1；未分类方法 → `unknown-method`，**不得放行**；新增方法须同时补分类与测试 | 显式合同优于"随 CDP 演进腐化"：表只需覆盖 A3 实际调用的方法 |
@@ -130,11 +130,13 @@ export interface CdpSession {
 | **H16** | **`Accessibility` 域不得长持有**：`acquire → 读取 → disable`，不在会话期间常驻 | **已实测**：DOM 持续变化时，enable AX 比对照组多涨 **5.6 MB / 20 s**（≈0.28 MB/s）。长时间自动化会话会持续膨胀。**必须以 `withDomain` 落地**（只有 `acquire`/`close` 无法在会话中途释放） |
 | **H17** | 域状态、排队项与异步完成回调一律按 **`attachmentId`（`targetId#generation`）** 建键，**不按裸 `sessionId`**。晚到的回包若指向已丢弃的 attachment，**直接丢弃**，不得作用于同 ID 的新帧 | 当前 `close()` 的失败分支是 `if (target === undefined \|\| this.children.has(target)) this.stop('command-failed')`——若旧帧的 `Page.disable` 在飞行中分离、同 ID 被复用，`has(target)` 为真，**会误停新帧所在连接** |
 | **H18** | 视觉类命令必须携带 `withExclusive('visual')` 回调给出的 **`VisualLock` 凭证**；hub 校验凭证是当前持有者，否则 `lock-not-held`。**临界区内的截图不得再次取锁**，走 `assertHeld(lock)` 的非重入路径 | 只查"队列是否非空"会把**别人的锁**当成自己的。另：`capturePage` 是 Electron API（`browser-window/controllers.ts`），普通截图经公开入口排队，高亮截图必须在锁作用域内走非重入路径，否则自锁 |
-| **H19** | 方法参数由路由强制：`getPartialAXTree` 必须 `fetchRelatives:false`；`describeNode.depth ≤ 1`；`getDocument.depth ≤ 2`；批量类（`pushNodesByBackendIdsToFrontend`）限量 | `fetchRelatives` **协议默认是 `true`**——不显式传就等于"顺手多抓祖先/兄弟/子节点"，既慢又改变语义 |
+| **H19** | 方法参数由路由强制：`describeNode.depth ≤ 1`；`getDocument.depth ≤ 2`；批量类（`pushNodesByBackendIdsToFrontend`）限量。`getPartialAXTree` 的参数要求见 **H25** | 少一条参数约束就是一次"顺手多抓整棵子树"，既慢又改变语义 |
 | **H20** | `DOMSnapshot.captureSnapshot` **移出在线观察路径**，作为"离线/显式例外"：调用方必须显式声明，并单独压测 | 它没有视口裁剪或节点上限参数；返回值裁剪**拦不住 Chromium 先完成遍历**。实测 4399 上 73 ms / 670 KB，但 2000 行页面未测且不可限量 |
-| **H21** | 页面内观察脚本只允许 **A3 自有、编译期固定**的 id（`evaluateObservationScript(scriptId, args)`）；不接受任意表达式。候选元素 → CDP 节点的交接必须用 `DOM.requestNode({objectId})` | **缺这一步，"分片几何 + 逐候选 AX"不是一条可实现的路径**：`describeNode` 要已有 `nodeId`/`backendNodeId`，而页面脚本只拿得到 JS 对象。补齐链路：`evaluateObservationScript` → `objectId` → `DOM.requestNode` → `nodeId` → `describeNode` → `backendNodeId` |
+| **H21** | 页面内观察脚本只允许 **A3 自有、编译期固定**的 id（`evaluateObservationScript(scriptId, args)`）；不接受任意表达式。**候选 → CDP 节点不走 `objectId`**，走命中测试 + AX 祖先链（见 H24） | 实测否决了 `objectId` 路线：`requestNode` 要**每个元素一个** `objectId`，而一次 `Runtime.evaluate` 只回数组的 `objectId`，拆元素需第二个 `Runtime.*` 方法。改用**不碰 `Runtime.*`** 的链路 |
 | **H22** | 分片扫描期间若发生导航/绑定变更，**丢弃本轮全部候选**，不逐条判失效 | 逐条判会得到"一半旧帧、一半新帧"的混合地图，比整轮丢弃更危险 |
 | **H23** | 最后一个消费者关闭时：**先按计数释放全部域（必要时 `X.disable`），再决定是否 detach**；`disable` 失败不直接停连接 | 当前实现是 `consumers.size === 0` 就直接 `stop('closed')`，**根本不发 disable**——若此时还有 IME 在飞行、连接要留给下一个消费者，域状态就是"不确定"的。这正是代码注释所担心的情形 |
+| **H24** | 观察链路的**唯一合法形态**（R1 实测结论）：<br>`evaluateObservationScript` → 候选 rect<br>→ `DOM.getNodeForLocation(中心)` → 命中项 `backendNodeId`<br>→ `getPartialAXTree({backendNodeId: 命中项, fetchRelatives:true})` → 祖先链（含 role）<br>→ 取**最近的交互型祖先**为目标<br>→ `DOM.getContentQuads(目标)` → 最终几何 | 1. **命中项通常不是候选本身**：点 `<button><span><b>` 的中心，`getNodeForLocation` 返回的是 `<b>`，role 为 `none`。不取祖先会把文本节点当目标。<br>2. **`describeNode` 不返回 `parentId`**，DOM 祖先链不可用；祖先只能从 AX 拿。<br>3. `fetchRelatives:true` 实测仅 **0.325 ms**（false 为 0.174 ms），**不到两倍**，不必为省钱先取一次再补 |
+| **H25** | `getPartialAXTree` 在本链路中**必须 `fetchRelatives:true`** | 早期 H19 曾要求 `false`，那只考虑了单节点取值成本，忽略了它**不返回祖先**这一语义缺口——而 H24 恰恰依赖祖先链。以本条为准 |
 
 ## 5. 错误码
 
@@ -406,7 +408,7 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 
 | # | 事项 | 说明 |
 | --- | --- | --- |
-| R1 | `evaluateObservationScript` 的具体形态 | 脚本 id 白名单的**存放位置**（hub 内常量 vs 独立模块）与审计方式未定 |
+| ~~R1~~ | ~~`evaluateObservationScript` 的具体形态~~ | **已由实测闭合**（§15）：链路定为 `script → rect → getNodeForLocation → getPartialAXTree(fetchRelatives:true) → 交互型祖先 → getContentQuads`，**不需要 `Runtime.*`**。剩余只是工程约定（脚本放哪、worldId），见 §15.4 |
 | R2 | `DOMSnapshot` 若确需在线使用 | 需先量出 2000 行级别页面的耗时与字节，再决定是否作为"标注例外"放入在线路径（H20） |
 | R3 | 旧命令晚回包与跨连接旧句柄的测试 | 属 H17 的验收用例，随第 5 步（句柄 + generation）一起补 |
 
@@ -422,6 +424,89 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | 锁作用域内截图不自锁 | H18 |
 | 旧帧 `Page.disable` 晚回包且同 ID 已被新帧复用 → **不得**停连接 | H17 |
 | 跨连接提交旧句柄 → `target-detached` | H17 / H10 |
-| `getPartialAXTree` 缺 `fetchRelatives:false` → 拒绝 | H19 |
+| `getPartialAXTree` 缺 `fetchRelatives:true` → 拒绝 | H25 |
 | 分片扫描期间导航 → 整轮候选丢弃 | H22 |
 
+
+
+
+
+## 15. R1 闭合：候选 → 节点的实测结论（2026-12-11）
+
+### 15.1 为什么必须实测
+
+H21 原写的链路是 `script → objectId → DOM.requestNode`。核对协议后发现两个硬事实：
+
+1. `DOM.requestNode` 只接受**单个** `objectId`（`Runtime.RemoteObjectId`）；
+2. 一次 `Runtime.evaluate` 返回的是**整个返回值**的一个 `objectId`——扫描返回数组时，拿到的是数组的 id。
+   要拆成元素级 `objectId`，得再调 `Runtime.getProperties`，**等于放开第二个 `Runtime.*` 方法**。
+
+⇒ 那条链要么多开一个 `Runtime.*`（扩大"第四条执行通道"的面），要么走不通。
+
+### 15.2 实测数据（`app/.tmp/a3-cdp-verify/r1/`）
+
+**七种真实形态**（脚本出 rect → `getNodeForLocation(中心)` → 比对是否命中自身）：
+
+| 候选 | 命中自身 | 命中项 |
+| --- | --- | --- |
+| 容器 div | ✅ | 容器自身 |
+| 普通按钮 | ✅ | 按钮自身 |
+| **按钮内含 span/b** | ❌ | **`<b>`（role=`none`）** |
+| **被浮层遮挡的按钮** | ❌ | 浮层 `div`（正确） |
+| 四层嵌套里的按钮 | ✅ | 按钮自身 |
+| 纯文本 `p` | ✅ | `p` 自身 |
+| 半出视口 | ❌ | `No node found`（中心已在视口外） |
+
+**祖先解析的两种尝试**：
+
+| 方法 | 结果 |
+| --- | --- |
+| `DOM.describeNode` 的 `parentId` | **不返回**（walk 在第 0 跳就断）⇒ DOM 祖先链不可用 |
+| `getPartialAXTree({fetchRelatives:true})` | **可用**：命中 `<b>` 时结果含 `["none","button","generic","none","RootWebArea"]`，5 节点 / 2.3 KB |
+
+**成本对照**（p50，n=50）：
+
+| 调用 | p50 | p95 |
+| --- | --- | --- |
+| `getPartialAXTree(false)` | 0.174 ms | 0.254 |
+| **`getPartialAXTree(true)`** | **0.325 ms** | 0.420 |
+| `getNodeForLocation` | 0.090 ms | 0.159 |
+| 命中 + AX(false) | 0.205 ms | 0.297 |
+
+⇒ `fetchRelatives:true` **不到两倍**，不必为省钱先取一次再补。
+
+**`objectId` 路线也验证了可行性**（作为对照）：`Runtime.evaluate` 拿到数组 `objectId`，
+`Runtime.getProperties` 拆出 15 个元素各带 `objectId`，`DOM.requestNode` 前 5 个全部成功。
+技术上可行——但要多开一个 `Runtime.*`，且每候选一次 IPC。
+
+### 15.3 结论
+
+**链路定为 H24，不需要 `Runtime.*`**：
+
+```
+evaluateObservationScript（页面内，出 rect）
+  → DOM.getNodeForLocation(中心)           0.09 ms
+  → getPartialAXTree({fetchRelatives:true}) 0.325 ms → 祖先链 + role
+  → 取最近的交互型祖先作为目标
+  → DOM.getContentQuads(目标)               0.10 ms → 最终几何
+────────────────────────────────────────────
+单候选 ≈ 0.5 ms；300 候选 ≈ 150 ms，单次阻塞 <1 ms
+```
+
+**副产品**：脚本产出的只是**几何提示**，不是身份。身份一律来自
+「命中测试 + AX 祖先链」——这也意味着**不需要把脚本里的 JS 对象映射回 CDP 节点**，
+H21 原先担心的那个缺口自然消失。
+
+> 300 候选 ≈150 ms 比早期估的"≈70 ms"高，因为那时假设 `fetchRelatives:false`。
+> 这个数字仍远优于 `getFullAXTree` 的 758 ms / 冻结 470 ms。
+
+### 15.4 剩下的纯工程约定（不阻塞开工）
+
+| # | 事项 | 建议 |
+| --- | --- | --- |
+| E1 | 脚本存放位置 | 独立模块 `cdp-observation-scripts.ts`（与 `cdp-commands.ts` 同形态，便于单独测） |
+| E2 | 运行世界 | 用 `executeJavaScriptInIsolatedWorld(worldId, scripts)`——避免页面改写 DOM API，也避免被页面窥探 |
+| E3 | 准入 | `scriptId` 白名单 + 新增脚本须同时补测试（与 H11 同一纪律） |
+
+> **E2 需注意**：isolated world 读得到 DOM 结构与 `getBoundingClientRect`，但读不到页面 JS 设置的
+> **自定义属性**（`element.customProp`）。若某条定位配方依赖页面运行时状态，只能退回 main world 并显式标注。

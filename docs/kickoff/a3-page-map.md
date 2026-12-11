@@ -31,8 +31,8 @@
 | `DOM.getNodeForLocation` | 命中测试，一步给出 `backendNodeId` + **`frameId`** |
 | `DOM.getContentQuads` | 元素几何（**根视口坐标**，旋转元素给 8 角） |
 | `DOM.getDocument({pierce:true})` / `DOM.resolveNode` | 解析，**可穿 closed shadow root** |
-| **`DOM.requestNode({objectId})`** | **页面脚本的 JS 对象 → CDP 节点**；观察链路的必经环节（§5.2 第②步） |
-| `Accessibility.getPartialAXTree`（**仅按节点**，必须 `fetchRelatives:false`） | Page Map 的语义来源；`getFullAXTree` 已禁（§5.2） |
+| `DOM.requestNode({objectId})` | 备选通路（需多开一个 `Runtime.*`）；R1 实测后**不采用**，见 §5.2 |
+| `Accessibility.getPartialAXTree`（**仅按节点**，链路要求 `fetchRelatives:true`） | Page Map 的语义来源；`getFullAXTree` 已禁（§5.2） |
 | `Target.attachToTarget({flatten:true})` | 跨源 OOPIF 独立接管 |
 | `DOMSnapshot.captureSnapshot` | 批量布局盒 —— **已移出在线观察路径**（无裁剪参数、无法在执行前限量） |
 | `Overlay.highlightQuad` | 高亮渲染（**与截图互斥**，见 §7） |
@@ -120,33 +120,34 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | 分片扫描几何（4 ms 预算） | 15 ms | 4.4 ms | 同上 |
 | **逐节点 `getPartialAXTree` × 50** | **7.6 ms** | 4.3 ms | ≈0.15 ms/次，基本等于纯 IPC |
 
-**因此观察分四步实现**：
+**因此观察分五步实现**：
 
 ```
 ① 分片扫描几何：页面内跑 A3 自有的只读脚本，遍历 DOM 取 getBoundingClientRect，
    每 8 ms（或 4 ms）让出一次 —— 8000 元素 20 ms，单次阻塞 < 10 ms
-   产出：候选的 JS 对象句柄（objectId）
-② 候选 → CDP 节点：DOM.requestNode({ objectId }) → nodeId → describeNode → backendNodeId
-   ★ 缺这一步整条路走不通（见下方说明）
-③ 只对视口内的候选逐个取 AX：getPartialAXTree({ backendNodeId, fetchRelatives: false })
-   —— ≈0.15 ms/个，300 个候选约 45 ms，单次阻塞 < 1 ms
-④ 合成紧凑 DSL
+   产出：候选的 rect（**只是几何提示，不是身份**）
+② 命中测试：DOM.getNodeForLocation(rect 中心) → backendNodeId       ≈0.09 ms
+③ 取语义：getPartialAXTree({backendNodeId, fetchRelatives: true})    ≈0.33 ms
+   → 带回祖先链与 role
+④ 定目标：取**最近的交互型祖先**；再 getContentQuads(目标) 得最终几何  ≈0.10 ms
+⑤ 合成紧凑 DSL
 ────────────────────────────────────────────
-合计 ≈ 70 ms，最大阻塞 < 10 ms（对比 758 ms / 470 ms）
+单候选 ≈ 0.5 ms；300 候选 ≈ 150 ms，单次阻塞 < 1 ms
+（对比 getFullAXTree：758 ms / 冻结 470 ms）
 ```
 
-> **★ 第 ② 步是审计发现的致命缺口，必须保留。** `DOM.describeNode` 要求**已有**
-> `nodeId` / `backendNodeId`，而页面内脚本只拿得到 JS 对象——两者之间没有任何直接映射。
-> 唯一的桥是 `DOM.requestNode({ objectId })`（`Runtime.evaluate` 返回的 `objectId` → `nodeId`）。
-> 没有它，"分片几何 + 逐候选 AX"只是纸面路径，写不出来。
+> **★ 第②–④ 步是 R1 实测确立的，与早期写法不同。** 关键发现两条：
+> 1. **命中的通常不是候选本身**——点 `<button><span><b>` 的中心，`getNodeForLocation`
+>    返回的是 `<b>`（role=`none`）。不取祖先就会把文本节点当成目标。
+> 2. **`describeNode` 不返回 `parentId`**，所以 DOM 祖先链走不通；祖先只能从 AX 拿，
+>    而 `getPartialAXTree({fetchRelatives:true})` 正好带回完整祖先链（实测 5 节点 / 2.3 KB）。
 >
-> 因此页面内脚本**不能**用任意 `Runtime.evaluate`：只允许 A3 自有、编译期固定的
-> `evaluateObservationScript(scriptId, args)`（契约 H21），否则等于把第四条执行通道开给 A3。
+> 这条链路**完全不需要 `Runtime.*`**：脚本只提供几何，身份一律来自命中测试 + AX。
+> 因此 H21 原设想的 `objectId → DOM.requestNode` 不再需要——那要多开一个 `Runtime.*` 方法。
 
 **语义仍来自 Blink 的 AX**，不是自己推断 role——这是与"纯 DOM 猜测"的关键区别。
 
-> 取 `backendNodeId` 本身也是主线程操作（`describeNode` ≈0.1 ms/个），同样要按候选数量控制。
-> 宁可在①里多扫一点，也不要在②里多问几个。
+> `fetchRelatives:true` 成本 0.325 ms vs false 的 0.174 ms，**不到两倍**，不值得为省钱先取一次再补。
 
 > **分片期间若发生导航或绑定变更，整轮候选丢弃**（契约 H22）——
 > 逐条判失效会得到"一半旧帧、一半新帧"的混合地图，比整轮重来更危险。
@@ -423,5 +424,6 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | 遗留事项 | §10 的 A1 未解决前不开工；B 类数值待定；C/D 类待产品与安全确认 |
 
 > 规则：验收完成前不写入任何"A3 已通过"表述；单个探针通过不等于 A3 验收。
+
 
 

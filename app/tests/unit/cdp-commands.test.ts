@@ -88,11 +88,11 @@ describe('CDP 方法分类', () => {
   })
 })
 
-describe('方法参数约束（H19）', () => {
-  it('getPartialAXTree 必须显式 fetchRelatives:false（协议默认是 true）', () => {
+describe('方法参数约束（H19 / H25）', () => {
+  it('getPartialAXTree 必须显式 fetchRelatives:true（观察链路要靠它带回祖先）', () => {
     expect(checkParams('Accessibility.getPartialAXTree', {})).toContain('fetchRelatives')
-    expect(checkParams('Accessibility.getPartialAXTree', { fetchRelatives: true })).toContain('fetchRelatives')
-    expect(checkParams('Accessibility.getPartialAXTree', { fetchRelatives: false })).toBeUndefined()
+    expect(checkParams('Accessibility.getPartialAXTree', { fetchRelatives: false })).toContain('fetchRelatives')
+    expect(checkParams('Accessibility.getPartialAXTree', { fetchRelatives: true })).toBeUndefined()
   })
 
   it('describeNode / getDocument 的 depth 有上限', () => {
