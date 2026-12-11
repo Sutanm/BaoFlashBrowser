@@ -29,7 +29,9 @@
       "docs/kernel/0027-156-extension-context-menus.patch",
       "docs/kernel/0028-156-extension-downloads.patch",
       "docs/kernel/0029-156-extension-commands.patch",
-      "docs/kernel/0030-156-extension-identity.patch"
+      "docs/kernel/0030-156-extension-identity.patch",
+      "docs/kernel/0031-156-runtime-get-contexts.patch",
+      "docs/kernel/0032-156-extension-action.patch"
     ],
     "pendingPatches": [],
     "补记": "0009 是**已经在这个二进制里**的（`cr/src` 的 HEAD 就是 `ab3f164c9d704 fix(ppapi): restore Flash font pipeline`，0010 又是在同一棵树上增量编译的），旧版清单漏记了它——于是「这个二进制由哪些补丁构成」不可复核（2026-11-28 审计 P2）。",
