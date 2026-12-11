@@ -297,17 +297,32 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 
 ## 10. 开工前待确认
 
-按"会不会阻塞开工"排序。**A 类不解决就不能动手。**
+按"会不会阻塞开工"排序。**K 类不解决就不能动手。**
 
-### A. 架构前提（阻塞）
+### K. 架构前提（阻塞）
+
+> 编号改用 K/V/P/S/W 前缀，避免与工作流 A1–A6 重名。
 
 | # | 事项 | 现状与风险 |
 | --- | --- | --- |
-| **A1** | **A3 与 A2 hub 的接口契约** | A2 的 `CdpSession` 只暴露 `children / getFrameTree / watchPage / commitIme / close`，**没有通用 `sendCommand`**；而 hub 对同一 `WebContents` 只维护一个 `Connection`，并且 `debugger.isAttached()` 时直接抛 `busy`。**A3 无法自己 attach，必须经 hub**。<br>需要定：① hub 是否开放受控的通用命令面；② `DOM` / `Accessibility` / `DOMSnapshot` 的 domain 启停是否照 `Page` 那样按消费者引用计数；③ sessionId（跨源子帧）的归属与回收归谁 |
+| **K1** | **A3 与 A2 hub 的接口契约** | A2 的 `CdpSession` 只暴露 `children / getFrameTree / watchPage / commitIme / close`，**没有通用 `sendCommand`**；而 hub 对同一 `WebContents` 只维护一个 `Connection`，并且 `debugger.isAttached()` 时直接抛 `busy`。**A3 无法自己 attach，必须经 hub**。<br>需要定：① hub 是否开放受控的通用命令面；② `DOM` / `Accessibility` / `DOMSnapshot` 的 domain 启停是否照 `Page` 那样按消费者引用计数；③ sessionId（跨源子帧）的归属与回收归谁 |
 
 > 这条决定 A3 的实现形态。若不解决，A3 要么重复 attach（抛错），要么绕开 hub 自建连接（违反 A2 的单物理连接约定）。
 
-### B. 数值待定（可边做边定）
+**可行性与代价（已读 `app/src/main/cdp-hub.ts` 源码确认）——改动是加法，不是重写：**
+
+| 现状 | 对 A3 的意义 |
+| --- | --- |
+| `request(consumer, method, target)` 已是通用入口，但**把 params 丢了**（内部 `this.send(method, {}, target)`） | A3 要传坐标与 `backendNodeId`，**这是唯一必须改的签名** |
+| domain 引用计数只对 `Page` 实现（`pageUsers`），`DOM` / `Accessibility` 没有 | **模式已存在**（订阅先于 enable、最后一个消费者才 `disable`），抽象成 `domainUsers(domain, target)` 即可 |
+| `Consumer` 模型、`pending` 回收、`assertLive` 的 target 存活校验 | 全部现成，A3 直接受益，不用自己做失效传播 |
+| `children` 已维护在 `this.children` | 跨源 sessionId 只需定"谁负责 detach" |
+
+⇒ **A2 当时的设计（单连接 + 多消费者 + 域引用计数）是对的，A3 只是它的第二个消费者。**
+所以现在起草**不算补手续**——A3 要的这些能力从来不在 A2 的验收范围里；
+但也**必须现在动**：拖到 A3 按某个假设写完再改，代价会明显更高。
+
+### V. 数值待定（可边做边定）
 
 | # | 事项 | 建议 |
 | --- | --- | --- |
@@ -316,7 +331,7 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | B3 | `maxAgeMs`（B 类动画表面） | M3 给 MAD ≥ 1 的判据，时效按 100 ms 起，实测再调 |
 | B4 | 观察频率：每动作前是否重新观察 | AX 取用在大页面 **703 ms**（M1），**每动作重新观察不可接受**；倾向"按需 + 引用失效才重观察" |
 
-### C. 产品确认
+### P. 产品确认
 
 | # | 事项 | 需要确认什么 |
 | --- | --- | --- |
@@ -324,14 +339,14 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | C2 | 观察开销进入交互体验 | 一步观察在大页面可达数百 ms；是否接受"Agent 步骤变慢"换取准确性 |
 | C3 | 后台/隐藏页不做视觉判定 | 实测后台 rAF 节流到 ~1 fps；确认"后台不做视觉校验"这条限制可接受 |
 
-### D. 安全与隐私
+### S. 安全与隐私
 
 | # | 事项 | 说明 |
 | --- | --- | --- |
 | D1 | **AX 树含页面文本，会进 LLM 上下文** | 观察结果按 `source: 'untrusted-page'` 包装（架构 §14.3），但**是否需要对表单值/敏感字段做脱敏**尚未定 |
 | D2 | 常驻 debugger 的权限边界 | 每页 +2 MB、可与 DevTools 共存；需确认"页面能感知到自己被调试"是否可接受（`navigator.webdriver` 无关，但 DevTools 协议风险存在） |
 
-### E. 流程
+### W. 流程
 
 | # | 事项 | 说明 |
 | --- | --- | --- |
@@ -350,3 +365,4 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | 遗留事项 | §10 的 A1 未解决前不开工；B 类数值待定；C/D 类待产品与安全确认 |
 
 > 规则：验收完成前不写入任何"A3 已通过"表述；单个探针通过不等于 A3 验收。
+
