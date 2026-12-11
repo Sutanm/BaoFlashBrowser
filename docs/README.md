@@ -129,7 +129,8 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | --- | --- |
 | [`agent-automation-architecture.md`](agent-automation-architecture.md) | **现行权威**：产品定位、Agent、自动化、CDP、感知、身份、权限与交付顺序 |
 | [`kickoff/README.md`](kickoff/README.md) · [`m0`](kickoff/m0-reproducible-runtime.md) · [`m1`](kickoff/m1-browser-slice.md) · [`m2-beta.md`](kickoff/m2-beta.md) · [`m3`](kickoff/m3-specialized-capabilities.md) | 阶段索引与 M2 实施/验收记录 |
-| [`kickoff/a3-page-map.md`](kickoff/a3-page-map.md) | **A3 立项文档（未验收）**：范围、十条硬规则、CDP 复用清单、Page Map v1 口径、坐标平面、执行与回执、验收 |
+| [`kickoff/a3-page-map.md`](kickoff/a3-page-map.md) | **A3 立项文档（未验收）**：范围、十条硬规则、CDP 复用清单、Page Map v1 口径、坐标平面、执行与回执、验收、开工前待确认 |
+| [`kickoff/a3-cdp-session-contract.md`](kickoff/a3-cdp-session-contract.md) | **A3 ↔ A2 hub 接口契约（提案）**：`acquireDomain` / `send` / `withVisualLock` 三个增量方法、域引用计数规则、7 组测试 |
 | [`reports/2026-12-11-a3-page-map-assessment.md`](reports/2026-12-11-a3-page-map-assessment.md) | **A3 技术评估与实测报告**：CDP 八项能力实证、T1/T2 成本数据、外部调研与六次自我推翻的留痕 |
 | [`kickoff/p-series-password.md`](kickoff/p-series-password.md) | **P 系列立项（待批）**：密码自动捕获与填充。P1 捕获/填充 → P2 保险库 → P3 门禁；不占 CDP、不依赖 M3，老站点支持为硬需求 |
 | [`kickoff/dev-environment.md`](kickoff/dev-environment.md) | 换机器 / 新成员：运行时获取与校验、重建内核的慢路径、已知坑 |
