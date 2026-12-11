@@ -1,8 +1,8 @@
 # 文档地图与单一事实源
 
-2026-12-05 更新。这里索引当前工程口径、决策和历史证据。
+2026-12-11 更新。这里索引当前工程口径、决策和历史证据。
 
-**当前项目状态：M0 已通过，M1 已验收，M2 本机功能验收完成、内部工程验收待独立复建与依赖校验。M3 已立项，首轮为 A2 CDP Hub。**（口径来源见 [kickoff/README](kickoff/README.md)）
+**当前项目状态：M0 已通过，M1 已验收，M2 本机功能验收完成、内部工程验收待独立复建与依赖校验。M3 已立项：A2 CDP Hub 已验收（2026-12-08）、Userscript（脚本）平台已验收（2026-12-10），下一项 A3 Page Map 与坐标待立项。**（口径来源见 [kickoff/README](kickoff/README.md)）
 
 ## 1. 文档分类
 
@@ -22,7 +22,7 @@
 | --- | --- | --- | --- |
 | 产品定位、Agent 与自动化 | [Agent 与自动化架构](agent-automation-architecture.md) | **现行权威** | 覆盖旧 §1、§5、F0–F10 |
 | 浏览器工程合同 | [11-22 提案](discussions/2026-11-22-bfb-next-architecture.md) | **部分现行** | §1、§5 及冲突的交付顺序已被专项文档替代 |
-| 交付顺序与阶段验收 | [Agent/自动化架构 §18](agent-automation-architecture.md#18-交付顺序) + [`kickoff/`](kickoff/README.md) | **现行** | M0 已通过、M1 已验收、M2 本机功能验收完成、M3 的 A2 已立项 |
+| 交付顺序与阶段验收 | [Agent/自动化架构 §18](agent-automation-architecture.md#18-交付顺序) + [`kickoff/`](kickoff/README.md) | **现行** | M0 已通过、M1 已验收、M2 本机功能验收完成；M3 的 A2 已验收（12-08）、Userscript 平台已验收（12-10）、A3 未立项（待样例实测冻结范围） |
 | 旧 Agent 架构 F0–F10 | [11-21 讨论稿 §F](discussions/2026-11-21-bfb-next-architecture.md) | **已归档（文内标注）** | 仅作历史依据，不再实施 |
 | 反需求与放权边界 | [11-23 边界文档](discussions/2026-11-23-bfb-next-agent-boundary.md) | **已吸收的讨论记录** | 有效原则已并入 SSOT §15/§20 |
 | 飞窗（叠加层）渲染进程与预热策略 | [overlay demo](discussions/2026-11-25-overlay-shared-process-demo.md) §5–§7 | **现行** | 共享外壳渲染进程（默认）+ `overlay.prewarm` 常驻预热；同主题的 review/question 两篇，question 已[归档](archive/2026-11-25-overlay-experience-question.md) |
@@ -115,6 +115,8 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 - [x] **上游 API 快照入 `api/`**（2026-12-04）：`webContents` 原文 + 豁免规则说明。
 - [x] **156 切换为默认内核**（2026-12-05）：§0 / `runtime-manifest.json` / `app/.runtime/win-x64` 三处已改，见 [迁移报告](reports/2026-12-05-kernel-migration-156.md)。
   - [x] **补齐迁移决策与入口**：ADR-0006 已入库，根 README、应用 README、开发指南和许可说明已对齐 156。
+- [x] **扩展 API 系列与脚本平台结项回填**（2026-12-11）：根 README、本页、[`kickoff/README`](kickoff/README.md)、[M3 立项记录](kickoff/m3-specialized-capabilities.md)的状态行与回填位已从「正在准备 Userscript 平台」改为「A2 与脚本平台均已验收、A3 待立项」。
+- [x] **运行时账目回填**（2026-12-11）：`0031-156` / `0032-156` 补进 `runtime-manifest.json` 的 `kernel.patches`（21 → 23，修掉 `kernel-manifest-check` 的红）；[`kernel/README.md` §0](kernel/README.md#0-当前运行时唯一权威数值)的大小改为实测 279,448,064 B、补丁范围改到 0032、tag 与清单逐字对齐；[验收报告](reports/2026-12-10-extension-apis-acceptance.md)按「只增不改」追加了修正节。
 - [ ] **`app/README.md` 拆分**：它同时承担目录说明、测试规范、启动命令、增量范围、打包约定与 BYOP 六件事，已 230+ 行；等 M2 收尾后按主题拆成 `app/docs/`。
 
 **结论类未决项不在本页处理。** 冲突登记中的待决项为 C3 的具体 Adapter 依赖选择，需在实现 A5 前完成依赖与许可审计。
