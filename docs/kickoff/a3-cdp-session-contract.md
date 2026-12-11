@@ -1,6 +1,6 @@
-# A3 ↔ A2 CDP Hub 接口契约（草案）
+# A3 ↔ A2 CDP Hub 接口契约
 
-> **状态：提案，待裁决。** 本文只定义 A3 作为**第二个消费者**接入 A2 hub 的接口增量，
+> **状态：已裁决（2026-12-11），待实现。** 本文只定义 A3 作为**第二个消费者**接入 A2 hub 的接口增量，
 > 不重写 hub、不改变 A2 已验收的行为（[A2 验收结论](m3-specialized-capabilities.md#a2-验收结论)）。
 >
 > 背景与必要性见 [A3 立项文档 §10 K1](a3-page-map.md#k-架构前提阻塞)；
@@ -30,36 +30,64 @@
 保持既有五个方法不变，新增三个。
 
 ```ts
-/** A3 需要的域。DOMSnapshot 无需 enable，故不在其中。 */
-export type CdpDomain = 'Page' | 'DOM' | 'Accessibility' | 'Overlay' | 'Emulation'
+/**
+ * A3 允许触达的域。**不含 `Emulation`**——它会同时改变 quads 与 capturePage 的视口，
+ * 且打破 `DIP = CSS × zoom` / `物理 = CSS × DPR` 这条恒等式而不报错（H8）。
+ * `DOMSnapshot` 无需 enable，故不在其中。
+ */
+export type CdpDomain = 'Page' | 'DOM' | 'Accessibility' | 'Overlay'
+
+/** 子 target 句柄。裸 sessionId 不接受（H10）。 */
+export interface CdpChildTarget {
+  sessionId: string
+  /** 新增：CDP 的 targetId，用于把 Page Map 的 frameId 关联到 session */
+  targetId: string
+  /** 新增：每次 attach 单调递增，防止 sessionId 复用导致串帧 */
+  generation: number
+  parentSessionId?: string
+  type: string
+}
 
 export interface CdpSession {
   children(): CdpChildTarget[]
-  getFrameTree(target?: string): Promise<unknown>
-  watchPage(listener: PageListener, target?: string): Promise<void>
+  getFrameTree(target?: CdpChildTarget | string): Promise<unknown>
+  watchPage(listener: PageListener, target?: CdpChildTarget | string): Promise<void>
   commitIme(composition: string, text: string): Promise<void>
 
-  /**
-   * 取得某个域。幂等；`close()` 时自动释放该消费者持有的全部域。
-   * `target` 省略表示主帧。
-   */
-  acquireDomain(domain: CdpDomain, target?: string): Promise<void>
+  /** 取得域。幂等；`close()` 时自动释放该消费者持有的全部域。 */
+  acquireDomain(domain: CdpDomain, target?: CdpChildTarget | string): Promise<void>
 
   /**
-   * 受控通用命令。调用前必须已 `acquireDomain` 该命令所属的域，
-   * 否则以 `domain-not-acquired` 拒绝。
+   * 受控通用命令。方法必须落在 §3.1 的允许集里；未分类方法一律拒绝。
+   * `target` 只接受 `children()` 返回的句柄，不接受裸 sessionId。
    */
-  send<T = unknown>(method: string, params?: Record<string, unknown>, target?: string): Promise<T>
+  send<T = unknown>(method: string, params?: Record<string, unknown>, target?: CdpChildTarget): Promise<T>
 
   /**
-   * 视觉互斥：`Overlay.highlight*` 与截图（`Page.captureScreenshot` / `capturePage`）
-   * 不能同时进行 —— 实测高亮会进截图（见评估报告 §2.8.4）。
+   * 通用独占原语。hub **不认识**具体资源语义（不知道 'visual' 就是截图）。
+   * 排队执行、不拒绝；必须 try/finally 释放。
    */
-  withVisualLock<T>(run: () => Promise<T>): Promise<T>
+  withExclusive<T>(resource: string, run: () => Promise<T>): Promise<T>
 
   close(): Promise<void>
 }
 ```
+
+### 3.1 方法分类（H11）
+
+| 类 | 方法 | 条件 |
+| --- | --- | --- |
+| **只读观察** | `DOM.getNodeForLocation` / `getContentQuads` / `describeNode` / `getDocument` / `resolveNode` / `getBoxModel` / `pushNodesByBackendIdsToFrontend`、`DOMSnapshot.captureSnapshot`、`Accessibility.getFullAXTree` / `getPartialAXTree`、`Page.getLayoutMetrics` / `getFrameTree` / `getFrameOwner` | 需 `acquireDomain`；重读类还要守 H9 的上限 |
+| **视觉瞬态** | `Overlay.highlightQuad` / `highlightNode` / `hideHighlight` | 需 `withExclusive('visual')` 临界区（H12） |
+| **禁止** | `Runtime.*`、`Input.*`、`Emulation.*`、`Target.*`、`Page.navigate` / `reload` / `captureScreenshot`、`DOM.set*` / `removeNode` / `moveTo` / `setOuterHTML`、`Network.*` | `domain-forbidden` |
+| **未分类** | 其余全部 | `unknown-method`，**默认拒绝** |
+
+禁止的理由不是"安全"，是**架构边界**：`Runtime.evaluate` 会绕过 A1 能力层与
+`CapabilityCallLog`，成为第四条执行通道（违反架构 §5 规则 6「三者最终调用同一业务服务」）；
+`Input.*` 与 A2 已确立的 `sendInputEvent` 选路重复；`Page.captureScreenshot` 与 `capturePage` 两套截图为敌。
+
+> 禁 `Runtime.evaluate` **不影响** R8a：语义类原子脚本走 `webFrameMain.executeJavaScript`
+> （A2 接口选路已确立的路径），不经 CDP。
 
 ## 4. 规则
 
@@ -69,9 +97,17 @@ export interface CdpSession {
 | **H2** | 域按 `(domain, target)` 引用计数；**最后一个持有者释放时才 `X.disable`**，且 `enable` 先于任何使用、`disable` 只在无人持有时 | 与 `pageUsers` 现有语义一致，避免 A3 释放把 A2 的 `Page` 断掉 |
 | **H3** | `watchPage` **隐含** `acquireDomain('Page')`，`close` 时一并释放 | 不改变 A2 既有调用方；实现上让 `pageUsers` 并入统一的 domain 计数 |
 | **H4** | 子 target 的 attach/detach **由 hub 独占**；消费者**不得**调 `Target.attachToTarget` / `Target.setAutoAttach`。需要子帧时从 `children()` 取 `sessionId`，作为 `send` 的 `target` | 保持单连接所有权；hub 已在 auto-attach |
-| **H5** | `Overlay.*` 与截图必须经由 `withVisualLock`，二者互斥 | 实测 `Overlay.highlightQuad` 会出现在 `capturePage` 结果里 |
+| **H5** | `Overlay.*` 与截图必须经由 `withExclusive('visual')` 临界区，二者互斥 | 实测 `Overlay.highlightQuad` 会出现在 `capturePage` 结果里 |
 | **H6** | `consume.close()` → 释放该消费者全部域 → 若已是最后一个消费者则 detach（沿用现有语义） | 不新增清理路径 |
 | **H7** | `send` 在 `consumer.closed` / 连接停止 / `target` 已分离时，沿用既有 `closed` / `detached` / `target-detached` | A3 不需要新的失效传播 |
+| **H8** | **`Emulation.*` 消费者不可用**，`CdpDomain` 不含 `Emulation` | 它会同时改变 quads 与 `capturePage` 的视口，打破 `DIP = CSS × zoom` / `物理 = CSS × DPR` 而不报错。宿主若确需使用，必须同时广播 `transform-stale` 使全部 A3 引用失效 |
+| **H9** | **重读命令**（`getFullAXTree` / `DOMSnapshot.captureSnapshot` / `DOM.getDocument`）**串行且带规模上限**；超限改用 `getPartialAXTree` 或放弃 | **已实测**：大页面一次 `getFullAXTree` 让 rAF 中断 **434 ms**、掉 122 帧。阻塞发生在**渲染进程主线程**，hub 排队无法缓解 |
+| **H10** | `CdpChildTarget` 增 `targetId`（必填）与 `generation`（每次 attach 递增）；`send` 的 `target` 只接受句柄，不接受裸 `sessionId`；过期 `generation` → `target-detached` | 没有 `targetId` 就无法把 Page Map 的 `frameId` 关联到 CDP session；没有 `generation` 无法防 sessionId 复用串帧 |
+| **H11** | 方法分类见 §3.1；未分类方法 → `unknown-method`，**不得放行**；新增方法须同时补分类与测试 | 显式合同优于"随 CDP 演进腐化"：表只需覆盖 A3 实际调用的方法 |
+| **H12** | `withExclusive('visual')` 必须是**临界区**：`highlight → capture → hide` 同段，`finally` 强制 `Overlay.hideHighlight` | 高亮是**持续显示**的；一次抛错会让它残留在用户屏幕上，并污染此后每一张截图 |
+| **H13** | `Target.detachedFromTarget` 时，除 `children` / `pageUsers` / `pages` / `pending` 外，**必须清理该 target 的域计数** | 当前 `dropChild()` 不清理域计数；sessionId 若被复用，新帧 `users > 0` 会跳过 `enable` → **静默失败** |
+| **H14** | `close()` 必须释放该消费者持有的**全部**域（当前只释放 `Page`） | A3 的 `DOM` / `Accessibility` 会泄漏给下一个消费者 |
+| **H15** | A3 禁用 `DOM.describeNode` / `getDocument` 的 `depth: -1`；单次返回节点数设上限 | 实测 `depth` 对扁平宽树无效（2000 行 `depth:2` 仍 8003 节点），`-1` 必然撞上 H9 的冻结 |
 
 ## 5. 错误码
 
@@ -84,7 +120,9 @@ type Failure = ... | 'domain-not-acquired'
 | 场景 | 码 |
 | --- | --- |
 | `send` 前未 acquire 对应域 | `domain-not-acquired` |
-| `send` 的 `target` 不在 `children()` 里 | `target-detached`（既有） |
+| 方法命中 §3.1 禁止类 | `domain-forbidden` |
+| 方法未在 §3.1 分类表里 | `unknown-method` |
+| `send` 的 `target` 过期或已分离 | `target-detached`（既有） |
 | 消费者已关闭后仍调用 | `closed`（既有） |
 | 底层 `sendCommand` 抛错 | `command-failed`（既有） |
 
@@ -95,7 +133,7 @@ type Failure = ... | 'domain-not-acquired'
 3. `pageUsers` 的逻辑抽成 `acquire(consumer, domain, target)` / `release(consumer, domain, target)`，
    `watchPage` 与新 `acquireDomain` 都走它；enable/disable 用 `serializeDomain(key)` 串行化（避免并发 enable）；
 4. `send()` 公共实现：`assertLive` → 域检查（`domainOf(method)` 映射表）→ `track(consumer, ...)`；
-5. `withVisualLock`：一个 `Promise` 链式互斥量（与 `imeInFlight` 同类的独占语义，但不拒绝而是排队）。
+5. `withExclusive(resource, run)`：按 `resource` 分桶的 `Promise` 链式互斥（排队、不拒绝）；锁注册表挂在**模块级 `WeakMap<WebContents, Map<resource, Mutex>>`**，不随 `Connection` 重建而丢失。
 
 > 估算：**改动集中在 1 个文件、约 80–120 行**，不触碰 A2 的既有调用路径。
 
@@ -106,10 +144,15 @@ type Failure = ... | 'domain-not-acquired'
 | 两个消费者同时 `acquireDomain('DOM')` | 只发出一次 `DOM.enable`；先关一个**不** `disable`；关最后一个才 `disable` |
 | `send` 未 acquire | 拒绝为 `domain-not-acquired`，且**不**触碰 transport |
 | `send` 带 params | 通过 mock transport 断言 params 原样到达（这条能反向抓住 H1 回归） |
+| `send('Runtime.evaluate')` / `send('Emulation.setPageScaleFactor')` | 分别 `domain-forbidden` / `domain-forbidden` |
+| `send('Foo.bar')` 未分类方法 | `unknown-method` |
 | 消费者关闭后 `send` | `closed` |
-| 子 target 分离后 `send(target=sessionId)` | `target-detached` |
-| `withVisualLock` 并发两个 | 第二个等待，不并行；任一抛错不阻塞后续 |
+| 子 target 分离后 `send(target=旧句柄)` | `target-detached` |
+| 子 target 重建后 `send(target=旧句柄)` | `target-detached`（`generation` 不匹配），**不得**命中新帧 |
+| `withExclusive('visual')` 并发两个 | 第二个等待，不并行；任一抛错不阻塞后续 |
+| `withExclusive` 内抛错 | `finally` 仍执行 `Overlay.hideHighlight` |
 | `watchPage` + A3 的 `acquireDomain('Page')` 共存 | `Page.enable` 只一次；任一方释放不影响另一方 |
+| 消费者 A 持 `DOM` 关闭 | 该域被 `disable`；消费者 B 再 acquire 时重新 `enable` |
 
 ## 8. 不做的事
 
@@ -118,10 +161,38 @@ type Failure = ... | 'domain-not-acquired'
 - 不把 domain 的 enable 状态做成全局布尔（必须计数，否则 A2 与 A3 会互相踩）；
 - 不为 A3 新增错误传播机制（沿用既有 `Failure`）。
 
-## 9. 待裁决
+## 9. 裁决记录（2026-12-11）
 
-| # | 问题 | 倾向 |
+| # | 问题 | 结论 |
 | --- | --- | --- |
-| Q1 | `send` 是否允许任意方法，还是白名单 | 倾向**允许任意方法 + 域计数护栏**：白名单会随 CDP 演进频繁过期，且 A3 的失败应由 `command-failed` 暴露 |
-| Q2 | `withVisualLock` 放 hub 还是 A3 自己实现 | 倾向 hub：`capturePage` 是 Electron API（不经 CDP），只有 hub 能同时看到两条通道 |
-| Q3 | 子 target 的 `detach` 由谁触发 | 倾向 hub 在 `Target.detachedFromTarget` 时清理并让消费者的 pending 以 `target-detached` 失败；消费者不做任何事 |
+| **Q1** | `send` 是否允许任意方法 | **不任意，也不是穷举白名单**：按「只读观察 / 视觉瞬态 / 禁止」三类分类，**未分类一律 `unknown-method` 拒绝**（§3.1）。禁止类会绕开 A1 能力层与 A2 既定选路，形成第四条执行通道 |
+| **Q2** | 视觉互斥锁的归属 | **归 hub，但抽象为 `withExclusive(resource, run)`**——hub 不认识 `capturePage` 语义。**锁注册表挂 `WebContents` 而非 `Connection`**：连接会 `stop()` 后重建，而截图的宿主是 WebContents；锁随连接消失会导致重连后互不知情 |
+| **Q3** | 子 target detach 的责任 | **清理归 hub**；`target-detached` 是正常结局，A3 映射为 §3.7 的 `frame-gone` 并重新观察。**不引入子 target 级引用计数**——CDP 无法阻止帧销毁，计数只能保证"数对了"，保证不了"帧还在" |
+
+### 9.1 H9 的实测依据
+
+大页面（2000 行）一次 `getFullAXTree`（719 ms）期间，页面内 rAF 的表现：
+
+| 窗口 | 帧数 | p50 间隔 | **最大间隔** | >50 ms 的帧 |
+| --- | --- | --- | --- | --- |
+| 调用前 800 ms | 192 | 4.2 ms | 4.4 ms | 0 |
+| **调用期间** | **70** | 4.2 ms | **434.1 ms** | 1 |
+| 调用后 800 ms | 192 | 4.2 ms | 6.0 ms | 0 |
+
+⇒ **渲染进程主线程被冻结约 434 ms、掉 122 帧**。hub 的排队只能让 A3 自己排好队，
+**救不了页面**；唯一有效手段是不发起这么大的读（H9 + H15）。
+
+> 测量口径瑕疵（记录备查）：本轮"小页面对照"的 URL 未被服务端区分，
+> 实际仍返回 2000 行页面（672 ms），**该对照无效**，不以它作结论。
+
+## 10. 实现顺序建议
+
+1. **H1（params 透传）** —— 最小、且是其他一切的前提；
+2. **H2/H3/H14** —— 域计数统一，`watchPage` 并入；
+3. **H11（分类表）+ §5 三个新错误码**；
+4. **H10（句柄 + generation）** —— 会改 `children()` 的返回类型，先于 A3 使用；
+5. **H8/H15（禁止与上限）**；
+6. **H12/H13** —— 临界区与清理；
+7. **H9 的规模上限**放在最后：先量出 A3 实际需要多大的读，再定阈值。
+
+

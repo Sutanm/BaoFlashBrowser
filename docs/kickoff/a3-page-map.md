@@ -322,9 +322,17 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 所以现在起草**不算补手续**——A3 要的这些能力从来不在 A2 的验收范围里；
 但也**必须现在动**：拖到 A3 按某个假设写完再改，代价会明显更高。
 
-**接口增量已起草**：[A3 ↔ A2 CDP Hub 接口契约（草案）](a3-cdp-session-contract.md)——
-新增 `acquireDomain` / `send` / `withVisualLock` 三个方法、8 条规则（H1–H7 等）、
-7 组必须的测试，改动集中在 1 个文件约 80–120 行，不触碰 A2 既有调用路径。
+**接口增量已裁决**：[A3 ↔ A2 CDP Hub 接口契约](a3-cdp-session-contract.md)——
+新增 `acquireDomain` / `send` / `withExclusive` 三个方法、**15 条规则（H1–H15）**、
+方法分类表与 12 组测试，改动集中在 `cdp-hub.ts` 约 80–120 行，不触碰 A2 既有调用路径。
+
+> **K1 状态：已裁决，待实现。** 实现顺序见契约 §10：
+> H1（params 透传）是一切的前提；H10（子 target 句柄 + `generation`）会改 `children()` 返回类型，
+> 必须**先于 A3 使用**落地。
+>
+> 三条裁决里有一条改变了原设计：**`Emulation` 从 `CdpDomain` 移除并归入禁止类（H8）**，
+> 因为它会同时改变 quads 与 `capturePage` 的视口而不报错；另一条把视觉锁从
+> `withVisualLock` 泛化成 `withExclusive(resource, run)`，且**锁挂在 `WebContents` 而非 `Connection`**。
 
 ### V. 数值待定（可边做边定）
 
@@ -369,4 +377,5 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | 遗留事项 | §10 的 A1 未解决前不开工；B 类数值待定；C/D 类待产品与安全确认 |
 
 > 规则：验收完成前不写入任何"A3 已通过"表述；单个探针通过不等于 A3 验收。
+
 
