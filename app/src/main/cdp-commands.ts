@@ -38,12 +38,15 @@ const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; 
   ['DOM.resolveNode', { methodClass: 'observe', domain: 'DOM' }],
   ['DOM.getBoxModel', { methodClass: 'observe', domain: 'DOM' }],
   ['DOM.pushNodesByBackendIdsToFrontend', { methodClass: 'observe', domain: 'DOM' }],
-  // DOMSnapshot 不需要 enable，故不带 domain
+  // 协议里是 DOM.getFrameOwner，不是 Page.getFrameOwner（审计 P2-1 已核）；
+  // requestNode 是「页面脚本拿到 JS 对象 → CDP 节点」的唯一通路（H21）
+  ['DOM.getFrameOwner', { methodClass: 'observe', domain: 'DOM' }],
+  ['DOM.requestNode', { methodClass: 'observe', domain: 'DOM' }],
+  // DOMSnapshot 不需要 enable，故不带 domain；但它已移出在线观察路径（H20）
   ['DOMSnapshot.captureSnapshot', { methodClass: 'observe' }],
   ['Accessibility.getPartialAXTree', { methodClass: 'observe', domain: 'Accessibility' }],
   ['Page.getLayoutMetrics', { methodClass: 'observe', domain: 'Page' }],
   ['Page.getFrameTree', { methodClass: 'observe', domain: 'Page' }],
-  ['Page.getFrameOwner', { methodClass: 'observe', domain: 'Page' }],
   // ---- 视觉瞬态（必须走临界区） ----
   ['Overlay.highlightQuad', { methodClass: 'visual', domain: 'Overlay', exclusive: 'visual' }],
   ['Overlay.highlightNode', { methodClass: 'visual', domain: 'Overlay', exclusive: 'visual' }],
@@ -67,6 +70,27 @@ const FORBIDDEN_PREFIX = new Map<string, string>([
   ['DOM.setOuterHTML', '写操作不走观察通道'],
   ['Network.', '不在 A3 范围']
 ])
+
+/** 参数约束（H19）。返回错误说明则拒绝调用，返回 undefined 表示通过。 */
+export function checkParams(method: string, params: Record<string, unknown> = {}): string | undefined {
+  if (method === 'Accessibility.getPartialAXTree' && params.fetchRelatives !== false) {
+    // 协议默认是 true，会顺手抓祖先/兄弟/子节点：既慢又改变语义
+    return 'fetchRelatives 必须显式为 false'
+  }
+  if (method === 'DOM.describeNode') {
+    const depth = params.depth
+    if (typeof depth === 'number' && depth > 1) return 'describeNode.depth 不得大于 1'
+  }
+  if (method === 'DOM.getDocument') {
+    const depth = params.depth
+    if (typeof depth === 'number' && depth > 2) return 'getDocument.depth 不得大于 2'
+  }
+  if (method === 'DOM.pushNodesByBackendIdsToFrontend') {
+    const ids = params.backendNodeIds
+    if (Array.isArray(ids) && ids.length > 64) return 'backendNodeIds 单次不得超过 64 个'
+  }
+  return undefined
+}
 
 export function classifyMethod(method: string): Classification {
   const allowed = ALLOWED.get(method)

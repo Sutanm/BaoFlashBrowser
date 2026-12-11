@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allowedMethods, classifyMethod } from '../../src/main/cdp-commands'
+import { allowedMethods, checkParams, classifyMethod } from '../../src/main/cdp-commands'
 
 /**
  * 方法分类表（契约 H11 / §3.1）。
@@ -72,5 +72,43 @@ describe('CDP 方法分类', () => {
     expect(methods).not.toContain('Accessibility.getFullAXTree')
     // 视觉类只在允许集里出现三个 Overlay 方法
     expect(methods.filter((m) => m.startsWith('Overlay.'))).toHaveLength(3)
+  })
+
+  it('getFrameOwner 归 DOM 域（Page.getFrameOwner 在协议里不存在）', () => {
+    expect(classifyMethod('DOM.getFrameOwner')).toEqual({
+      kind: 'allowed', methodClass: 'observe', domain: 'DOM'
+    })
+    expect(classifyMethod('Page.getFrameOwner').kind).toBe('unknown')
+  })
+
+  it('requestNode 允许：这是页面脚本 → CDP 节点的唯一通路（H21）', () => {
+    expect(classifyMethod('DOM.requestNode')).toEqual({
+      kind: 'allowed', methodClass: 'observe', domain: 'DOM'
+    })
+  })
+})
+
+describe('方法参数约束（H19）', () => {
+  it('getPartialAXTree 必须显式 fetchRelatives:false（协议默认是 true）', () => {
+    expect(checkParams('Accessibility.getPartialAXTree', {})).toContain('fetchRelatives')
+    expect(checkParams('Accessibility.getPartialAXTree', { fetchRelatives: true })).toContain('fetchRelatives')
+    expect(checkParams('Accessibility.getPartialAXTree', { fetchRelatives: false })).toBeUndefined()
+  })
+
+  it('describeNode / getDocument 的 depth 有上限', () => {
+    expect(checkParams('DOM.describeNode', { depth: 2 })).toContain('depth')
+    expect(checkParams('DOM.describeNode', { depth: 0 })).toBeUndefined()
+    expect(checkParams('DOM.getDocument', { depth: -1 })).toBeUndefined() // -1 是"全树"，由 H15 在更上层禁
+    expect(checkParams('DOM.getDocument', { depth: 3 })).toContain('depth')
+  })
+
+  it('批量接口限量', () => {
+    const many = Array.from({ length: 65 }, (_, i) => i + 1)
+    expect(checkParams('DOM.pushNodesByBackendIdsToFrontend', { backendNodeIds: many })).toContain('64')
+    expect(checkParams('DOM.pushNodesByBackendIdsToFrontend', { backendNodeIds: [1, 2] })).toBeUndefined()
+  })
+
+  it('未约束的方法一律放行参数检查', () => {
+    expect(checkParams('Page.getLayoutMetrics', { anything: 1 })).toBeUndefined()
   })
 })
