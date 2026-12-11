@@ -209,4 +209,126 @@ type Failure = ... | 'domain-not-acquired'
 6. **H12/H13** —— 临界区与清理；
 7. **H9 的规模上限**放在最后：先量出 A3 实际需要多大的读，再定阈值。
 
+## 11. 实现计划（2026-12-11 落盘）
+
+### 11.1 改动面
+
+| 文件 | 改动 | 风险 |
+| --- | --- | --- |
+| `app/src/main/cdp-hub.ts`（326 行） | 主体 | **已验收代码**，须逐条保住既有行为 |
+| `app/tests/unit/cdp-hub.test.ts`（186 行） | 新增用例 | 现有 8 条必须继续通过 |
+| `app/tests/smoke/cdp-hub.test.cjs`（229 行） | 原则上**不改** | 3 条真内核用例：连接共享、失效重建、DevTools 共存 |
+| `app/tests/smoke/input.test.cjs` | **不改** | IME 独占路径不能被域计数改动破坏 |
+
+### 11.2 类型增量（精确签名）
+
+```ts
+export type CdpDomain = 'Page' | 'DOM' | 'Accessibility' | 'Overlay'
+type Failure = ... | 'domain-not-acquired' | 'domain-forbidden' | 'unknown-method'
+
+export interface CdpChildTarget {
+  sessionId: string
+  targetId: string       // 来自 Target.attachedToTarget 的 targetInfo.targetId
+  generation: number     // 本连接内单调递增，每次 attach +1
+  parentSessionId?: string
+  type: string
+}
+
+export interface CdpSession {
+  // 既有，签名不变（仍收裸 sessionId，保住 A2 既有调用方）
+  children(): CdpChildTarget[]
+  getFrameTree(target?: string): Promise<unknown>
+  watchPage(listener: PageListener, target?: string): Promise<void>
+  commitIme(composition: string, text: string): Promise<void>
+
+  // 新增：只收句柄
+  acquireDomain(domain: CdpDomain, target?: CdpChildTarget): Promise<void>
+  send<T = unknown>(method: string, params?: object, target?: CdpChildTarget): Promise<T>
+  withExclusive<T>(resource: string, run: () => Promise<T>): Promise<T>
+
+  close(): Promise<void>
+}
+```
+
+### 11.3 内部状态增量
+
+```ts
+interface Consumer {
+  closed?: CdpHubError
+  pages: Map<string | undefined, PageListener>
+  pending: Set<Pending>
+  domains: Set<string>          // 新增：'${domain}:${target ?? ""}'，close 时据此释放
+}
+
+// Connection 内
+private readonly domainUsers = new Map<string, number>()   // 取代 pageUsers
+private domainQueue: Promise<unknown> = Promise.resolve()  // 串行化 enable/disable
+private generationSeq = 0
+```
+
+**锁**（模块级，**不随 Connection 重建**）：
+
+```ts
+const exclusiveLocks = new WeakMap<WebContents, Map<string, Promise<unknown>>>()
+```
+
+### 11.4 分类表当数据
+
+```ts
+type MethodClass = 'observe' | 'visual' | 'forbidden'
+const METHOD_CLASS = new Map<string, MethodClass>(...)   // 精确方法名
+const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映射
+```
+
+`classify(method)` 查不到 → `unknown-method`，**不放行**。
+
+### 11.5 必须保住的行为（回归清单）
+
+| 行为 | 现有用例 |
+| --- | --- |
+| 多消费者共享一次 `Page.enable`，最后一个才 `Page.disable` | unit L36 |
+| 子 target 的事件隔离，detach 后子请求被拒、根仍可用 | unit L56 |
+| 连接启动中被关标签能被拒 | unit L90 |
+| 乱序响应与正确消费者配对 | unit L99 |
+| 响应到达前文档变化 → `navigation-stale` | unit L111 |
+| IME 独占、取消时清空组合态、交接前清空 | unit L123 / L147 / L159 |
+| 外部已 attach 时不抢占，外部 detach 后可重连 | unit L175 |
+| 真内核：共享调试器、子 target、detach、引擎切换 | smoke L5 |
+| 真内核：丢弃/崩溃/关闭后失效并重建 | smoke L96 |
+| 真内核：与 DevTools 共存 | smoke L170 |
+
+> **风险最高的一处**：把 `pageUsers` 折进统一的 `domainUsers`。
+> `close()` 与 `dropChild()` 都按 target 维度操作，折叠后键变成 `${domain}:${target}`，
+> 任何一处漏改都会让 `Page.disable` 不发或发两次。**建议单独一个提交，先折叠再扩展。**
+
+### 11.6 测试增量（在现有 fixture 上）
+
+现有 `fixture()` 已经给了 `sendCommand` 的 spy，可直接断言调用参数：
+
+| 用例 | 断言 |
+| --- | --- |
+| H1 params 透传 | `expect(transport.sendCommand).toHaveBeenCalledWith('DOM.getNodeForLocation', { x: 1, y: 2 }, undefined)` |
+| H2 域共享 | 两个消费者 acquire `DOM` → `DOM.enable` 只调一次；关第一个**不** `DOM.disable`；关第二个才调 |
+| H14 close 释放全部域 | 消费者持有 `DOM`+`Accessibility` 后 `close()` → 两个 `disable` 都发出 |
+| H11 禁止类 | `send('Runtime.evaluate')` → `domain-forbidden`，且 `sendCommand` **未被调用** |
+| H11 未知方法 | `send('Foo.bar')` → `unknown-method` |
+| 未 acquire | `send('DOM.getDocument')` → `domain-not-acquired` |
+| H13 子 target 清理 | 子帧上 acquire `DOM` 后 detach → `domainUsers` 无残留；用同一 sessionId 重建后 acquire 会**重新** `enable` |
+| H10 代际 | 旧句柄 `send` → `target-detached`，即使 sessionId 相同 |
+| H12 临界区 | `withExclusive('visual')` 并发两个 → 第二个在第一个之后；内层抛错不阻塞后续 |
+
+### 11.7 分步落地（每步独立可测、可回滚）
+
+| 步 | 内容 | 验收 |
+| --- | --- | --- |
+| **1** | H1：`request()` 加 params，`send` 透传 | 新增 1 条单测；现有 8 条全绿 |
+| **2** | `pageUsers` → `domainUsers` 折叠，行为零变化 | **不新增用例**，只保证 8 条 + 3 条 smoke 全绿（这一步是纯重构） |
+| **3** | `acquireDomain` + `close()` 释放全部域（H14） | H2/H14 用例 |
+| **4** | 分类表 + 三个新错误码（H11） | H11 两组用例 |
+| **5** | `CdpChildTarget` 加 `targetId`/`generation`，`send` 收句柄（H10） | H10 用例 + 现有子 target 用例 |
+| **6** | `withExclusive`（H12） | 并发与异常用例 |
+| **7** | `dropChild` 清理域计数（H13）、H8/H15 禁止项 | H13 用例 |
+
+> 第 2 步是**唯一一步"不加功能只换实现"**的重构，独立成提交，方便单独回滚。
+
 
