@@ -108,6 +108,7 @@ export interface CdpSession {
 | **H13** | `Target.detachedFromTarget` 时，除 `children` / `pageUsers` / `pages` / `pending` 外，**必须清理该 target 的域计数** | 当前 `dropChild()` 不清理域计数；sessionId 若被复用，新帧 `users > 0` 会跳过 `enable` → **静默失败** |
 | **H14** | `close()` 必须释放该消费者持有的**全部**域（当前只释放 `Page`） | A3 的 `DOM` / `Accessibility` 会泄漏给下一个消费者 |
 | **H15** | A3 禁用 `DOM.describeNode` / `getDocument` 的 `depth: -1`；单次返回节点数设上限 | 实测 `depth` 对扁平宽树无效（2000 行 `depth:2` 仍 8003 节点），`-1` 必然撞上 H9 的冻结 |
+| **H16** | **`Accessibility` 域不得长持有**：`acquire → 读取 → disable`，不在会话期间常驻 | **已实测**：DOM 持续变化时，enable AX 比对照组多涨 **5.6 MB / 20 s**（≈0.28 MB/s）。长时间自动化会话会持续膨胀 |
 
 ## 5. 错误码
 

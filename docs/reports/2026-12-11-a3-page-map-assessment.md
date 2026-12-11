@@ -407,6 +407,45 @@ NCC 也能分（1.0 vs 0.81–0.88）但间隔较窄，**优先用 MAD**。
 > 测量装置两次出错，都记在这里：① 首版每行文本带序号，行与行其实不同，假阳性等于没测；
 > ② M2 首版按 URL 过滤子帧事件，而 iframe 在 `about:blank` 阶段就 attach，永远拿不到 sessionId。
 
+#### 2.8.8 两条调研结论（2026-12-11）：WebMCP 用不了、AX 域长持有会漏
+
+**① WebMCP：本机构建上不可用，不作为 A3 依赖**
+
+Chromium 149–156 是 WebMCP 的 origin trial 窗口，而本项目内核正是 156，所以值得验。
+在四种启动模式下探测 `document.modelContext` / `navigator.modelContext`：
+
+| 启动模式 | `document.modelContext` | `navigator.modelContext` |
+| --- | --- | --- |
+| 默认 | `undefined` | `undefined` |
+| `--enable-blink-features=WebMCP` | `undefined` | `undefined` |
+| `--enable-features=WebMCP` | `undefined` | `undefined` |
+| 两者同时 + `WebMCPTesting` | `undefined` | `undefined` |
+
+**结论：不可依赖。** 需要说明边界——origin trial 的开关按**来源**通过 token（`Origin-Trial` 头或 meta）下发，
+而探测用的是 `data:` URL，本来就没有来源，**因此不能断言"未编入内核"**；
+但可以断言"**不申请 token 就拿不到**"。A3 不把 WebMCP 当路径，只留一条"将来若可用则作为高精度补充"的记录。
+
+**② 常驻 `Accessibility.enable` 会泄漏内存（有对照）**
+
+调研发现 Chromium 存在"只有 DevTools/CDP 打开无障碍、没有真实屏幕阅读器时
+`pending_objects_to_serialize_` 无界增长"的问题。在本运行时上做了**带对照组**的实测：
+同一页面（每 50 ms 增删一个节点、上限 400 个子节点），20 秒采样：
+
+| 组 | t=0 | t=5s | t=10s | t=15s | t=20s | 增量 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **对照：不 enable AX** | 100,656 KB | 101,724 | 101,632 | 102,040 | 102,776 | **+2.1 MB** |
+| **实验：enable AX** | 103,708 KB | 107,372 | 108,744 | 109,328 | 111,376 | **+7.7 MB** |
+
+**差值约 5.6 MB / 20 s（≈0.28 MB/s）**，且这是在 DOM 持续变化的压力条件下。
+静态页面不会这样涨；但自动化会话恰恰经常陪着 SPA/计时器页面。
+
+⇒ **契约新增 H16：`Accessibility` 域不得长持有**——`acquire → read → disable`，
+不要在整个会话期间持有。另观测到 `Accessibility.disable()` 之后内存未回落
+（该次观测时页面仍在变化，故只作现象记录，不作结论）。
+
+> 又一次测量装置错误（记录备查）：第一次"带 flag"的探测脚本里**根本没 append 任何 switch**，
+> 变量名写着 `withFlag` 而已。补测四个模式才有上表。
+
 #### 实测到的七个坑（每一条都会改变实现）
 
 | # | 坑 | 后果 |
