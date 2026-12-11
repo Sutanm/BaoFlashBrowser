@@ -120,7 +120,7 @@ export interface CdpSession {
 | **H7** | `send` 在 `consumer.closed` / 连接停止 / `target` 已分离时，沿用既有 `closed` / `detached` / `target-detached` | A3 不需要新的失效传播 |
 | **H8** | **`Emulation.*` 消费者不可用**，`CdpDomain` 不含 `Emulation` | 它会同时改变 quads 与 `capturePage` 的视口，打破 `DIP = CSS × zoom` / `物理 = CSS × DPR` 而不报错。宿主若确需使用，必须同时广播 `transform-stale` 使全部 A3 引用失效 |
 | **H9** | **禁止 `Accessibility.getFullAXTree`**。几何扫描必须**分片让出**（每 8 ms 或更短），AX 只按候选逐个取 `getPartialAXTree({backendNodeId, fetchRelatives:true})`（H25：需祖先链） | **已实测**：`getFullAXTree` 758 ms 且冻结 rAF **470 ms**；而分片扫描 8000 元素只用 20 ms、单次阻塞 8.3 ms，逐节点 `getPartialAXTree` ≈0.15 ms/次。阻塞发生在**渲染进程主线程**，hub 排队无法缓解 |
-| **H9b** | 任何**在页面内遍历几何**的命令，都必须由 A3 侧实现**时间预算让出**（`scheduler.yield()` 或等价物），单次阻塞目标 ≤ 10 ms | 实测 8 ms 预算下 8003 元素扫描最大阻塞 8.3 ms；4 ms 预算下 4.4 ms。这是把"冻结"变成"分片"的唯一手段 |
+| **H9b** | 页面内几何遍历**按元素数自适应**：≤ `CHUNK_ELEMENT_THRESHOLD`（12000）一次扫完；超过才时间预算让出。<br>**不是无条件分片** | **实测修正**：8004 元素一次扫完 14–42 ms、阻塞 8–33 ms（本就没超 50 ms 长任务线）；而无条件分片会把**总耗时拉长 10–19 倍**（264–522 ms）。几何扫描比 AX 便宜得多（`getFullAXTree` 758 ms），不能把 AX 的结论套过来 |
 | **H10** | `CdpChildTarget` 增 `targetId`（必填）与 `generation`（每次 attach 递增）；`send` 的 `target` 只接受句柄，不接受裸 `sessionId`；过期 `generation` → `target-detached` | 没有 `targetId` 就无法把 Page Map 的 `frameId` 关联到 CDP session；没有 `generation` 无法防 sessionId 复用串帧 |
 | **H11** | 方法分类见 §3.1；未分类方法 → `unknown-method`，**不得放行**；新增方法须同时补分类与测试 | 显式合同优于"随 CDP 演进腐化"：表只需覆盖 A3 实际调用的方法 |
 | **H12** | `withExclusive('visual')` 必须是**临界区**：`highlight → capture → hide` 同段，`finally` 强制 `Overlay.hideHighlight` | 高亮是**持续显示**的；一次抛错会让它残留在用户屏幕上，并污染此后每一张截图 |
@@ -731,3 +731,73 @@ interface CdpChildTarget {
 **测试**：新增 7 条（共 42 条 hub 用例）——
 `children()` 返回三元组 / generation 递增 / 同 ID 新帧拒旧句柄 / close 不误发 disable 给新帧 /
 pending 按身份匹配 / 既有方法仍收裸 ID / H17 可达路径。
+
+
+## 17. 观察脚本落地：isolated world 的真实边界（2026-12-11）
+
+### 17.1 一个必须先纠正的平台事实
+
+E2 裁定"用 `executeJavaScriptInIsolatedWorld` 在隔离世界跑观察脚本"时，假设它挂在 `WebFrameMain` 上。
+**实测不成立**（`tests/smoke/a3-observation.test.cjs`）：
+
+```
+electronApplication.evaluate: TypeError: target.mainFrame.executeJavaScriptInIsolatedWorld is not a function
+```
+
+查 Electron 类型定义，该方法只出现**两处**：
+
+| 所属 | 位置 | 主进程可用 |
+| --- | --- | --- |
+| `WebContents` | `electron.d.ts` | ✅ 但**只作用于主帧** |
+| `WebFrame`（渲染侧 `webFrame`） | 同上 | ❌ 主进程拿不到 |
+| `WebFrameMain` | — | **没有这个方法** |
+
+⇒ **主进程目前只能对主帧做隔离世界执行。** 子帧这条路暂时是空的。
+
+### 17.2 子帧的三个候选（待裁决，不在本版实现）
+
+| 方案 | 做法 | 代价 |
+| --- | --- | --- |
+| **A** 子帧退回 main world | `webFrameMain.executeJavaScript`（**有**这个方法） | 放弃隔离：页面可观测、可篡改 `getBoundingClientRect` |
+| **B** preload 桥 | 项目已开 `nodeIntegrationInSubFrames`，preload 在子帧里能拿到渲染侧 `webFrame`，经 IPC 回主进程 | 要给 preload 增加一条**可执行任意固定脚本**的通道，安全面变大 |
+| **C** CDP 隔离世界 | `Page.createIsolatedWorld` + `Runtime.evaluate(contextId)` | **违反 H11**（`Runtime.*` 已禁），等于把第四条执行通道开回去 |
+
+**倾向**：A 用于"只读几何"（危害有限，且身份不来自脚本，H24 已经兜住），
+B 只在确实需要抗页面篡改时启用。**C 不做**。
+
+> 这条不阻塞主帧路径，但**必须记录**：`R9` 说"页面 JS 通道降级为视觉引用"，
+> 而现在的现实是——**子帧连降级路径都还没定**。
+
+### 17.3 实测数据：分片让出是"用总时间换响应性"
+
+同一页面（2000 行、8004 个元素），全部在**同一个 isolated world** 里跑，
+机器人侧同时记录页面 rAF 间隔：
+
+| 方式 | 总耗时 | 最大 rAF 间隔 |
+| --- | --- | --- |
+| **一次扫完** | **14–42 ms** | **8–33 ms** |
+| 分片 4 ms | 263–532 ms | 5–6 ms |
+| 分片 8 ms | 264–522 ms | 8–9 ms |
+| 分片 20 ms | 274–486 ms | 12–21 ms |
+| 分片 50 ms | 252–495 ms | 16–46 ms |
+
+（区间来自多次运行：JIT 预热会显著影响第一次测量，同一份代码的 rAF 间隔能从 8 ms 跳到 33 ms。）
+
+**三条结论：**
+
+1. **几何扫描本来就便宜**：8004 元素 14–42 ms，单次阻塞 8–33 ms——**本就没超 50 ms 长任务线**。
+   这与 AX 完全不同（`getFullAXTree` 758 ms / 冻结 470 ms），**不能把 AX 的结论套过来**。
+2. **无条件分片是净亏**：总耗时被拉长 **10–19 倍**，换来的只是单次阻塞从 33 ms 降到 9 ms。
+3. ⇒ **H9b 改为自适应**：≤12000 元素一次扫完，超过才分片。
+
+### 17.4 顺带确认的两件事
+
+| 事实 | 意义 |
+| --- | --- |
+| isolated world 能访问 DOM、能 `querySelectorAll` | 观察脚本的**全部输入**（几何、选择器、文本）都拿得到 |
+| isolated world **看不到** main world 设的 `window.__pageSecret` | E2 的取舍成立：页面改不了我们的 API，也窥探不到调用 |
+| 候选上限生效：300 个后提前返回、`truncated: true` | H30 的预算约束在真内核上成立 |
+
+> 第一次测量时我把「分片（isolated world）」和「一次扫完（main world）」对比，
+> 得出"分片更慢"的结论却归因错了。**公平对照必须同 world**——这是本轮第二个
+> "测量装置影响结论"的例子（第一次是 AX 的 `fetchRelatives` 默认值）。
