@@ -519,6 +519,33 @@ describe('结构化调用记录', () => {
     expect(log.list().map((entry) => entry.recordId)).toEqual(['call-2', 'call-3'])
   })
 
+  it('页面目标记下短引用：同一次观察里的不同元素在审计中可区分', () => {
+    const log = new CapabilityCallLog()
+    const first = call({ name: 'tab.close' }, targetRef({ targetId: 'n-42' }))
+    const second = call({ name: 'tab.close' }, targetRef({ targetId: 'n-43' }))
+    const firstRecord = log.append(first, validateCapabilityCall(first, world()))
+    const secondRecord = log.append(second, validateCapabilityCall(second, world()))
+    // 反向验证：摘掉 describeTarget 里的 targetId 接线，这两条断言必红
+    expect(firstRecord.target?.targetId).toBe('n-42')
+    expect(secondRecord.target?.targetId).toBe('n-43')
+    expect(JSON.stringify(firstRecord.target)).not.toBe(JSON.stringify(secondRecord.target))
+  })
+
+  it('页面目标不带短引用时不编造一个', () => {
+    const log = new CapabilityCallLog()
+    const invocation = call({ name: 'tab.close' }, targetRef({ targetId: '' } as Partial<TargetRef>))
+    const record = log.append(invocation, validateCapabilityCall(invocation, world()))
+    expect(record.target?.targetId).toBeUndefined()
+  })
+
+  it('外壳目标仍用 elementId，不混用短引用', () => {
+    const log = new CapabilityCallLog()
+    const invocation = call({ name: 'shell.invoke' }, shellRef())
+    const record = log.append(invocation, validateCapabilityCall(invocation, world()))
+    expect(record.target).toEqual({ kind: 'shell', elementId: 'address-bar', observationId: 'obs-1', producedBy: 'human-ui' })
+    expect(record.target?.targetId).toBeUndefined()
+  })
+
   it('读回的是副本：外部改动影响不到记录表', () => {
     const log = new CapabilityCallLog()
     const invocation = call({ name: 'tab.close' }, { tabId: 1 })

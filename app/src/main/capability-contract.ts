@@ -277,6 +277,10 @@ function describeTarget(target: CapabilityTarget | undefined): CapabilityCallRec
       bindingId: target.bindingId,
       navigationId: target.navigationId,
       observationId: target.observationId,
+      // 页面目标必须带短引用：没有它，同观察内不同元素在审计里无法区分。
+      ...(typeof target.targetId === 'string' && target.targetId.length > 0
+        ? { targetId: target.targetId }
+        : {}),
       producedBy: target.producedBy
     }
   }

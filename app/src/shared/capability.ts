@@ -229,6 +229,14 @@ export interface CapabilityCallRecordTarget {
   bindingId?: number
   navigationId?: number
   observationId?: string
+  /**
+   * 页面短引用。**必须记**：`elementId` 只对 `ShellRef` 有意义，页面目标若不带 `targetId`，
+   * 同一次观察里点 A 元素与点 B 元素在审计里完全无法区分——记录声称记了"对什么"，
+   * 实际只记到"哪个标签、哪次观察"。
+   *
+   * 它是身份锚点（`isTargetRef()` 的判定依据之一），不是载荷：不含选择器、矩形、文本。
+   */
+  targetId?: string
   elementId?: string
   producedBy?: TargetProducer
 }
