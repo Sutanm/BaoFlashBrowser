@@ -1237,12 +1237,16 @@ T2 之后我写「只剪枝不够，必须叠加视口过滤 + 硬上限」。�
 
 **仍未完成、由立项文档继承的实测**：
 
-1. **M3 / M1 / M2 / M4** 四个探针（其中 M3 最便宜、不阻塞任何人，建议先跑）；
-2. 用上述结果回填 `T_geom`、`T_pointMax`、预算数值与 `maxAgeMs`。
+本报告的实测全部完成（T1/T1b/T2/T2b/T3/T4/M1/M2/M3/M4）。
+剩下的不是实测能解决的，已按"是否阻塞开工"整理进
+[立项文档 §10 开工前待确认](../kickoff/a3-page-map.md#10-开工前待确认)。
 
-> **T3 / T4 已完成**，结论见 §2.8.4 与立项文档 §8 的风险表。
-> 两项的共同产出：debugger 常驻代价约 2 MB/页且可与 DevTools 共存；
-> 跨源 OOPIF 的边界可以用"命中结果是 `<iframe>` 且 `frameId` 等于当前帧"来判定。
+> 其中 **A1「A3 与 A2 hub 的接口契约」是阻塞项**：A2 的 `CdpSession` 只暴露
+> `children / getFrameTree / watchPage / commitIme / close`，没有通用 `sendCommand`；
+> 而 hub 对同一 `WebContents` 只维护一个 `Connection`，已 attach 时直接抛 `busy`。
+> **A3 不能自己 attach**，必须先定 hub 的开放面。
+>
+> T3 / T4 的结论见 §2.8.4；M1–M4 见 §2.8.7。
 
 > 报告与演示、探针、CDP 实证脚本目前均未提交（untracked），待一并入库。
 
