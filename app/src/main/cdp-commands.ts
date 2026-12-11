@@ -1,0 +1,90 @@
+/**
+ * CDP 方法的分类表（契约 H11 / §3.1）。
+ *
+ * 为什么要分类：不是安全边界（A3 是我们自己的代码），而是**架构边界**。
+ * 放开任意方法会多出第四条执行通道，绕开 A1 能力层与既有选路：
+ * - `Runtime.evaluate` 让页面动作不经能力层，违反架构 §5 规则 6；
+ * - `Input.*` 与 A2 已确立的 `sendInputEvent` 选路重复；
+ * - `Page.captureScreenshot` 与 `capturePage` 两套截图为敌；
+ * - `Emulation.*` 会同时改变 quads 与截图的视口，打破换算恒等式且不报错。
+ *
+ * **未分类方法一律拒绝**——显式合同优于"随 CDP 演进腐化"：
+ * 这张表只需覆盖 A3 实际调用的方法，新增只读方法不登记也不影响 A3。
+ */
+
+import type { CdpDomain } from './cdp-domains'
+
+export type MethodClass = 'observe' | 'visual'
+
+export type Classification =
+  | {
+      kind: 'allowed'
+      methodClass: MethodClass
+      /** 需要 acquire 的域；`undefined` 表示该方法不需要 enable（如 DOMSnapshot）。 */
+      domain?: CdpDomain
+      /** 视觉类方法必须走在 `withExclusive('visual')` 临界区里（H12）。 */
+      exclusive?: string
+    }
+  | { kind: 'forbidden'; reason: string }
+  | { kind: 'unknown' }
+
+/** 精确方法名 → 分类。 */
+const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; exclusive?: string }>([
+  // ---- 只读观察 ----
+  ['DOM.getNodeForLocation', { methodClass: 'observe', domain: 'DOM' }],
+  ['DOM.getContentQuads', { methodClass: 'observe', domain: 'DOM' }],
+  ['DOM.describeNode', { methodClass: 'observe', domain: 'DOM' }],
+  ['DOM.getDocument', { methodClass: 'observe', domain: 'DOM' }],
+  ['DOM.resolveNode', { methodClass: 'observe', domain: 'DOM' }],
+  ['DOM.getBoxModel', { methodClass: 'observe', domain: 'DOM' }],
+  ['DOM.pushNodesByBackendIdsToFrontend', { methodClass: 'observe', domain: 'DOM' }],
+  // DOMSnapshot 不需要 enable，故不带 domain
+  ['DOMSnapshot.captureSnapshot', { methodClass: 'observe' }],
+  ['Accessibility.getPartialAXTree', { methodClass: 'observe', domain: 'Accessibility' }],
+  ['Page.getLayoutMetrics', { methodClass: 'observe', domain: 'Page' }],
+  ['Page.getFrameTree', { methodClass: 'observe', domain: 'Page' }],
+  ['Page.getFrameOwner', { methodClass: 'observe', domain: 'Page' }],
+  // ---- 视觉瞬态（必须走临界区） ----
+  ['Overlay.highlightQuad', { methodClass: 'visual', domain: 'Overlay', exclusive: 'visual' }],
+  ['Overlay.highlightNode', { methodClass: 'visual', domain: 'Overlay', exclusive: 'visual' }],
+  ['Overlay.hideHighlight', { methodClass: 'visual', domain: 'Overlay', exclusive: 'visual' }]
+])
+
+/** 禁止前缀 → 理由。 */
+const FORBIDDEN_PREFIX = new Map<string, string>([
+  // 完整无障碍树会冻结渲染进程主线程（实测 758 ms / rAF 中断 470 ms），H9 已禁
+  ['Accessibility.getFullAXTree', '改用逐候选 getPartialAXTree（H9）'],
+  ['Runtime.', '绕过 A1 能力层与 CapabilityCallLog，会成为第四条执行通道（架构 §5 规则 6）'],
+  ['Input.', '与 A2 已确立的 sendInputEvent 选路重复'],
+  ['Emulation.', '会同时改变 quads 与截图视口，打破换算恒等式且不报错（H8）'],
+  ['Target.', '子 target 的 attach/detach 由 hub 独占（H4）'],
+  ['Page.navigate', '导航由 tab.navigate 能力负责，两条入口会让 navigationId 代际分裂'],
+  ['Page.reload', '同上'],
+  ['Page.captureScreenshot', '与 capturePage 两套截图为敌'],
+  ['DOM.set', '写操作不走观察通道'],
+  ['DOM.removeNode', '写操作不走观察通道'],
+  ['DOM.moveTo', '写操作不走观察通道'],
+  ['DOM.setOuterHTML', '写操作不走观察通道'],
+  ['Network.', '不在 A3 范围']
+])
+
+export function classifyMethod(method: string): Classification {
+  const allowed = ALLOWED.get(method)
+  if (allowed) {
+    return {
+      kind: 'allowed',
+      methodClass: allowed.methodClass,
+      ...(allowed.domain === undefined ? {} : { domain: allowed.domain }),
+      ...(allowed.exclusive === undefined ? {} : { exclusive: allowed.exclusive })
+    }
+  }
+  for (const [prefix, reason] of FORBIDDEN_PREFIX) {
+    if (method === prefix || method.startsWith(prefix)) return { kind: 'forbidden', reason }
+  }
+  return { kind: 'unknown' }
+}
+
+/** 便于测试与审计：当前允许集（有序，供契约文档对账）。 */
+export function allowedMethods(): string[] {
+  return [...ALLOWED.keys()].sort()
+}
