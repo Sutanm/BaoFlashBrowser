@@ -158,12 +158,22 @@ type Failure = ... | 'domain-not-acquired' | 'domain-forbidden' | 'unknown-metho
 
 ## 6. 对 `cdp-hub.ts` 的增量改动（最小集）
 
-1. `request(consumer, method, params, target)` —— 加一个参数，内部改为 `this.send(method, params ?? {}, target)`；
+> **落地状态（2026-12-11）**：第 1 条已完成；第 3 条的 `acquire/release` 已由 `DomainRegistry` 承担（0a）。
+> 下面保留原始计划，实际签名以代码为准。
+
+1. ~~`request(consumer, method, params, target)` —— 加一个参数~~ → **实际采用 options 对象**：
+   `request(consumer, method, { params?, target? })`。理由是 `params` 与 `target` 都可选，
+   位置调用极易串位（把 target 当 params 传）。内部为 `const { params = {}, target } = options`；
 2. `Consumer` 增加 `domains: Set<string>`；`Connection` 增加 `domainUsers: Map<string, number>`（键 `${domain}:${target ?? ''}`）；
+   —— **实际**：域计数已抽到 `cdp-domains.ts` 的 `DomainRegistry`，`Connection` 持有 `domains` 实例；
 3. `pageUsers` 的逻辑抽成 `acquire(consumer, domain, target)` / `release(consumer, domain, target)`，
    `watchPage` 与新 `acquireDomain` 都走它；enable/disable 用 `serializeDomain(key)` 串行化（避免并发 enable）；
-4. `send()` 公共实现：`assertLive` → 域检查（`domainOf(method)` 映射表）→ `track(consumer, ...)`；
-5. `withExclusive(resource, run)`：按 `resource` 分桶的 `Promise` 链式互斥（排队、不拒绝）；锁注册表挂在**模块级 `WeakMap<WebContents, Map<resource, Mutex>>`**，不随 `Connection` 重建而丢失。
+   —— **实际**：`DomainRegistry.acquire/release` + `serialize`（全局串行，与旧 `serializePage` 一致）；
+4. `send()` 公共实现：`assertLive` → 分类（`classifyMethod`）→ `track(consumer, ...)`；
+   —— **实际**：已完成（`command()` 方法）。域检查待第 3 步接入；
+5. `withExclusive(resource, run)`：按 `resource` 分桶的 `Promise` 链式互斥（排队、不拒绝）；
+   锁注册表挂在**模块级 `WeakMap<WebObject, Map<resource, Mutex>>`**，不随 `Connection` 重建而丢失。
+   —— **实际**：已抽到 `cdp-locks.ts`，尚未接入 hub。
 
 > 估算：**改动集中在 1 个文件、约 80–120 行**，不触碰 A2 的既有调用路径。
 

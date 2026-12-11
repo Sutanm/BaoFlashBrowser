@@ -1,11 +1,14 @@
 import type { WebContents } from 'electron'
+import { classifyMethod } from './cdp-commands'
 import { DomainRegistry } from './cdp-domains'
 import { tabRegistry } from './tab-registry'
 import type { TabIdentitySnapshot } from './tab-registry'
 
 type Binding = Pick<TabIdentitySnapshot, 'tabId' | 'bindingId'>
 type Failure = 'binding-stale' | 'navigation-stale' | 'unavailable' | 'busy' | 'detached' | 'closed' |
-  'target-detached' | 'command-failed'
+  'target-detached' | 'command-failed' |
+  // A3 契约 §5：受控命令面新增的四个拒绝码
+  'domain-not-acquired' | 'domain-forbidden' | 'unknown-method' | 'lock-not-held'
 type PageListener = (method: string, params: unknown) => void
 
 export class CdpHubError extends Error {
@@ -26,6 +29,16 @@ export interface CdpSession {
   getFrameTree(target?: string): Promise<unknown>
   watchPage(listener: PageListener, target?: string): Promise<void>
   commitIme(composition: string, text: string): Promise<void>
+  /**
+   * 受控通用命令（契约 H11）。
+   *
+   * 只接受 §3.1 允许集里的方法；禁止类抛 `domain-forbidden`，
+   * 未分类抛 `unknown-method`。**params 透传**（H1）。
+   *
+   * 过渡期说明：`target` 暂时仍收裸 `sessionId`，与既有四个方法保持一致；
+   * 契约 H10 落地后改为 `CdpChildTarget` 句柄。
+   */
+  send<T = unknown>(method: string, params?: Record<string, unknown>, target?: string): Promise<T>
   close(): Promise<void>
 }
 
@@ -113,9 +126,11 @@ class Connection {
         this.assertLive(consumer)
         return [...this.children.values()].map((child) => ({ ...child }))
       },
-      getFrameTree: (target) => this.request(consumer, 'Page.getFrameTree', target),
+      getFrameTree: (target) => this.request(consumer, 'Page.getFrameTree', { target }),
       watchPage: (listener, target) => this.watchPage(consumer, listener, target),
       commitIme: (composition, text) => this.commitIme(consumer, composition, text),
+      send: <T = unknown>(method: string, params?: Record<string, unknown>, target?: string) =>
+        this.command(consumer, method, params, target) as Promise<T>,
       close: () => this.close(consumer)
     }
   }
@@ -134,9 +149,46 @@ class Connection {
     }
   }
 
-  private async request(consumer: Consumer, method: string, target?: string): Promise<unknown> {
+  /**
+   * 内部请求入口。
+   *
+   * **H1：params 必须透传**——旧实现是 `this.send(method, {}, target)`，params 被丢掉，
+   * 于是任何需要参数的 CDP 命令都发不出去。这里改成显式传参。
+   *
+   * 用 options 对象而不是位置参数：`(method, params, target)` 三个参数里
+   * `params` 与 `target` 都是可选，位置调用极容易串位（把 target 当 params 传）。
+   */
+  private async request(
+    consumer: Consumer,
+    method: string,
+    options: { params?: Record<string, unknown>; target?: string } = {}
+  ): Promise<unknown> {
+    const { params = {}, target } = options
     this.assertLive(consumer, target)
-    return this.track(consumer, () => this.send(method, {}, target), target)
+    return this.track(consumer, () => this.send(method, params, target), target)
+  }
+
+  /**
+   * 受控命令入口：先分类，再转发（契约 H11）。
+   *
+   * 分类是**架构边界**而不是安全边界——放开任意方法会让 A3 多出第四条执行通道
+   * （`Runtime.evaluate` 绕过 A1 能力层、`Input.*` 与既有选路重复等）。
+   * 未分类方法一律拒绝：显式合同优于"随 CDP 演进腐化"。
+   */
+  private async command(
+    consumer: Consumer,
+    method: string,
+    params?: Record<string, unknown>,
+    target?: string
+  ): Promise<unknown> {
+    this.assertLive(consumer, target)
+    const classification = classifyMethod(method)
+    if (classification.kind === 'forbidden') throw new CdpHubError('domain-forbidden')
+    if (classification.kind === 'unknown') throw new CdpHubError('unknown-method')
+    return this.request(consumer, method, {
+      ...(params === undefined ? {} : { params }),
+      ...(target === undefined ? {} : { target })
+    })
   }
 
   private track<T>(consumer: Consumer, run: () => Promise<T>, target?: string): Promise<T> {
@@ -205,7 +257,7 @@ class Connection {
       const first = this.domains.acquire('Page', target)
       if (!first) return
       try {
-        await this.request(consumer, 'Page.enable', target)
+        await this.request(consumer, 'Page.enable', { target })
       } catch (error) {
         if (!consumer.closed && !this.stopped) {
           consumer.pages.delete(target)

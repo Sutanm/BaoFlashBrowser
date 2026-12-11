@@ -183,4 +183,65 @@ describe('CDP Hub', () => {
     await expect(session.getFrameTree()).rejects.toMatchObject({ code: 'detached' })
     await expect(open()).resolves.toHaveProperty('getFrameTree')
   })
+
+  /**
+   * 契约 H1：`request()` 过去是 `this.send(method, {}, target)`，**params 被丢掉**。
+   * 于是任何需要参数的 CDP 命令（A3 的 `getNodeForLocation` 要传坐标）都发不出去。
+   * 这条断言直接盯 `sendCommand` 的实参——摘掉 params 透传必红。
+   */
+  it('send 透传 params，不吞参数', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.send('DOM.getNodeForLocation', { x: 12, y: 34 })
+    expect(transport.sendCommand).toHaveBeenCalledWith('DOM.getNodeForLocation', { x: 12, y: 34 }, undefined)
+  })
+
+  it('send 省略 params 时传空对象（不传 undefined）', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.send('Page.getLayoutMetrics')
+    expect(transport.sendCommand).toHaveBeenCalledWith('Page.getLayoutMetrics', {}, undefined)
+  })
+
+  it('send 拒绝 §3.1 的禁止类，且不触碰 transport', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await expect(session.send('Runtime.evaluate', { expression: '1' })).rejects.toMatchObject({ code: 'domain-forbidden' })
+    await expect(session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 }))
+      .rejects.toMatchObject({ code: 'domain-forbidden' })
+    await expect(session.send('Accessibility.getFullAXTree')).rejects.toMatchObject({ code: 'domain-forbidden' })
+    const forbiddenCalls = transport.sendCommand.mock.calls.filter((call) =>
+      String(call[0]).startsWith('Runtime.') ||
+      String(call[0]).startsWith('Emulation.') ||
+      call[0] === 'Accessibility.getFullAXTree'
+    )
+    expect(forbiddenCalls).toHaveLength(0)
+  })
+
+  it('send 拒绝未分类方法（默认拒绝，不放行）', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await expect(session.send('Foo.bar')).rejects.toMatchObject({ code: 'unknown-method' })
+    expect(transport.sendCommand.mock.calls.filter((call) => call[0] === 'Foo.bar')).toHaveLength(0)
+  })
+
+  it('send 在会话关闭后被拒', async () => {
+    const { open } = fixture()
+    const session = await open()
+    await session.close()
+    await expect(session.send('Page.getLayoutMetrics')).rejects.toMatchObject({ code: 'closed' })
+  })
+
+  it('send 带子 target 时按该 session 发送', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    transport.emit('message', {}, 'Target.attachedToTarget',
+      { sessionId: 'child', targetInfo: { type: 'iframe' } }, '')
+    await session.send('DOM.getContentQuads', { backendNodeId: 7 }, 'child')
+    expect(transport.sendCommand).toHaveBeenCalledWith('DOM.getContentQuads', { backendNodeId: 7 }, 'child')
+    // 已分离的子 target 必须被拒（沿用既有 target-detached）
+    transport.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' }, '')
+    await expect(session.send('DOM.getContentQuads', { backendNodeId: 7 }, 'child'))
+      .rejects.toMatchObject({ code: 'target-detached' })
+  })
 })
