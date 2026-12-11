@@ -227,6 +227,43 @@ fixture 372 个 DOM 节点、含 open/closed shadow root 与 iframe、隐藏窗�
 > **视口∩可交互（默认）+ 紧凑 DSL（默认）+ 其余作为兜底**。
 > 硬上限只需覆盖病态页面（如 2000 行列表那种），不再是主要手段。
 
+#### 2.8.4 T3 / T4：副作用与边界语义（2026-12-11）
+
+**T3 · 常驻 debugger 的副作用**（可见窗口、动画页、3 s 采样）：
+
+| 条件 | 帧率 | 长帧（>50 ms） | 渲染进程内存 |
+| --- | --- | --- | --- |
+| 不 attach | 240.0 fps | 0 | 91,672 KB |
+| attach（未 enable 域） | 240.2 fps | 0 | 93,064 KB（**+1.4 MB**） |
+| attach + `Page`/`DOM`/`Accessibility` | 240.1 fps | 0 | 93,888 KB（**+2.2 MB 累计**） |
+
+- **帧率无影响**；内存代价约 **2 MB/页**（含三个域），可接受但需计入多标签预算。
+- **与 DevTools 共存**：attached 时 `openDevTools()` 成功，`sendCommand` 仍正常。
+- **重复 attach 抛错**：`Debugger is already attached to the target` ⇒ attach 必须幂等保护。
+- **PPAPI 仍出帧**：SWF 页在 attached 状态下截图 600×450、采样到 11 种颜色（非纯色）。
+- **隐藏窗口 rAF 被节流到 ~1 fps**（同一脚本 `show:false` 时三档都是 1 fps）——
+  这不是 debugger 的副作用，但**直接推翻了"后台观察拿到的渲染状态可信"这个假设**，
+  与审计提过的 G2（节流导致动画表面被误判为静态）同源。
+
+**T4 · 边界语义**（决定性细节）：
+
+| 观察 | 结论 |
+| --- | --- |
+| `getContentQuads` 的坐标系 | **视口坐标**。滚动 300 px 后同一元素 `y: 120 → −180`，与 `getBoundingClientRect` 一致 ⇒ 文档坐标 = quad + scroll |
+| 被 `overflow:hidden` 裁剪的元素 | **仍返回完整盒子**（不按可见区裁剪）⇒ 遮挡/裁剪**必须靠命中测试**，不能用 quads 判断可见性 |
+| `display:none` 的元素 | 返回 **`ok: true` + 空数组**（不是错误）⇒ 必须把"空 quads"当作"无盒" |
+| 视口外的元素 | **仍返回坐标**（不报错） |
+| 命中视口外/负坐标 | `No node found at given location` |
+| **同源 iframe** | 命中**进入子帧**，返回子帧节点，`frameId` = **子帧** |
+| **跨源 OOPIF** | 命中返回 **`<iframe>` 元素本身**，`frameId` = **父帧** ⇒ 这就是 OOPIF 边界的检测规则 |
+| 页面 JS 的 `elementFromPoint` | 对同源/跨源 iframe **都只返回 `<iframe>` 元素**，不进子帧 |
+| `includeUserAgentShadowDOM` / `ignorePointerEventsNone` | 本组用例下无差异 |
+
+> **可直接落地的两条**：
+> ①「命中结果是 `<iframe>` 且 `frameId` 等于当前帧」⇒ 判定为 OOPIF 边界，
+> 要进去必须 `Target.attachToTarget` 取 sessionId；
+> ② quads 为空数组 ⇒ `not-visible`，不是异常。
+
 #### 实测到的七个坑（每一条都会改变实现）
 
 | # | 坑 | 后果 |
@@ -1057,10 +1094,12 @@ T2 之后我写「只剪枝不够，必须叠加视口过滤 + 硬上限」。�
 
 **仍未完成、由立项文档继承的实测**：
 
-1. **T3**：每页常驻 debugger 的副作用（FPS / 内存 / Flash、与用户开 DevTools 的冲突）；
-2. **T4**：边界语义（OOPIF 边界、滚出视口的元素）；
-3. **M3 / M1 / M2 / M4** 四个探针；
-4. 用上述结果回填 `T_geom`、`T_pointMax`、预算数值与 `maxAgeMs`。
+1. **M3 / M1 / M2 / M4** 四个探针（其中 M3 最便宜、不阻塞任何人，建议先跑）；
+2. 用上述结果回填 `T_geom`、`T_pointMax`、预算数值与 `maxAgeMs`。
+
+> **T3 / T4 已完成**，结论见 §2.8.4 与立项文档 §8 的风险表。
+> 两项的共同产出：debugger 常驻代价约 2 MB/页且可与 DevTools 共存；
+> 跨源 OOPIF 的边界可以用"命中结果是 `<iframe>` 且 `frameId` 等于当前帧"来判定。
 
 > 报告与演示、探针、CDP 实证脚本目前均未提交（untracked），待一并入库。
 

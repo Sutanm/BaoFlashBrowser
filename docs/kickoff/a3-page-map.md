@@ -126,11 +126,11 @@ surface 另有局部/归一化坐标。
 
 ### 6.2 三查（每一步都有 CDP 原语）
 
-| 检查 | 原语 |
-| --- | --- |
-| ① 解析 | `DOM.getDocument({pierce:true})` / `DOM.resolveNode` |
-| ② 几何 | `DOM.getContentQuads`（**用 quad 不用 rect**，旋转元素的 rect 是包围盒） |
-| ③ 可达 | `DOM.getNodeForLocation({x:round(x),y:round(y)})` |
+| 检查 | 原语 | 必知的边界语义 |
+| --- | --- | --- |
+| ① 解析 | `DOM.getDocument({pierce:true})` / `DOM.resolveNode` | — |
+| ② 几何 | `DOM.getContentQuads`（**用 quad 不用 rect**，旋转元素的 rect 是包围盒） | **视口坐标**（滚动后随视口平移，文档坐标 = quad + scroll）；**不按 `overflow` 裁剪**；`display:none` 返回**空数组而非错误** |
+| ③ 可达 | `DOM.getNodeForLocation({x:round(x),y:round(y)})` | **视口外返回 `No node found`**；同源 iframe 会**进入子帧**（`frameId` = 子帧）；跨源 OOPIF 返回 **`<iframe>` 本身且 `frameId` = 父帧** ⇒ 这是 OOPIF 边界的检测规则 |
 
 **性能口径（实测）**：三查 **p50 0.32 ms**；取一次 AX 树 30–740 ms。
 ⇒ **校验便宜、观察贵**：每动作三查可行，每动作重新观察不可行。
@@ -197,9 +197,11 @@ surface 另有局部/归一化坐标。
 | 取 AX（观察） | 30–740 ms | 每步一次；靠视口∩可交互 + DSL 压体积 |
 | `capturePage` | 小矩形 3.89 ms / 全窗 5.66 ms（**固定开销主导，裁小只省 30%**） | 视觉引用偶发校验，不逐帧 |
 | `getDocument({depth:-1})` | 4.49 ms | 尽量用局部接口 |
+| **常驻 debugger** | 帧率无影响；内存 **+1.4 MB（attach）/ +2.2 MB（含三域）**；可与 DevTools 共存；**重复 attach 抛错** | 必须幂等保护；多标签按 2 MB/页 计预算 |
+| **后台/隐藏页的渲染状态** | 隐藏窗口 rAF 被节流到 **~1 fps** | **后台观察的渲染不可信**：视觉判定与 B 类动画判定须先确认窗口可见 |
 | 跨源 OOPIF | `frameTree` 不含、`pierce` 不穿透，必须 sessionId | 帧枚举走 `Target.setAutoAttach` |
 | `Overlay.highlightQuad` | 会进截图 | 与 `capturePage` 互斥 |
-| `getNodeForLocation` | **只吃整数**（±0.5 px 量化） | 计入 `T_geom` |
+| `getNodeForLocation` | **只吃整数**（±0.5 px 量化）；视口外报错 | 计入 `T_geom`；命中前先确认点在视口内 |
 | AX 树 per-frame | 子帧要 `{frameId}`，跨源要 sessionId | 按帧取 |
 
 ## 9. 验收
@@ -221,8 +223,8 @@ surface 另有局部/归一化坐标。
 | **M1** | 跨源 OOPIF 动态挂载可靠性 + AX 树在大页面上的体积/耗时 | — |
 | **M2** | `DOMSnapshot` 在 sessionId 下的表现；多实例 embed 的 `surfaceId` 区分 | — |
 | **M4** | 同构兄弟假阳性率 + 唯一性确认耗时 | — |
-| **T3** | 每页常驻 debugger 的副作用（FPS/内存/Flash、与用户开 DevTools 冲突） | — |
-| **T4** | `getNodeForLocation` 在 OOPIF 边界语义；`getContentQuads` 对滚出视口元素 | — |
+| ~~T3~~ | ~~常驻 debugger 副作用~~ | **已完成**（见评估报告 §2.8.4）：帧率无影响、内存 +2.2 MB、可与 DevTools 共存、重复 attach 抛错 |
+| ~~T4~~ | ~~边界语义~~ | **已完成**（同上）：quads 是视口坐标且不裁剪、`display:none` 给空数组、跨源命中停在 `<iframe>` 且 `frameId` 是父帧 |
 
 ### 9.3 退出证据
 
