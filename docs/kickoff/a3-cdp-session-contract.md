@@ -346,9 +346,9 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | --- | --- | --- |
 | **0a** | 抽 `DomainRegistry`：`pageUsers` 迁入，hub 只留调用 | **不加用例**，8 条 unit + 3 条 smoke 全绿；`cdp-hub.ts` 里不再有 `pageUsers` |
 | **0b** | 抽 `CommandRouter` + `ExclusiveLocks`（此步还不接进调用链） | 新单元各自单测；hub 行为不变 |
-| **1** | H1：`request()` 加 params，`send` 透传 | 新增 1 条单测；现有 8 条全绿 |
+| **1** | H1：`request()` 加 params，`send` 透传 | ✅ 已完成（`fe0bd61`）；新增 6 条单测，含反向验证 |
 | ~~2~~ | ~~`pageUsers` → `domainUsers` 折叠~~ | **已被 0a 吸收，删除** |
-| **3** | `acquireDomain` + `close()` 释放全部域（H14） | H2/H14 用例 |
+| **3** | `acquireDomain` + `close()` 释放全部域（H14）+ **H23** | ✅ 已完成（`fe0bd61` 之后①）；H2/H14/H16/H23/H13 用例 |
 | **4** | 分类表 + 三个新错误码（H11） | H11 两组用例 |
 | **5** | `CdpChildTarget` 加 `targetId`/`generation`，`send` 收句柄（H10） | H10 用例 + 现有子 target 用例 |
 | **6** | `withExclusive`（H12） | 并发与异常用例 |
@@ -597,3 +597,30 @@ H21 原先担心的那个缺口自然消失。
 > 而 `DOM.*` 返回的叫 **`backendNodeId`**。`cdp-ax-target.ts` 的返回值统一用
 > `backendNodeId`，测试里一度写成 `backendDOMNodeId` 导致假失败。
 
+
+
+### 16.5 落地时发现的记账语义缺陷（2026-12-11）
+
+实现 H14/H16 时，一个测试先红了，暴露出契约没写清的一处**语义冲突**：
+
+| 接口 | 契约要求 | 冲突点 |
+| --- | --- | --- |
+| `acquireDomain` | **幂等**：重复取得只算一次，`close()` 只释放一次 | 消费者侧记账如果是"集合"，重叠作用域无法区分 |
+| `withDomain` | **可叠加**：两次重叠读取各算一次，先结束的只减计数、不 `disable` | 用集合表达时，先结束的作用域会把还活着的那个一起 `disable` |
+
+测试 `H16：withDomain 重叠读取互不影响` 直接抓到了这个 bug：
+第一版实现里，快的作用域结束时就把 `Accessibility` 关了，慢的还在跑。
+
+**修法**：消费者侧记账改为**带计数**：
+
+```ts
+domains: Map<string, { domain: CdpDomain; target?: string; count: number }>
+```
+
+- `hold(..., stacked=false)` → 幂等（`acquireDomain` 用）
+- `hold(..., stacked=true)`  → 计数 +1（`withDomain` 用）
+- `unhold(..., all=true)`    → 整条释放（`releaseDomain` / `close` 用）
+- `unhold(..., all=false)`   → 只减一层，计数归零才真正 `release`
+
+> 这条值得记下来的原因：**契约里"幂等"和"可叠加"是两个词，落到同一个数据结构上就是矛盾的**。
+> 只靠读文档发现不了，是一个断言把它逼出来的。

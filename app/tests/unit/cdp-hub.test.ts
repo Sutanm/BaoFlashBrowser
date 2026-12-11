@@ -244,4 +244,129 @@ describe('CDP Hub', () => {
     await expect(session.send('DOM.getContentQuads', { backendNodeId: 7 }, 'child'))
       .rejects.toMatchObject({ code: 'target-detached' })
   })
+
+  // ---------- 域生命周期（H2 / H13 / H14 / H16 / H23） ----------
+
+  const methods = (transport: ReturnType<typeof fixture>['transport']) =>
+    transport.sendCommand.mock.calls.map(([method]) => method)
+
+  it('H2：两个消费者共享一个域，只 enable 一次；先关一个不 disable，关最后一个才 disable', async () => {
+    const { transport, open } = fixture()
+    const [first, second] = await Promise.all([open(), open()])
+    await first.acquireDomain('DOM')
+    await second.acquireDomain('DOM')
+    expect(methods(transport).filter((m) => m === 'DOM.enable')).toHaveLength(1)
+
+    await first.close()
+    expect(methods(transport)).not.toContain('DOM.disable')
+
+    await second.close()
+    expect(methods(transport).filter((m) => m === 'DOM.disable')).toHaveLength(1)
+  })
+
+  it('acquireDomain 对同一消费者幂等：重复取得只 enable 一次、close 只 disable 一次', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.acquireDomain('Accessibility')
+    await session.acquireDomain('Accessibility')
+    expect(methods(transport).filter((m) => m === 'Accessibility.enable')).toHaveLength(1)
+    await session.close()
+    expect(methods(transport).filter((m) => m === 'Accessibility.disable')).toHaveLength(1)
+  })
+
+  it('H14：close 释放该消费者持有的全部域（不止 Page）', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.watchPage(() => undefined)
+    await session.acquireDomain('DOM')
+    await session.acquireDomain('Accessibility')
+    await session.close()
+    expect(methods(transport)).toContain('Page.disable')
+    expect(methods(transport)).toContain('DOM.disable')
+    expect(methods(transport)).toContain('Accessibility.disable')
+  })
+
+  it('H23：最后一个消费者关闭时先 disable 再 detach（旧实现直接 stop，连 disable 都不发）', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.acquireDomain('DOM')
+    transport.sendCommand.mockClear()
+    await session.close()
+
+    const disableOrder = transport.sendCommand.mock.invocationCallOrder[0]
+    const detachOrder = transport.detach.mock.invocationCallOrder[0]
+    expect(transport.sendCommand).toHaveBeenCalledWith('DOM.disable', {}, undefined)
+    expect(transport.detach).toHaveBeenCalledTimes(1)
+    expect(disableOrder).toBeLessThan(detachOrder)
+  })
+
+  it('H16：withDomain 在异常路径也会释放', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await expect(session.withDomain('Accessibility', async () => { throw new Error('boom') }))
+      .rejects.toThrow('boom')
+    expect(methods(transport)).toContain('Accessibility.disable')
+  })
+
+  it('H16：withDomain 重叠读取互不影响——先结束的只减计数，不 disable', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    let releaseSlow: () => void = () => undefined
+    const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve })
+
+    const slow = session.withDomain('Accessibility', async () => { await slowGate })
+    await Promise.resolve()
+    const fast = session.withDomain('Accessibility', async () => 'ok')
+    await expect(fast).resolves.toBe('ok')
+    // 快的那次结束后，慢的还持有 ⇒ 不该 disable
+    expect(methods(transport)).not.toContain('Accessibility.disable')
+    releaseSlow()
+    await slow
+    expect(methods(transport).filter((m) => m === 'Accessibility.disable')).toHaveLength(1)
+  })
+
+  it('H13：子 target 分离后消费者侧记账被清理，同 ID 重建会重新 enable', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    transport.emit('message', {}, 'Target.attachedToTarget',
+      { sessionId: 'child', targetInfo: { type: 'iframe' } }, '')
+    await session.acquireDomain('DOM', 'child')
+    expect(methods(transport).filter((m) => m === 'DOM.enable')).toHaveLength(1)
+
+    transport.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' }, '')
+    transport.emit('message', {}, 'Target.attachedToTarget',
+      { sessionId: 'child', targetInfo: { type: 'iframe' } }, '')
+    await session.acquireDomain('DOM', 'child')
+    // 若记账没清，这里会因计数残留而跳过 enable —— 新帧就静默拿不到 DOM 域
+    expect(methods(transport).filter((m) => m === 'DOM.enable')).toHaveLength(2)
+  })
+
+  it('acquireDomain 的 enable 失败时回滚记账，不留下悬空计数', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    transport.sendCommand.mockRejectedValueOnce(new Error('nope'))
+    await expect(session.acquireDomain('DOM')).rejects.toMatchObject({ code: 'command-failed' })
+
+    // 回滚后再取应当**重新** enable（若计数悬空，这里会被跳过）
+    const before = methods(transport).filter((m) => m === 'DOM.enable').length
+    await session.acquireDomain('DOM')
+    expect(methods(transport).filter((m) => m === 'DOM.enable').length).toBe(before + 1)
+  })
+
+  it('releaseDomain 手动释放后，close 不会重复 disable', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.acquireDomain('DOM')
+    await session.releaseDomain('DOM')
+    expect(methods(transport).filter((m) => m === 'DOM.disable')).toHaveLength(1)
+    await session.close()
+    expect(methods(transport).filter((m) => m === 'DOM.disable')).toHaveLength(1)
+  })
+
+  it('releaseDomain 对未持有的域是空操作', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.releaseDomain('DOM')
+    expect(methods(transport)).not.toContain('DOM.disable')
+  })
 })

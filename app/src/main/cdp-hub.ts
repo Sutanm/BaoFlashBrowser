@@ -1,8 +1,11 @@
 import type { WebContents } from 'electron'
 import { classifyMethod } from './cdp-commands'
 import { DomainRegistry } from './cdp-domains'
+import type { CdpDomain } from './cdp-domains'
 import { tabRegistry } from './tab-registry'
 import type { TabIdentitySnapshot } from './tab-registry'
+
+export type { CdpDomain } from './cdp-domains'
 
 type Binding = Pick<TabIdentitySnapshot, 'tabId' | 'bindingId'>
 type Failure = 'binding-stale' | 'navigation-stale' | 'unavailable' | 'busy' | 'detached' | 'closed' |
@@ -39,6 +42,19 @@ export interface CdpSession {
    * 契约 H10 落地后改为 `CdpChildTarget` 句柄。
    */
   send<T = unknown>(method: string, params?: Record<string, unknown>, target?: string): Promise<T>
+  /**
+   * 取得域。幂等：同一消费者重复取得只记一次，最后 `close()` 统一释放（H14）。
+   * 第一个持有者才发 `X.enable`。
+   */
+  acquireDomain(domain: CdpDomain, target?: string): Promise<void>
+  /** 释放域。最后一个持有者释放时才 `X.disable`。 */
+  releaseDomain(domain: CdpDomain, target?: string): Promise<void>
+  /**
+   * **推荐形态**：作用域持有，退出（含异常）自动释放。
+   * 之所以必须有它：只有 `acquireDomain` + `close` 时，长会话无法在读完之后释放
+   * `Accessibility`（H16 要求短持有），而单加 `releaseDomain` 又没定义重叠读取如何互不影响。
+   */
+  withDomain<T>(domain: CdpDomain, run: () => Promise<T>, target?: string): Promise<T>
   close(): Promise<void>
 }
 
@@ -51,7 +67,21 @@ interface Consumer {
   closed?: CdpHubError
   pages: Map<string | undefined, PageListener>
   pending: Set<Pending>
+  /**
+   * 本消费者持有过哪些域，以及**持有次数**。
+   *
+   * `count` 不是可有可无的：`acquireDomain` 要求幂等（重复取得只算一次、`close` 只释放一次），
+   * 而 `withDomain` 的重叠作用域必须各算各的（先结束的只减计数、不 `disable`）。
+   * 用"集合"表达不了后者——那会让先结束的作用域把还活着的那个一起关掉。
+   *
+   * `close()` 必须按这里**全部释放**（H14）：旧实现在最后一个消费者关闭时
+   * 直接 `stop()`，连 `disable` 都不发（H23）。
+   */
+  domains: Map<string, { domain: CdpDomain; target?: string; count: number }>
 }
+
+/** 域在消费者侧的键：`${domain}:${target ?? ''}`，与 `DomainRegistry` 的键一致。 */
+const domainKey = (domain: string, target?: string): string => `${domain}:${target ?? ''}`
 
 const autoAttach = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }
 const connections = new WeakMap<WebContents, Connection>()
@@ -116,7 +146,7 @@ class Connection {
   }
 
   async open(): Promise<CdpSession> {
-    const consumer: Consumer = { pages: new Map(), pending: new Set() }
+    const consumer: Consumer = { pages: new Map(), pending: new Set(), domains: new Map() }
     this.assertLive(consumer)
     this.consumers.add(consumer)
     await this.ready
@@ -131,6 +161,10 @@ class Connection {
       commitIme: (composition, text) => this.commitIme(consumer, composition, text),
       send: <T = unknown>(method: string, params?: Record<string, unknown>, target?: string) =>
         this.command(consumer, method, params, target) as Promise<T>,
+      acquireDomain: (domain, target) => this.acquireDomain(consumer, domain, target),
+      releaseDomain: (domain, target) => this.releaseDomain(consumer, domain, target),
+      withDomain: <T>(domain: CdpDomain, run: () => Promise<T>, target?: string) =>
+        this.withDomain(consumer, domain, run, target),
       close: () => this.close(consumer)
     }
   }
@@ -245,6 +279,113 @@ class Connection {
     return this.domains.serialize(operation)
   }
 
+  /**
+   * 记一次持有。返回 `true` 表示**全场第一个**持有者，调用方需要发 `X.enable`。
+   *
+   * @param stacked `true` 表示可叠加（`withDomain` 的重叠作用域用）；
+   *                `false` 表示幂等（`acquireDomain` 重复取得只算一次）。
+   */
+  private hold(consumer: Consumer, domain: CdpDomain, target: string | undefined, stacked: boolean): boolean {
+    const key = domainKey(domain, target)
+    const existing = consumer.domains.get(key)
+    if (existing) {
+      if (!stacked) return false
+      existing.count++
+      return false
+    }
+    const first = this.domains.acquire(domain, target)
+    consumer.domains.set(key, target === undefined ? { domain, count: 1 } : { domain, target, count: 1 })
+    return first
+  }
+
+  /**
+   * 释放一次持有。返回 `true` 表示**最后一个**持有者，调用方应发 `X.disable`。
+   *
+   * @param all `true` 表示整条记账一次性释放（`releaseDomain` / `close`）；
+   *            `false` 表示只减一层（`withDomain` 退出）。
+   */
+  private unhold(consumer: Consumer, domain: CdpDomain, target: string | undefined, all: boolean): boolean {
+    const key = domainKey(domain, target)
+    const existing = consumer.domains.get(key)
+    if (!existing) return false
+    if (!all) {
+      existing.count--
+      if (existing.count > 0) return false
+    }
+    consumer.domains.delete(key)
+    return this.domains.release(domain, target)
+  }
+
+  private acquireDomain(consumer: Consumer, domain: CdpDomain, target?: string): Promise<void> {
+    this.assertLive(consumer, target)
+    if (consumer.domains.has(domainKey(domain, target))) return Promise.resolve()
+    return this.serializePage(async () => {
+      this.assertLive(consumer, target)
+      if (!this.hold(consumer, domain, target, false)) return
+      try {
+        await this.request(consumer, `${domain}.enable`, { target })
+      } catch (error) {
+        // enable 没开成：回滚记账，别把"实际没开的域"留给下一个消费者
+        if (!consumer.closed && !this.stopped) this.unhold(consumer, domain, target, true)
+        throw error
+      }
+    })
+  }
+
+  private releaseDomain(consumer: Consumer, domain: CdpDomain, target?: string): Promise<void> {
+    if (!consumer.domains.has(domainKey(domain, target))) return Promise.resolve()
+    return this.serializePage(async () => {
+      if (!this.unhold(consumer, domain, target, true)) return
+      await this.disableDomain(domain, target)
+    })
+  }
+
+  private async withDomain<T>(
+    consumer: Consumer,
+    domain: CdpDomain,
+    run: () => Promise<T>,
+    target?: string
+  ): Promise<T> {
+    await this.acquireStacked(consumer, domain, target)
+    try {
+      return await run()
+    } finally {
+      // 释放失败不能吞掉业务结果，也不能让记账悬空
+      await this.releaseStacked(consumer, domain, target).catch(() => undefined)
+    }
+  }
+
+  /** `withDomain` 的取得：与 `acquireDomain` 的唯一差别是**可叠加**。 */
+  private acquireStacked(consumer: Consumer, domain: CdpDomain, target?: string): Promise<void> {
+    this.assertLive(consumer, target)
+    return this.serializePage(async () => {
+      this.assertLive(consumer, target)
+      if (!this.hold(consumer, domain, target, true)) return
+      try {
+        await this.request(consumer, `${domain}.enable`, { target })
+      } catch (error) {
+        if (!consumer.closed && !this.stopped) this.unhold(consumer, domain, target, false)
+        throw error
+      }
+    })
+  }
+
+  private releaseStacked(consumer: Consumer, domain: CdpDomain, target?: string): Promise<void> {
+    return this.serializePage(async () => {
+      if (!this.unhold(consumer, domain, target, false)) return
+      await this.disableDomain(domain, target)
+    })
+  }
+
+  /** 发 `X.disable`。失败意味着域状态不确定，不能移交给下一个消费者。 */
+  private async disableDomain(domain: CdpDomain, target?: string): Promise<void> {
+    try {
+      await this.send(`${domain}.disable`, {}, target)
+    } catch {
+      if (target === undefined || this.children.has(target)) this.stop('command-failed')
+    }
+  }
+
   private watchPage(consumer: Consumer, listener: PageListener, target?: string): Promise<void> {
     return this.serializePage(async () => {
       this.assertLive(consumer, target)
@@ -254,14 +395,13 @@ class Connection {
       }
       // Subscribe before enabling: CDP may emit events before replying to Page.enable.
       consumer.pages.set(target, listener)
-      const first = this.domains.acquire('Page', target)
-      if (!first) return
+      if (!this.hold(consumer, 'Page', target, false)) return
       try {
         await this.request(consumer, 'Page.enable', { target })
       } catch (error) {
         if (!consumer.closed && !this.stopped) {
           consumer.pages.delete(target)
-          this.domains.release('Page', target)
+          this.unhold(consumer, 'Page', target, true)
         }
         throw error
       }
@@ -270,24 +410,19 @@ class Connection {
 
   private close(consumer: Consumer): Promise<void> {
     if (consumer.closed) return Promise.resolve()
-    const targets = [...consumer.pages.keys()]
+    // 先快照持有的域：`reject()` 之后消费者状态会被清理
+    const held = [...consumer.domains.values()]
     this.reject(consumer, new CdpHubError('closed'))
     this.consumers.delete(consumer)
-    if (this.consumers.size === 0 && !this.imeInFlight) {
-      this.stop('closed')
-      return Promise.resolve()
-    }
     return this.serializePage(async () => {
-      for (const target of targets) {
-        // release() 只在「最后一个持有者释放」时返回 true；未曾持有则返回 false。
-        if (!this.domains.release('Page', target)) continue
+      for (const { domain, target } of held) {
+        if (!this.unhold(consumer, domain, target, true)) continue
         // An uncertain domain state cannot be handed to another consumer.
-        try {
-          await this.send('Page.disable', {}, target)
-        } catch {
-          if (target === undefined || this.children.has(target)) this.stop('command-failed')
-        }
+        await this.disableDomain(domain, target)
       }
+      // H23：**释放完再决定是否 detach**。旧实现在这里直接 stop('closed')，
+      // 连 disable 都不发——若此时 IME 还在飞行、连接要留给下一个消费者，域状态就是不确定的。
+      if (this.consumers.size === 0 && !this.imeInFlight) this.stop('closed')
     })
   }
 
@@ -307,6 +442,11 @@ class Connection {
     const error = new CdpHubError('target-detached')
     for (const consumer of this.consumers) {
       consumer.pages.delete(target)
+      // H13：消费者侧的持有记账也要一起清。只清 DomainRegistry 会让记账悬空，
+      // 而 sessionId 若被复用，新帧的计数不为 0 会**跳过 enable**，表现为静默失败。
+      for (const [key, held] of consumer.domains) {
+        if (held.target === target) consumer.domains.delete(key)
+      }
       for (const pending of consumer.pending) {
         if (pending.target === target) {
           consumer.pending.delete(pending)
@@ -369,3 +509,4 @@ class Connection {
     connections.delete(this.contents)
   }
 }
+
