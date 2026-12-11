@@ -15,6 +15,7 @@ import type { AxLikeNode } from './cdp-ax-target'
 import { assemblePageMap, planProbes, toDsl } from './cdp-page-map'
 import type { MapCandidate, PageMap, ProbePlan, ProbeResolution, Rect } from './cdp-page-map'
 import { buildObservationScript, CANDIDATE_LIMIT, parseObservationResult } from './cdp-observation-scripts'
+import { extractCandidates } from './cdp-snapshot-candidates'
 import type { ObservationScriptError } from './cdp-observation-scripts'
 
 /** 编排需要的最小 CDP 面（便于用假实现测试）。 */
@@ -46,6 +47,12 @@ export interface ObserveResult {
     candidates: number
     /** 脚本因候选上限停下（真实候选数可能更多）。 */
     candidatesTruncated: boolean
+    /** 快照本身耗时（A1：候选来自一次 DOMSnapshot）。 */
+    snapshotMs: number
+    /** 快照标出的 isClickable 总数（含视口外）。 */
+    clickableTotal: number
+    /** 其中视口内的数量（截断前）。 */
+    inViewportTotal: number
     planned: number
     targets: number
     scriptMs: number
@@ -99,15 +106,66 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   if (viewportResult.kind !== 'viewport') {
     throw new Error('viewport 查询返回了意外的 kind: ' + viewportResult.kind)
   }
-  const rectsResult = parseObservationResult(
-    await runScript(buildObservationScript({ kind: 'rects', limit: candidateLimit }))
-  )
-  if (rectsResult.kind !== 'rects') {
-    throw new Error('rects 查询返回了意外的 kind: ' + rectsResult.kind)
-  }
   const scriptMs = now() - scriptStarted
 
-  const plans = planProbes(rectsResult.candidates as MapCandidate[], viewportResult.viewport)
+  /*
+   * A1：候选来自**一次 `DOMSnapshot`**，不再"扫全部元素再截断"。
+   *
+   * 实测依据（4399 首屏）：视口内 573 个元素，按 DOM 顺序取前 300 只能折叠出 139 个目标；
+   * 快照直接标出 1619 个 `isClickable`、其中视口内 258 个，而且**一次 RPC**（42–93 ms）
+   * 就换掉了 300 次逐候选命中测试。
+   *
+   * 注意 `computedStyles` 是必填参数（不给会 `command-failed`）；
+   * 这里给空数组——样式只有画遮挡判定才需要，A2 尚未启用。
+   */
+  const snapshotStarted = now()
+  const snapshot = await port.send<Record<string, unknown>>(
+    'DOMSnapshot.captureSnapshot',
+    { computedStyles: [], includePaintOrder: false },
+    targetOption
+  )
+  const snapshotMs = now() - snapshotStarted
+
+  const extracted = extractCandidates(snapshot, {
+    viewport: {
+      width: viewportResult.viewport.width,
+      height: viewportResult.viewport.height,
+      scrollX: viewportResult.viewport.scrollX,
+      scrollY: viewportResult.viewport.scrollY,
+      devicePixelRatio: viewportResult.viewport.devicePixelRatio
+    },
+    limit: candidateLimit
+  })
+
+  /*
+   * ② **配额没满就补**：快照的 `isClickable` 召回比"页面里能匹配到的可交互元素"更宽
+   * （实测 4399 260 vs 255、163 76 vs 56、百度 47 vs 32），但它**也会漏**——
+   * 那些"容器元素"探测后会解析到某个可交互祖先，而那个祖先未必被标 `isClickable`。
+   * 实测 MDN 改用快照后目标从 23 掉到 11，就是这么丢的。
+   *
+   * 所以取**并集**：快照优先（一次 RPC 就能覆盖绝大多数），配额没满时再用脚本补齐。
+   * 按 rect 去重，避免把同一块位置算两遍。
+   */
+  let candidatePool: MapCandidate[] = extracted.candidates
+  if (candidatePool.length < candidateLimit) {
+    const fill = parseObservationResult(
+      await runScript(buildObservationScript({ kind: 'rects', limit: candidateLimit }))
+    )
+    if (fill.kind === 'rects' && fill.candidates.length > 0) {
+      const seen = new Set(candidatePool.map((candidate) => candidate.rect.join(',')))
+      const merged = [...candidatePool]
+      for (const candidate of fill.candidates) {
+        if (merged.length >= candidateLimit) break
+        const key = candidate.rect.join(',')
+        if (seen.has(key)) continue
+        seen.add(key)
+        merged.push({ index: merged.length, tag: candidate.tag, rect: candidate.rect })
+      }
+      candidatePool = merged
+    }
+  }
+
+  const plans = planProbes(candidatePool, viewportResult.viewport)
   const resolutions: ProbeResolution[] = []
 
   const probeStarted = now()
@@ -221,11 +279,14 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     map,
     dsl: toDsl(map),
     stats: {
-      candidates: rectsResult.candidates.length,
-      candidatesTruncated: rectsResult.truncated,
+      candidates: candidatePool.length,
+      candidatesTruncated: extracted.truncated,
       planned: plans.filter((plan) => plan.outcome === 'planned').length,
       targets: map.entries.length,
       scriptMs: +scriptMs.toFixed(1),
+      snapshotMs: +snapshotMs.toFixed(1),
+      clickableTotal: extracted.clickableTotal,
+      inViewportTotal: extracted.inViewportTotal,
       probeMs: +probeMs.toFixed(1),
       maxCallMs: +maxCallMs.toFixed(2)
     }
@@ -236,6 +297,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
+
+
 
 
 

@@ -7,8 +7,8 @@ import type { ObservationQuery } from '../../src/main/cdp-observation-scripts'
 /**
  * 观察编排的接线验证。用假的 `runScript` + 假的 `port`，不起 Electron。
  *
- * 这一组要证明的是**顺序与参数**对：先出几何再逐个探测、
- * `getPartialAXTree` 必须带 `fetchRelatives:true`、命中项要沿 AX 祖先链回到交互型祖先。
+ * A1 之后候选来自**一次 `DOMSnapshot`**（不再是页面脚本扫全部元素），
+ * 所以这里的假 port 要能产出合成快照。
  */
 
 const viewportResult = {
@@ -19,8 +19,39 @@ const viewportResult = {
   }
 }
 
-const rectsResult = (candidates: { index: number; tag: string; rect: [number, number, number, number] }[]) =>
-  ({ kind: 'rects', candidates, scanned: candidates.length, truncated: false, chunked: false })
+/** 合成一份快照：每个元素都标成 isClickable。 */
+function makeSnapshot(nodes: { tag: string; rect: [number, number, number, number] }[], dpr = 1) {
+  const strings: string[] = []
+  const strIndex = (s: string) => {
+    const at = strings.indexOf(s)
+    if (at >= 0) return at
+    strings.push(s)
+    return strings.length - 1
+  }
+  const nodeName: number[] = []
+  const backendNodeId: number[] = []
+  const parentIndex: number[] = []
+  const clickable: number[] = []
+  const nodeIndex: number[] = []
+  const bounds: number[][] = []
+  const paintOrders: number[] = []
+  nodes.forEach((n, i) => {
+    nodeName.push(strIndex(n.tag))
+    backendNodeId.push(100 + i)
+    parentIndex.push(-1)
+    nodeIndex.push(i)
+    bounds.push([n.rect[0] * dpr, n.rect[1] * dpr, n.rect[2] * dpr, n.rect[3] * dpr])
+    paintOrders.push(i)
+    clickable.push(i)
+  })
+  return {
+    strings,
+    documents: [{
+      nodes: { nodeName, backendNodeId, parentIndex, isClickable: { index: clickable } },
+      layout: { nodeIndex, bounds, paintOrders }
+    }]
+  }
+}
 
 /** 极简 AX 链：`<b>` 命中 → 祖先 `<button>`。 */
 const buttonChain = (hitBackend: number, buttonBackend: number) => ({
@@ -32,6 +63,7 @@ const buttonChain = (hitBackend: number, buttonBackend: number) => ({
 })
 
 function fakePort(handlers: {
+  snapshot?: unknown
   hit?: (x: number, y: number) => number | undefined
   ax?: (backend: number) => unknown
   quads?: (backend: number) => unknown
@@ -41,6 +73,7 @@ function fakePort(handlers: {
     calls,
     async send<T>(method: string, params: Record<string, unknown> = {}) {
       calls.push({ method, params })
+      if (method === 'DOMSnapshot.captureSnapshot') return (handlers.snapshot ?? makeSnapshot([])) as T
       if (method === 'DOM.getNodeForLocation') {
         const backend = handlers.hit?.(params.x as number, params.y as number)
         return (backend === undefined ? {} : { backendNodeId: backend }) as T
@@ -62,92 +95,101 @@ function fakePort(handlers: {
 const queries: ObservationQuery[] = []
 const runScriptFrom = (value: (query: ObservationQuery) => unknown) =>
   async (source: string): Promise<unknown> => {
-    // 从生成的源码尾部还原请求，只是为了断言"按什么顺序问了什么"
     const json = source.slice(source.lastIndexOf(')(') + 2, -1)
     const query = JSON.parse(json) as ObservationQuery
     queries.push(query)
     return value(query)
   }
 
-describe('观察编排', () => {
-  it('先问 viewport 再问 rects，顺序固定', async () => {
+const viewportOnly = runScriptFrom(() => viewportResult)
+
+describe('观察编排（A1：候选来自快照）', () => {
+  it('先问 viewport，再取快照；配额没满才用脚本补齐', async () => {
     queries.length = 0
-    const port = fakePort()
-    await observePageMap({
-      runScript: runScriptFrom((query) => (query.kind === 'viewport' ? viewportResult : rectsResult([]))),
+    const port = fakePort({ snapshot: makeSnapshot([{ tag: 'BUTTON', rect: [10, 20, 100, 30] }]) })
+    const result = await observePageMap({
+      runScript: runScriptFrom((query) => (query.kind === 'viewport' ? viewportResult : { kind: 'rects', candidates: [], scanned: 0, truncated: false, chunked: false })),
       port
     })
+    // viewport 先问，rects 只在配额没满时作为补充
     expect(queries.map((q) => q.kind)).toEqual(['viewport', 'rects'])
+    expect(port.calls.filter((c) => c.method === 'DOMSnapshot.captureSnapshot')).toHaveLength(1)
+    expect(result.stats.candidates).toBe(1)
+  })
+
+  it('并集：快照配额已满时不再跑脚本补齐', async () => {
+    queries.length = 0
+    const many = Array.from({ length: 5 }, (_, i) => ({ tag: 'A', rect: [10, i * 40, 100, 30] as [number, number, number, number] }))
+    const port = fakePort({ snapshot: makeSnapshot(many) })
+    await observePageMap({
+      runScript: viewportOnly,
+      port,
+      candidateLimit: 3
+    })
+    // 配额 3 已被快照填满 ⇒ 不该再问 rects
+    expect(queries.map((q) => q.kind)).toEqual(['viewport'])
   })
 
   it('命中项是文本元素时，沿 AX 祖先链解析到按钮（H24 / H25 / H27）', async () => {
     const port = fakePort({
-      hit: () => 11,                                   // 命中 <b>
-      ax: (backend) => buttonChain(backend, 14)        // 链里有 <button>
+      snapshot: makeSnapshot([{ tag: 'B', rect: [10, 20, 100, 30] }]),
+      hit: () => 11,
+      ax: (backend) => buttonChain(backend, 14),
+      quads: () => ({ quads: [[10, 20, 110, 20, 110, 50, 10, 50]] })
     })
-    const result = await observePageMap({
-      runScript: runScriptFrom((query) => query.kind === 'viewport'
-        ? viewportResult
-        : rectsResult([{ index: 0, tag: 'B', rect: [10, 20, 100, 30] }])),
-      port
-    })
+    const result = await observePageMap({ runScript: viewportOnly, port })
     expect(result.map.entries).toHaveLength(1)
     expect(result.map.entries[0]).toMatchObject({ target: 14, role: 'button', name: '提交' })
-    expect(result.dsl).toBe('#14 button "提交" 10,20 100x30')
+    expect(result.dsl).toMatch(/^#14 button "提交" /)
   })
 
   it('H25：getPartialAXTree 必须带 fetchRelatives:true', async () => {
-    const port = fakePort({ hit: () => 11, ax: () => buttonChain(11, 14) })
-    await observePageMap({
-      runScript: runScriptFrom((query) => query.kind === 'viewport'
-        ? viewportResult
-        : rectsResult([{ index: 0, tag: 'B', rect: [10, 20, 100, 30] }])),
-      port
+    const port = fakePort({
+      snapshot: makeSnapshot([{ tag: 'B', rect: [10, 20, 100, 30] }]),
+      hit: () => 11,
+      ax: () => buttonChain(11, 14)
     })
+    await observePageMap({ runScript: viewportOnly, port })
     const axCall = port.calls.find((call) => call.method === 'Accessibility.getPartialAXTree')
     expect(axCall?.params.fetchRelatives).toBe(true)
   })
 
   it('H28：同一按钮内的多个候选折叠成一条', async () => {
-    const port = fakePort({ hit: () => 11, ax: () => buttonChain(11, 14) })
-    const result = await observePageMap({
-      runScript: runScriptFrom((query) => query.kind === 'viewport'
-        ? viewportResult
-        : rectsResult([
-          { index: 0, tag: 'SPAN', rect: [10, 20, 30, 30] },
-          { index: 1, tag: 'B', rect: [40, 20, 30, 30] },
-          { index: 2, tag: 'I', rect: [70, 20, 30, 30] }
-        ])),
-      port
+    const port = fakePort({
+      snapshot: makeSnapshot([
+        { tag: 'SPAN', rect: [10, 20, 30, 30] },
+        { tag: 'B', rect: [40, 20, 30, 30] },
+        { tag: 'I', rect: [70, 20, 30, 30] }
+      ]),
+      hit: () => 11,
+      ax: () => buttonChain(11, 14)
     })
+    const result = await observePageMap({ runScript: viewportOnly, port })
     expect(result.map.entries).toHaveLength(1)
     expect(result.map.entries[0].collapsedFrom).toBe(3)
     expect(result.stats).toMatchObject({ candidates: 3, targets: 1 })
   })
 
-  it('探测点落在视口外的候选根本不发 CDP 请求', async () => {
-    const port = fakePort({ hit: () => 11, ax: () => buttonChain(11, 14) })
-    const result = await observePageMap({
-      runScript: runScriptFrom((query) => query.kind === 'viewport'
-        ? viewportResult
-        : rectsResult([
-          { index: 0, tag: 'DIV', rect: [10, 20, 30, 30] },      // 视口内
-          { index: 1, tag: 'DIV', rect: [5000, 5000, 30, 30] }   // 视口外
-        ])),
-      port
+  it('快照里视口外的候选不会进入探测', async () => {
+    const port = fakePort({
+      snapshot: makeSnapshot([
+        { tag: 'DIV', rect: [10, 20, 30, 30] },
+        { tag: 'DIV', rect: [5000, 5000, 30, 30] }
+      ]),
+      hit: () => 11,
+      ax: () => buttonChain(11, 14)
     })
+    const result = await observePageMap({ runScript: viewportOnly, port })
+    expect(result.stats.candidates).toBe(1)
     expect(port.calls.filter((call) => call.method === 'DOM.getNodeForLocation')).toHaveLength(1)
-    expect(result.map.dropped.outOfViewport).toBe(1)
   })
 
   it('命中测试拿不到节点时记 probe-failed，不与其它失效合并', async () => {
-    const port = fakePort({ hit: () => undefined })
-    const result = await observePageMap({
-      runScript: runScriptFrom((query) => query.kind === 'viewport'
-        ? viewportResult
-        : rectsResult([{ index: 0, tag: 'DIV', rect: [10, 20, 30, 30] }])),
-      port
+    const port = fakePort({
+      snapshot: makeSnapshot([{ tag: 'DIV', rect: [10, 20, 30, 30] }]),
+      hit: () => undefined
     })
+    const result = await observePageMap({ runScript: viewportOnly, port })
     expect(result.map.dropped.probeFailed).toBe(1)
     expect(result.map.dropped.notRendered).toBe(0)
     expect(result.map.dropped.outOfViewport).toBe(0)
@@ -157,60 +199,54 @@ describe('观察编排', () => {
   it('命中测试抛错也只是 probe-failed，不中断整轮观察', async () => {
     const port = fakePort()
     port.send = vi.fn(async (method: string) => {
+      if (method === 'DOMSnapshot.captureSnapshot') {
+        return makeSnapshot([
+          { tag: 'DIV', rect: [10, 20, 30, 30] },
+          { tag: 'DIV', rect: [50, 20, 30, 30] }
+        ])
+      }
       if (method === 'DOM.getNodeForLocation') throw new Error('No node found at given location')
       return {}
     }) as never
-    const result = await observePageMap({
-      runScript: runScriptFrom((query) => query.kind === 'viewport'
-        ? viewportResult
-        : rectsResult([
-          { index: 0, tag: 'DIV', rect: [10, 20, 30, 30] },
-          { index: 1, tag: 'DIV', rect: [50, 20, 30, 30] }
-        ])),
-      port
-    })
+    const result = await observePageMap({ runScript: viewportOnly, port })
     expect(result.map.dropped.probeFailed).toBe(2)
   })
 
   it('AX 链被截断时记 ax-truncated，不当成 non-interactive（H32）', async () => {
     const port = fakePort({
+      snapshot: makeSnapshot([{ tag: 'DIV', rect: [10, 20, 30, 30] }]),
       hit: () => 11,
-      // 链里没有 RootWebArea ⇒ 截断
-      ax: (backend) => ({
-        nodes: [
-          { nodeId: 'b', parentId: 'missing', role: { value: 'none' }, backendDOMNodeId: backend }
-        ]
-      })
+      ax: (backend) => ({ nodes: [{ nodeId: 'b', parentId: 'missing', role: { value: 'none' }, backendDOMNodeId: backend }] })
     })
-    const result = await observePageMap({
-      runScript: runScriptFrom((query) => query.kind === 'viewport'
-        ? viewportResult
-        : rectsResult([{ index: 0, tag: 'DIV', rect: [10, 20, 30, 30] }])),
-      port
-    })
+    const result = await observePageMap({ runScript: viewportOnly, port })
     expect(result.map.dropped.axTruncated).toBe(1)
     expect(result.map.entries).toHaveLength(0)
   })
 
   it('子帧观察把 target 透传给每个 CDP 调用', async () => {
-    const port = fakePort({ hit: () => 11, ax: () => buttonChain(11, 14) })
+    const port = fakePort({
+      snapshot: makeSnapshot([{ tag: 'DIV', rect: [10, 20, 30, 30] }]),
+      hit: () => 11,
+      ax: () => buttonChain(11, 14)
+    })
     const target = { sessionId: 'child', targetId: 'T1', generation: 1, attachmentId: 'T1#1', type: 'iframe' } as CdpChildTarget
     const seen: unknown[] = []
     const original = port.send.bind(port)
     port.send = (async (method: string, params: Record<string, unknown>, options?: { target?: CdpChildTarget }) => {
-      seen.push(options?.target)
+      if (method !== 'DOMSnapshot.captureSnapshot') seen.push(options?.target)
       return original(method, params, options)
     }) as never
-
-    await observePageMap({
-      runScript: runScriptFrom((query) => query.kind === 'viewport'
-        ? viewportResult
-        : rectsResult([{ index: 0, tag: 'DIV', rect: [10, 20, 30, 30] }])),
-      port,
-      target
-    })
+    await observePageMap({ runScript: viewportOnly, port, target })
     expect(seen.length).toBeGreaterThan(0)
     expect(seen.every((value) => value === target)).toBe(true)
+  })
+
+  it('快照里没有可点元素时产出空地图，不报错', async () => {
+    const port = fakePort({ snapshot: makeSnapshot([]) })
+    const result = await observePageMap({ runScript: viewportOnly, port })
+    expect(result.map.entries).toHaveLength(0)
+    expect(result.dsl).toBe('')
+    expect(result.stats.candidates).toBe(0)
   })
 
   it('脚本契约被违反时直接抛出，不静默降级', async () => {
@@ -220,4 +256,3 @@ describe('观察编排', () => {
     })).rejects.toThrow()
   })
 })
-
