@@ -95,7 +95,7 @@ export interface CdpSession {
 | --- | --- | --- |
 | **只读观察** | `DOM.getNodeForLocation`、`getContentQuads`、`describeNode`、`getDocument`、`resolveNode`、`getBoxModel`、`pushNodesByBackendIdsToFrontend`、**`requestNode`**、**`getFrameOwner`**、`Accessibility.getPartialAXTree`、`Page.getLayoutMetrics`、`getFrameTree` | `getPartialAXTree` **必须 `fetchRelatives:true`**（H25：观察链路要靠它带回祖先链）；`describeNode` 的 `depth` ≤ 1；`getDocument` 的 `depth` ≤ 2 |
 | **观察脚本** | `evaluateObservationScript`（A3 自有、编译期固定的只读脚本，见 H21） | 脚本 id 白名单；返回 `returnByValue` |
-| **视觉瞬态** | `Overlay.highlightQuad` / `highlightNode` / `hideHighlight` | 必须持 `VisualLock`（H18） |
+| **视觉瞬态** | `Overlay.highlightQuad` / `highlightNode` / `hideHighlight` | 必须持 `VisualLock`（H18）。**A3 当前不调用**，为 A6（视觉提示）预留；届时用 `controller.highlight(rect)` 之类的封装，不直接暴露 CDP 方法 |
 | **离线例外** | `DOMSnapshot.captureSnapshot` | **移出在线观察路径**（H20）：无视口裁剪参数、无法在执行前限量 |
 | **禁止** | `Accessibility.getFullAXTree`、`Runtime.*`（`evaluateObservationScript` 之外）、`Input.*`、`Emulation.*`、`Target.*`、`Page.navigate` / `reload` / `captureScreenshot`、`DOM.set*` / `removeNode` / `moveTo` / `setOuterHTML`、`Network.*` | `domain-forbidden` |
 | **未分类** | 其余全部 | `unknown-method`，**默认拒绝** |
@@ -351,7 +351,7 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | **3** | `acquireDomain` + `close()` 释放全部域（H14）+ **H23** | ✅ 已完成（`fe0bd61` 之后①）；H2/H14/H16/H23/H13 用例 |
 | **4** | 分类表 + 三个新错误码（H11） | H11 两组用例 |
 | **5** | `CdpChildTarget` 加 `targetId`/`generation`/`attachmentId`，`send` 收句柄（H10/H17） | 待做——**唯一有破坏性的一步**（改 `children()` 返回类型） |
-| **6** | `withExclusive`（H12/H18） | ✅ 已完成；凭证校验 + 并发/异常/过期/跨宿主用例。**截图入口尚未接入**（见下） |
+| **6** | `withExclusive`（H12/H18） | ✅ 接口与凭证校验完成、17 条自测；**当前无真实调用方**，端到端验证等 A6（§16.6） |
 | **7** | `dropChild` 清理域计数（H13）、H8/H15 禁止项 | H13 用例 |
 
 > 原第 2 步"折叠 `pageUsers`"的风险（漏改会让 `Page.disable` 漏发或发两次）**被 0a 消掉了**——
@@ -402,7 +402,7 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | # | 审计发现 | 核对 | 处置 |
 | --- | --- | --- | --- |
 | **1** | AX 短持有没有释放接口；只有幂等 `acquireDomain` + `close` | ✅ 成立，H16 与接口自相矛盾 | 新增 **`withDomain`（作用域持有）+ `releaseDomain`**；引用计数使重叠读取互不影响。另补 **H23**：最后消费者关闭时**先 disable 再决定是否 detach**（原实现直接 `stop('closed')`，根本不发 disable） |
-| **2** | 视觉锁只保证排队，不能证明 Overlay 命令由持锁者发出；截图入口未共用；嵌套会自锁 | ✅ 成立，`isLocked` 会把别人的锁当自己的 | 新增 **`VisualLock` 凭证**：`withExclusive` 回调参数给出，`send` 视觉类必须携带，否则 `lock-not-held`（**H18**）。临界区内的截图走 `assertHeld` 非重入路径 |
+| **2** | 视觉锁只保证排队，不能证明 Overlay 命令由持锁者发出；截图入口未共用；嵌套会自锁 | ✅ 成立，`isLocked` 会把别人的锁当自己的 | 新增 **`VisualLock` 凭证**：`withExclusive` 回调参数给出，`send` 视觉类必须携带，否则 `lock-not-held`（**H18**）。<br>**截图入口接锁属 A6**（§16.6 定位纠正：A3 不截图、也不高亮） |
 | **3** | `generation` 只保护入口，不保护异步收尾；域状态仍按裸 sessionId 建键 | ✅ 成立；且现有 `close()` 的失败分支 `this.children.has(target)` 在同 ID 复用时**会误停新帧所在连接** | 新增 **H17**：域状态/排队项/回包一律按 `attachmentId`（`targetId#generation`）建键；晚到回包指向已丢弃 attachment 时**直接丢弃** |
 | **4** | H9/H15 没覆盖仍获准的整页命令；`fetchRelatives` 默认是 `true` | ✅ 成立，已在协议里核对（**注：当时给的"必须 false"已被 H25 取代**）：`Whatever to fetch ancestors, siblings and children. **Defaults to true**` | 新增 **H19**（参数强制：`fetchRelatives:false`、`depth` 上限、批量限 64）与 **H20**（`DOMSnapshot` **移出在线观察路径**，降为离线例外） |
 | **5** | Page Map 主路径缺"几何候选 → CDP 节点"这一步 | ✅ **成立且致命**——`describeNode` 要已有 `nodeId`/`backendNodeId`，而页面脚本只有 JS 对象 | 新增 **H21**：页面内只允许 A3 自有脚本（`evaluateObservationScript`），链路补全为 `evaluateObservationScript → objectId → DOM.requestNode → nodeId → describeNode → backendNodeId`；`DOM.requestNode` 已加进允许集。另补 **H22**：分片期间导航则整轮丢弃 |
@@ -431,7 +431,7 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | `withDomain` 重叠读取：两次并发，先结束的只减计数、不 disable | H16 |
 | 最后消费者关闭且 IME 在飞行：先发 `disable`，再 detach | H23 |
 | 视觉命令不带锁 / 带别人的锁 → `lock-not-held` | H18 |
-| 锁作用域内截图不自锁 | H18 |
+| 锁作用域内截图不自锁 | H18 —— **A6 的用例**（A3 不截图） |
 | 旧帧 `Page.disable` 晚回包且同 ID 已被新帧复用 → **不得**停连接 | H17 |
 | 跨连接提交旧句柄 → `target-detached` | H17 / H10 |
 | `getPartialAXTree` 缺 `fetchRelatives:true` → 拒绝 | H25 |
@@ -626,7 +626,7 @@ domains: Map<string, { domain: CdpDomain; target?: string; count: number }>
 > 只靠读文档发现不了，是一个断言把它逼出来的。
 
 
-### 16.6 视觉锁落地与仍未闭合的一处（2026-12-11）
+### 16.6 视觉锁落地，以及一次定位纠正（2026-12-11）
 
 **已落地（H12 / H18）：**
 
@@ -640,20 +640,41 @@ domains: Map<string, { domain: CdpDomain; target?: string; count: number }>
 **测试**：17 条（hub 8 + lock 9），覆盖不带凭证 / 带正确凭证 / 过期凭证 / 跨宿主 / 跨资源 /
 并发排队 / 异常不阻塞。**反向验证**：删掉 `command()` 里的校验，2 条立即变红。
 
-**仍未闭合 —— 截图入口没有接入这把锁（审计 P1-2 的剩余部分）：**
+**定位纠正：截图不是 A3 的缺口，是 A6 的工单。**
 
-契约要求"`highlight → capture → hide` 同段"，但 `capturePage` 是 **Electron API**，
-入口在 `app/src/main/browser-window/controllers.ts`，目前**完全不知道这把锁存在**。后果：
+先前本节写的是"截图入口未接入锁 = A3 仍未闭合"。复查规划后确认这个定位是错的：
 
-- 临界区外的普通截图，可能与另一处的 `Overlay.highlight*` 重叠 → 截图被高亮污染（实测有此现象）；
-- 若把截图入口直接套同一把锁，**临界区内的截图会自锁**（A 等 A）。
+| 事实 | 依据 |
+| --- | --- |
+| **A3 的观察链全程没有截图** | §6.2 的三查是 `getDocument` / `getContentQuads` / `getNodeForLocation`；Page Map 的分片扫描也是几何，不含 `capturePage` |
+| **A3 也不调 `Overlay.highlight*`** | §7 执行与回执里没有高亮 |
+| 截图只出现在「视觉引用」这条支线 | §4.2 换算链、§6.4 相似度判据、§7 载荷腿、`surface-rebuilt` |
+| 而视觉引用只在两种情况下出现，**两种都不在 A3** | ① 页面 JS 通道降级（R9）——A3 用 CDP；② surface 内部——D2 明确划给 A6 |
 
-正确的形态（尚未实现，需改 `controllers.ts`，属 A2 的代码边界）：
+⇒ **视觉锁当前没有任何真实调用方**，它是为 A6 预留的基础设施。
+`capturePage` 入口（`app/src/main/browser-window/controllers.ts`）接锁属于 **A6 的工单**，
+**不阻塞 A3**。
+
+**留给 A6 的接口约定**（届时要处理的两种形态）：
 
 ```
 普通截图：取锁 → 截图 → 释放（公开入口）
 高亮截图：临界区内 → assertHeld(lock) 的非重入路径 → 截图
 ```
 
-> 这一步涉及改动已验收的 `browser-window` 模块，**建议单独一次改动 + 单独一次全量 smoke**，
-> 不要和 hub 的增量混在一起。
+> 直接给公开入口套同一把锁会让**临界区内的截图自锁**（A 等 A）。
+> 届时改动涉及已验收的 `browser-window` 模块，应单独一次改动 + 单独一次全量 smoke。
+
+**因此"第 6 步已完成"的准确含义**：接口与凭证校验已完成并有自测；
+**端到端验证要等 A6** 真正开始截图。这一点必须写明，否则将来会误以为它已被真实路径使用过。
+
+**A3 里保留什么、交给 A6 什么：**
+
+| 内容 | 归属 |
+| --- | --- |
+| 视觉引用的**判据**（相似度 0.70、多尺度、`viewportTransform`、假阳性清单） | **A3**（地址模型必须定义"可判断有效性"） |
+| `T_point` 与像素换算链（CSS → DIP → 物理） | **A3**（坐标平面的一部分） |
+| 视觉引用的**实现**（截图、比对、多尺度搜索、OCR） | **A6** |
+| 截图入口接入视觉锁 | **A6** |
+
+

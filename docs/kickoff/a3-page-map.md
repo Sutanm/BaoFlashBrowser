@@ -35,7 +35,7 @@
 | `Accessibility.getPartialAXTree`（**仅按节点**，链路要求 `fetchRelatives:true`） | Page Map 的语义来源；`getFullAXTree` 已禁（§5.2） |
 | `Target.attachToTarget({flatten:true})` | 跨源 OOPIF 独立接管 |
 | `DOMSnapshot.captureSnapshot` | 批量布局盒 —— **已移出在线观察路径**（无裁剪参数、无法在执行前限量） |
-| `Overlay.highlightQuad` | 高亮渲染（**与截图互斥**，见 §7） |
+| `Overlay.highlightQuad` | 高亮渲染。**A3 不调用**——视觉提示与截图互斥的约束留给 A6（见 §6.4） |
 
 ## 3. 合同：十条硬规则
 
@@ -227,6 +227,12 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 
 ### 6.4 视觉引用的有效性
 
+> **范围说明**：本节定义视觉引用的**判据**（属地址模型），
+> 但视觉引用的**实现**——截图、相似度比对、多尺度搜索、OCR——**归 A6**。
+> A3 的观察链（§6.2 三查、§5.2 分片扫描）**全程不含截图**，也不调 `Overlay.highlight*`。
+> 视觉引用只在两种情况下出现，两种都不在 A3：
+> ① 页面 JS 通道降级（R9，A3 用的是 CDP）；② surface 内部（D2，划给 A6）。
+
 视觉引用没有 locator，「重测」只能是对偶形式：
 
 | 通道 | 重取 | 比对对象 | 判据 |
@@ -316,7 +322,7 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | **常驻 debugger** | 帧率无影响；内存 **+1.4 MB（attach）/ +2.2 MB（含三域）**；可与 DevTools 共存；**重复 attach 抛错** | 必须幂等保护；多标签按 2 MB/页 计预算 |
 | **后台/隐藏页的渲染状态** | 隐藏窗口 rAF 被节流到 **~1 fps** | **后台观察的渲染不可信**：视觉判定与 B 类动画判定须先确认窗口可见 |
 | 跨源 OOPIF | `frameTree` 不含、`pierce` 不穿透，必须 sessionId | 帧枚举走 `Target.setAutoAttach` |
-| `Overlay.highlightQuad` | 会进截图 | 与 `capturePage` 互斥 |
+| `Overlay.highlightQuad` | 会进截图 | 与 `capturePage` 互斥；**A3 不调用**，约束留给 A6 |
 | `getNodeForLocation` | **只吃整数**（±0.5 px 量化）；视口外报错 | 计入 `T_geom`；命中前先确认点在视口内 |
 | AX 树 per-frame | 子帧要 `{frameId}`，跨源要 sessionId | 按帧取 |
 
@@ -351,6 +357,7 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
    semantic 原子化（R8a）、pointer 产出回执（R8b/R8c）；
 5. §6.3 的"码→行为"表**逐行**有对应用例；
 6. 显式失败用例：列表滚动后视觉引用像素比对仍通过但语义已变，必须判 `ambiguous`
+   —— **归 A6 验证**（A3 不截图，见 §6.4 范围说明）
    （实测 NCC 0.9306 已复现该场景，见评估报告 §2.8.7）；
 7. closed root 经 CDP 通道可正常寻址；页面 JS 通道下如实标降级（R9）；
 8. **换内核回归**：CDP 域（`Accessibility` / `DOM.getNodeForLocation` / `DOMSnapshot` / `Target.attachToTarget`）
@@ -439,6 +446,7 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | 遗留事项 | §10 的 A1 未解决前不开工；B 类数值待定；C/D 类待产品与安全确认 |
 
 > 规则：验收完成前不写入任何"A3 已通过"表述；单个探针通过不等于 A3 验收。
+
 
 
 
