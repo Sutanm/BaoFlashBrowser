@@ -86,6 +86,33 @@ interface RawSnapshot {
 const toFinite = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
 
 /**
+ * 从同一份快照里取出**所有**有布局节点的几何（`backendNodeId → rect`）。
+ *
+ * 用途：解析出目标之后，它的几何可以直接在这里查，**不必再发 `DOM.getContentQuads`**。
+ * 实测一次探测的成本主要来自 RPC 次数（每候选 2 次 + 每目标 1 次），
+ * 把"每目标 1 次"降到 0，是这条链路上最划算的一步。
+ */
+export function extractNodeBounds(snapshot: unknown, devicePixelRatio: number): Map<number, Rect> {
+  const bounds = new Map<number, Rect>()
+  if (typeof snapshot !== 'object' || snapshot === null) return bounds
+  const raw = snapshot as RawSnapshot
+  const doc = raw.documents?.[0]
+  const nodes = doc?.nodes
+  const layout = doc?.layout
+  if (!nodes?.backendNodeId || !layout?.nodeIndex || !layout.bounds) return bounds
+  const dpr = devicePixelRatio > 0 ? devicePixelRatio : 1
+  for (let i = 0; i < layout.nodeIndex.length; i++) {
+    const nodeIdx = layout.nodeIndex[i]
+    const backendNodeId = nodes.backendNodeId[nodeIdx]
+    if (typeof backendNodeId !== 'number') continue
+    const b = layout.bounds[i]
+    if (!Array.isArray(b) || b.length < 4) continue
+    bounds.set(backendNodeId, [toFinite(b[0]) / dpr, toFinite(b[1]) / dpr, toFinite(b[2]) / dpr, toFinite(b[3]) / dpr])
+  }
+  return bounds
+}
+
+/**
  * 从快照提取候选。
  *
  * 排序**确定化**：先上后下、再左后右、最后按 `backendNodeId` 兜底——

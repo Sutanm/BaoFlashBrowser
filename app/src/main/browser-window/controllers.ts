@@ -54,7 +54,7 @@ export async function captureTabPage(tabId: number) {
  * `executeJavaScriptInIsolatedWorld`，只有 `WebContents` 有——见契约 §17.1）。
  * CDP 那部分由 hub 的会话承担，域在编排层用 `withDomain` 短持有（H16）。
  */
-export async function observeTabPageMap(tabId: number, options: { limit?: number } = {}) {
+export async function observeTabPageMap(tabId: number, options: { limit?: number; mode?: 'snapshot' | 'probe' } = {}) {
   const { contents, identity } = resolveTabPage(tabId)
   const session = await openCdpSession(contents, identity)
   try {
@@ -62,7 +62,8 @@ export async function observeTabPageMap(tabId: number, options: { limit?: number
     const result = await observePageMap({
       runScript: (source) => contents.executeJavaScriptInIsolatedWorld(OBSERVATION_WORLD_ID, [{ code: source }]),
       port: session,
-      ...(options.limit === undefined ? {} : { limit: options.limit })
+      ...(options.limit === undefined ? {} : { limit: options.limit }),
+      ...(options.mode === undefined ? {} : { mode: options.mode })
     })
     return { identity: currentDocument(identity), map: result.map, dsl: result.dsl, stats: result.stats }
   } finally {
@@ -84,3 +85,4 @@ export function refreshAllWindows(): void {
     controller.refreshProjection()
   }
 }
+

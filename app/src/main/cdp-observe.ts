@@ -15,7 +15,7 @@ import type { AxLikeNode } from './cdp-ax-target'
 import { assemblePageMap, planProbes, toDsl } from './cdp-page-map'
 import type { MapCandidate, PageMap, ProbePlan, ProbeResolution, Rect } from './cdp-page-map'
 import { buildObservationScript, CANDIDATE_LIMIT, parseObservationResult } from './cdp-observation-scripts'
-import { extractCandidates } from './cdp-snapshot-candidates'
+import { extractCandidates, extractNodeBounds } from './cdp-snapshot-candidates'
 import type { ObservationScriptError } from './cdp-observation-scripts'
 
 /** 编排需要的最小 CDP 面（便于用假实现测试）。 */
@@ -38,6 +38,20 @@ export interface ObserveDeps {
   candidateLimit?: number
   /** 观察的是哪个帧；省略为主帧。 */
   target?: CdpChildTarget
+  /**
+   * 解析模式。
+   *
+   * - `snapshot`（默认）：用快照给候选的 `backendNodeId` 直接取 AX，**省掉命中测试**；
+   *   目标几何也从同一份快照里查，省掉每目标一次 `getContentQuads`。
+   * - `probe`：走命中测试（浏览器权威判定"这个点上最顶层是谁"）。
+   *
+   * 两者的差别只在**候选是否自带身份**：脚本补足的那些候选没有身份，
+   * 两种模式下都会对它们做命中测试。
+   *
+   * **代价**：`snapshot` 模式不再检查"候选在中心点是否真的可点"，
+   * 因此判不出被遮挡（实测滚动后 3–8 例）。要恢复这一层，需要 A2（绘制次序判遮挡）。
+   */
+  mode?: 'snapshot' | 'probe'
 }
 
 export interface ObserveResult {
@@ -98,6 +112,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   const target = deps.target
   const limit = deps.limit ?? 300
   const candidateLimit = deps.candidateLimit ?? CANDIDATE_LIMIT
+  const mode = deps.mode ?? 'probe'
   const targetOption = target === undefined ? {} : { target }
   let maxCallMs = 0
 
@@ -166,6 +181,21 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   }
 
   const plans = planProbes(candidatePool, viewportResult.viewport)
+
+  /**
+   * 候选 → 身份（`backendNodeId`）。
+   *
+   * 快照给的候选**自带身份**，所以可以直接取 AX，省掉一次 `DOM.getNodeForLocation`。
+   * 脚本补足的候选没有身份，仍然走命中测试。
+   */
+  const backendByIdx = new Map<number, number>()
+  for (const candidate of extracted.candidates) {
+    backendByIdx.set(candidate.index, candidate.backendNodeId)
+  }
+  /** 同一份快照里所有节点的几何：目标几何直接查这里，省掉每目标一次 `getContentQuads`。 */
+  const snapshotBounds = mode === 'snapshot'
+    ? extractNodeBounds(snapshot, viewportResult.viewport.devicePixelRatio)
+    : new Map<number, Rect>()
   const resolutions: ProbeResolution[] = []
 
   const probeStarted = now()
@@ -173,24 +203,32 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   /** 处理单个探测点。抽成函数是为了让域作用域只包一层，而不是散在循环里。 */
   const probeOne = async (plan: Extract<ProbePlan, { outcome: 'planned' }>): Promise<void> => {
     const callStarted = now()
-    let hit: { backendNodeId?: number } | undefined
-    try {
-      hit = await port.send<{ backendNodeId?: number }>(
-        'DOM.getNodeForLocation',
-        { x: plan.point.x, y: plan.point.y },
-        targetOption
-      )
-    } catch {
-      // 视口内但拿不到节点：H26 的 probe-failed，不与其他失效合并
-      resolutions.push({ index: plan.index, hit: false })
-      maxCallMs = Math.max(maxCallMs, now() - callStarted)
-      return
-    }
-    const hitBackend = hit?.backendNodeId
+    let hitBackend: number | undefined
+
+    // ① 优先用快照给的身份：省掉一次命中测试
+    if (mode === 'snapshot') hitBackend = backendByIdx.get(plan.index)
+
+    // ② 没有身份（脚本补足的候选）才做命中测试
     if (hitBackend === undefined) {
-      resolutions.push({ index: plan.index, hit: false })
-      maxCallMs = Math.max(maxCallMs, now() - callStarted)
-      return
+      let hit: { backendNodeId?: number } | undefined
+      try {
+        hit = await port.send<{ backendNodeId?: number }>(
+          'DOM.getNodeForLocation',
+          { x: plan.point.x, y: plan.point.y },
+          targetOption
+        )
+      } catch {
+        // 视口内但拿不到节点：H26 的 probe-failed，不与其他失效合并
+        resolutions.push({ index: plan.index, hit: false })
+        maxCallMs = Math.max(maxCallMs, now() - callStarted)
+        return
+      }
+      hitBackend = hit?.backendNodeId
+      if (hitBackend === undefined) {
+        resolutions.push({ index: plan.index, hit: false })
+        maxCallMs = Math.max(maxCallMs, now() - callStarted)
+        return
+      }
     }
 
     // H25：必须 fetchRelatives:true —— 命中项常是候选内部的文本元素，
@@ -254,6 +292,12 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       if (resolution.hit && resolution.truncated !== true) targets.add(resolution.target)
     }
     for (const target of targets) {
+      // 快照里已经有这个目标的几何 ⇒ 不必再发一次 getContentQuads
+      const cached = snapshotBounds.get(target)
+      if (cached) {
+        rects.set(target, cached)
+        continue
+      }
       try {
         const quads = await port.send<{ quads?: number[][] }>(
           'DOM.getContentQuads',
@@ -297,6 +341,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
+
+
 
 
 

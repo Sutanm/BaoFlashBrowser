@@ -147,7 +147,7 @@ describe('观察编排（A1：候选来自快照）', () => {
     const port = fakePort({
       snapshot: makeSnapshot([{ tag: 'B', rect: [10, 20, 100, 30] }]),
       hit: () => 11,
-      ax: () => buttonChain(11, 14)
+      ax: (backend) => buttonChain(backend, 14)
     })
     await observePageMap({ runScript: viewportOnly, port })
     const axCall = port.calls.find((call) => call.method === 'Accessibility.getPartialAXTree')
@@ -162,7 +162,7 @@ describe('观察编排（A1：候选来自快照）', () => {
         { tag: 'I', rect: [70, 20, 30, 30] }
       ]),
       hit: () => 11,
-      ax: () => buttonChain(11, 14)
+      ax: (backend) => buttonChain(backend, 14)
     })
     const result = await observePageMap({ runScript: viewportOnly, port })
     expect(result.map.entries).toHaveLength(1)
@@ -177,10 +177,11 @@ describe('观察编排（A1：候选来自快照）', () => {
         { tag: 'DIV', rect: [5000, 5000, 30, 30] }
       ]),
       hit: () => 11,
-      ax: () => buttonChain(11, 14)
+      ax: (backend) => buttonChain(backend, 14)
     })
     const result = await observePageMap({ runScript: viewportOnly, port })
     expect(result.stats.candidates).toBe(1)
+    // 默认 probe 模式：候选来自快照，但解析仍走命中测试
     expect(port.calls.filter((call) => call.method === 'DOM.getNodeForLocation')).toHaveLength(1)
   })
 
@@ -227,7 +228,7 @@ describe('观察编排（A1：候选来自快照）', () => {
     const port = fakePort({
       snapshot: makeSnapshot([{ tag: 'DIV', rect: [10, 20, 30, 30] }]),
       hit: () => 11,
-      ax: () => buttonChain(11, 14)
+      ax: (backend) => buttonChain(backend, 14)
     })
     const target = { sessionId: 'child', targetId: 'T1', generation: 1, attachmentId: 'T1#1', type: 'iframe' } as CdpChildTarget
     const seen: unknown[] = []
@@ -249,6 +250,51 @@ describe('观察编排（A1：候选来自快照）', () => {
     expect(result.stats.candidates).toBe(0)
   })
 
+  /**
+   * 这一步的核心收益：**省掉 RPC 次数**。
+   *
+   * 改前每个候选要 1 次 `getNodeForLocation` + 1 次 `getPartialAXTree`，
+   * 每个目标再 1 次 `getContentQuads`。改后只用快照给的身份直接取 AX，
+   * 目标几何也从同一份快照里查。
+   */
+  it('snapshot 模式：不发命中测试、不发 getContentQuads，只发 AX', async () => {
+    const nodes = [
+      { tag: 'BUTTON', rect: [10, 20, 100, 30] as [number, number, number, number] },
+      { tag: 'A', rect: [10, 70, 100, 20] as [number, number, number, number] }
+    ]
+    const snapshot = makeSnapshot(nodes)
+    // 让 AX 链把每个候选解析成自己（交互型），目标几何全部可从快照查到
+    const port = fakePort({
+      snapshot,
+      ax: (backend) => ({
+        nodes: [
+          { nodeId: 'n' + backend, parentId: 'root', role: { value: 'button' }, name: { value: 'X' }, backendDOMNodeId: backend },
+          { nodeId: 'root', role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }
+        ]
+      })
+    })
+    const result = await observePageMap({ runScript: viewportOnly, port, candidateLimit: 10, mode: 'snapshot' })
+    const count = (method: string) => port.calls.filter((call) => call.method === method).length
+
+    expect(count('DOM.getNodeForLocation')).toBe(0)
+    expect(count('DOM.getContentQuads')).toBe(0)
+    expect(count('Accessibility.getPartialAXTree')).toBe(2)
+    expect(result.map.entries).toHaveLength(2)
+    // 目标几何取自快照（设备像素已除 dpr）
+    const rects = result.map.entries.map((entry) => entry.rect).sort((a, b) => a[1] - b[1])
+    expect(rects[0]).toEqual([10, 20, 100, 30])
+  })
+
+  it('probe 模式仍然走命中测试（用于对照与遮挡判定）', async () => {
+    const port = fakePort({
+      snapshot: makeSnapshot([{ tag: 'B', rect: [10, 20, 100, 30] }]),
+      hit: () => 11,
+      ax: (backend) => buttonChain(backend, 14)
+    })
+    await observePageMap({ runScript: viewportOnly, port, mode: 'probe' })
+    expect(port.calls.filter((call) => call.method === 'DOM.getNodeForLocation')).toHaveLength(1)
+  })
+
   it('脚本契约被违反时直接抛出，不静默降级', async () => {
     await expect(observePageMap({
       runScript: async () => ({ kind: 'objectId', objectId: 'x' }),
@@ -256,3 +302,5 @@ describe('观察编排（A1：候选来自快照）', () => {
     })).rejects.toThrow()
   })
 })
+
+
