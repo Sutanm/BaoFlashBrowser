@@ -24,6 +24,15 @@ export interface SnapshotCandidate {
   rect: Rect
   /** CDP 的 `backendNodeId`——**身份**，后续可直接拿去取 AX 而不必先命中测试。 */
   backendNodeId: number
+  /**
+   * 该节点属于哪份文档（`snapshot.documents[i]`）。
+   *
+   * **实测**：带 iframe 的页面快照会返回**多份** document（主帧 + 每个子帧各一份）。
+   * 只读 `documents[0]` 会把子帧里的可点元素**整片丢掉**。
+   */
+  documentIndex: number
+  /** 该文档对应的 frameId（用于把候选路由到正确的 CDP session，H29）。 */
+  frameId?: string
 }
 
 export interface SnapshotViewport {
@@ -45,6 +54,11 @@ export interface ExtractOptions {
    * 它们必然可点（`isClickable` 也可能为真），但对"能点什么"没有信息量。
    */
   oversizeRatio?: number
+  /**
+   * 只收第几份 document 的候选（默认 0 = 本 session 所在帧）。
+   * 其余文档的候选会计入 otherDocumentTotal，**不静默丢**——等 H29 的子帧路由就位再接。
+   */
+  onlyDocumentIndex?: number
 }
 
 export interface ExtractResult {
@@ -55,6 +69,8 @@ export interface ExtractResult {
   inViewportTotal: number
   /** 因 `limit` 被截断。 */
   truncated: boolean
+  /** 属于其它 document（如 iframe）因而本轮没收的可点元素数——**计数，不静默丢**。 */
+  otherDocumentTotal: number
   dropped: {
     /** 可点但 rect 零面积。 */
     zeroSize: number
@@ -62,6 +78,8 @@ export interface ExtractResult {
     outOfViewport: number
     /** 铺满视口的容器。 */
     oversize: number
+    /** 属于其它 document（iframe）而本轮未收。 */
+    otherDocument: number
   }
 }
 
@@ -69,6 +87,13 @@ export interface ExtractResult {
 interface RawSnapshot {
   strings?: string[]
   documents?: {
+    /**
+     * 该文档所属帧。
+     *
+     * **注意是 `StringIndex`**（指向 `snapshot.strings` 的索引），不是帧 ID 字符串。
+     * 按字符串判断会永远拿不到——这一点被合成测试掩盖过，已改为按索引解析。
+     */
+    frameId?: number
     nodes?: {
       nodeName?: number[]
       isClickable?: { index?: number[] }
@@ -96,18 +121,20 @@ export function extractNodeBounds(snapshot: unknown, devicePixelRatio: number): 
   const bounds = new Map<number, Rect>()
   if (typeof snapshot !== 'object' || snapshot === null) return bounds
   const raw = snapshot as RawSnapshot
-  const doc = raw.documents?.[0]
-  const nodes = doc?.nodes
-  const layout = doc?.layout
-  if (!nodes?.backendNodeId || !layout?.nodeIndex || !layout.bounds) return bounds
   const dpr = devicePixelRatio > 0 ? devicePixelRatio : 1
-  for (let i = 0; i < layout.nodeIndex.length; i++) {
-    const nodeIdx = layout.nodeIndex[i]
-    const backendNodeId = nodes.backendNodeId[nodeIdx]
-    if (typeof backendNodeId !== 'number') continue
-    const b = layout.bounds[i]
-    if (!Array.isArray(b) || b.length < 4) continue
-    bounds.set(backendNodeId, [toFinite(b[0]) / dpr, toFinite(b[1]) / dpr, toFinite(b[2]) / dpr, toFinite(b[3]) / dpr])
+  // 遍历**所有** document：backendNodeId 全局唯一，所以子帧的几何也可以合并进同一张表
+  for (const doc of raw.documents ?? []) {
+    const nodes = doc?.nodes
+    const layout = doc?.layout
+    if (!nodes?.backendNodeId || !layout?.nodeIndex || !layout.bounds) continue
+    for (let i = 0; i < layout.nodeIndex.length; i++) {
+      const nodeIdx = layout.nodeIndex[i]
+      const backendNodeId = nodes.backendNodeId[nodeIdx]
+      if (typeof backendNodeId !== 'number') continue
+      const b = layout.bounds[i]
+      if (!Array.isArray(b) || b.length < 4) continue
+      bounds.set(backendNodeId, [toFinite(b[0]) / dpr, toFinite(b[1]) / dpr, toFinite(b[2]) / dpr, toFinite(b[3]) / dpr])
+    }
   }
   return bounds
 }
@@ -121,57 +148,88 @@ export function extractNodeBounds(snapshot: unknown, devicePixelRatio: number): 
 export function extractCandidates(snapshot: unknown, options: ExtractOptions): ExtractResult {
   const limit = options.limit ?? 300
   const oversizeRatio = options.oversizeRatio ?? 0.8
+  const onlyDocumentIndex = options.onlyDocumentIndex ?? 0
   const { viewport } = options
   const dpr = viewport.devicePixelRatio > 0 ? viewport.devicePixelRatio : 1
 
-  const dropped = { zeroSize: 0, outOfViewport: 0, oversize: 0 }
+  const dropped = { zeroSize: 0, outOfViewport: 0, oversize: 0, otherDocument: 0 }
   const empty: ExtractResult = {
-    candidates: [], clickableTotal: 0, inViewportTotal: 0, truncated: false, dropped
+    candidates: [], clickableTotal: 0, inViewportTotal: 0, truncated: false, otherDocumentTotal: 0, dropped
   }
   if (typeof snapshot !== 'object' || snapshot === null) return empty
   const raw = snapshot as RawSnapshot
-  const doc = raw.documents?.[0]
-  const nodes = doc?.nodes
-  const layout = doc?.layout
   const strings = raw.strings ?? []
-
-  if (!nodes || !layout || !nodes.backendNodeId || !layout.nodeIndex) return empty
-
-  const clickable = new Set(nodes.isClickable?.index ?? [])
-  const tagAt = (nodeIdx: number): string => {
-    const idx = nodes.nodeName?.[nodeIdx]
-    if (idx === undefined) return 'UNKNOWN'
-    return strings[idx] ?? String(idx)
-  }
+  const documents = raw.documents ?? []
+  if (documents.length === 0) return empty
 
   const viewportArea = viewport.width * viewport.height
   const picked: SnapshotCandidate[] = []
+  let clickableTotal = 0
+  let otherDocumentTotal = 0
 
-  for (let i = 0; i < layout.nodeIndex.length; i++) {
-    const nodeIdx = layout.nodeIndex[i]
-    if (!clickable.has(nodeIdx)) continue
-    const bounds = layout.bounds?.[i]
-    if (!Array.isArray(bounds) || bounds.length < 4) continue
+  /*
+   * 遍历**所有** document。
+   *
+   * 实测：带 iframe 的页面快照返回 **2 份**（主帧 + 子帧）。只读 `documents[0]`
+   * 会把子帧里的可点元素**整片丢掉**。
+   *
+   * 当前只收 `onlyDocumentIndex`（默认第 0 份 = 本 session 所在帧）的候选；
+   * 其余**计数为 `otherDocumentTotal`，不静默丢**——等 H29 的子帧路由就位再接。
+   */
+  for (let docIndex = 0; docIndex < documents.length; docIndex++) {
+    const doc = documents[docIndex]
+    const nodes = doc?.nodes
+    const layout = doc?.layout
+    if (!nodes || !layout || !nodes.backendNodeId || !layout.nodeIndex) continue
 
-    // 设备像素 → CSS px（文档坐标）
-    const x = toFinite(bounds[0]) / dpr
-    const y = toFinite(bounds[1]) / dpr
-    const w = toFinite(bounds[2]) / dpr
-    const h = toFinite(bounds[3]) / dpr
-    if (w <= 0 || h <= 0) { dropped.zeroSize++; continue }
+    const clickable = new Set(nodes.isClickable?.index ?? [])
+    clickableTotal += clickable.size
+    const collected = docIndex === onlyDocumentIndex
 
-    // 文档坐标 → 视口坐标
-    const vx = x - viewport.scrollX
-    const vy = y - viewport.scrollY
-    const intersects = vx + w > 0 && vy + h > 0 && vx < viewport.width && vy < viewport.height
-    if (!intersects) { dropped.outOfViewport++; continue }
+    const tagAt = (nodeIdx: number): string => {
+      const idx = nodes.nodeName?.[nodeIdx]
+      if (idx === undefined) return 'UNKNOWN'
+      return strings[idx] ?? String(idx)
+    }
 
-    if (viewportArea > 0 && w * h > viewportArea * oversizeRatio) { dropped.oversize++; continue }
+    for (let i = 0; i < layout.nodeIndex.length; i++) {
+      const nodeIdx = layout.nodeIndex[i]
+      if (!clickable.has(nodeIdx)) continue
+      if (!collected) { otherDocumentTotal++; dropped.otherDocument++; continue }
 
-    const backendNodeId = nodes.backendNodeId[nodeIdx]
-    if (typeof backendNodeId !== 'number') continue
+      const bounds = layout.bounds?.[i]
+      if (!Array.isArray(bounds) || bounds.length < 4) continue
 
-    picked.push({ index: 0, tag: tagAt(nodeIdx), rect: [x, y, w, h], backendNodeId })
+      // 设备像素 → CSS px（文档坐标）
+      const x = toFinite(bounds[0]) / dpr
+      const y = toFinite(bounds[1]) / dpr
+      const w = toFinite(bounds[2]) / dpr
+      const h = toFinite(bounds[3]) / dpr
+      if (w <= 0 || h <= 0) { dropped.zeroSize++; continue }
+
+      // 文档坐标 → 视口坐标
+      const vx = x - viewport.scrollX
+      const vy = y - viewport.scrollY
+      const intersects = vx + w > 0 && vy + h > 0 && vx < viewport.width && vy < viewport.height
+      if (!intersects) { dropped.outOfViewport++; continue }
+
+      if (viewportArea > 0 && w * h > viewportArea * oversizeRatio) { dropped.oversize++; continue }
+
+      const backendNodeId = nodes.backendNodeId[nodeIdx]
+      if (typeof backendNodeId !== 'number') continue
+
+      picked.push({
+        index: 0,
+        tag: tagAt(nodeIdx),
+        rect: [x, y, w, h],
+        backendNodeId,
+        documentIndex: docIndex,
+        // frameId 是 StringIndex（指向 strings），不是帧 ID 字符串
+        ...(typeof doc.frameId === 'number' && typeof strings[doc.frameId] === 'string'
+          ? { frameId: strings[doc.frameId] }
+          : {})
+      })
+    }
   }
 
   picked.sort((a, b) => {
@@ -184,11 +242,7 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
   const truncated = picked.length > limit
   const candidates = picked.slice(0, limit).map((candidate, index) => ({ ...candidate, index }))
 
-  return {
-    candidates,
-    clickableTotal: clickable.size,
-    inViewportTotal,
-    truncated,
-    dropped
-  }
+  return { candidates, clickableTotal, inViewportTotal, truncated, otherDocumentTotal, dropped }
 }
+
+

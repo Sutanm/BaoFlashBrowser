@@ -67,6 +67,8 @@ export interface ObserveResult {
     clickableTotal: number
     /** 其中视口内的数量（截断前）。 */
     inViewportTotal: number
+    /** 属于其它 document（iframe）而本轮未收的可点元素数——**可见，不静默丢**。 */
+    otherDocumentTotal: number
     planned: number
     targets: number
     scriptMs: number
@@ -337,6 +339,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       snapshotMs: +snapshotMs.toFixed(1),
       clickableTotal: extracted.clickableTotal,
       inViewportTotal: extracted.inViewportTotal,
+      otherDocumentTotal: extracted.otherDocumentTotal,
       probeMs: +probeMs.toFixed(1),
       maxCallMs: +maxCallMs.toFixed(2)
     }
@@ -347,6 +350,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
 
 
 

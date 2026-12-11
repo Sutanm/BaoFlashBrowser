@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { extractCandidates } from '../../src/main/cdp-snapshot-candidates'
+import { extractCandidates, extractNodeBounds } from '../../src/main/cdp-snapshot-candidates'
 import type { SnapshotViewport } from '../../src/main/cdp-snapshot-candidates'
 
 /**
@@ -138,3 +138,58 @@ describe('候选提取（A1）', () => {
     expect(extractCandidates({ documents: [{}] }, { viewport: viewport() }).candidates).toEqual([])
   })
 })
+
+describe('多文档（iframe）', () => {
+  /** 造一个带子帧文档的快照：documents[0] 主帧、documents[1] iframe。 */
+  function multiDoc() {
+    const base = snapshot([
+      { tag: 'BUTTON', rect: [10, 20, 100, 30] },
+      { tag: 'A', rect: [10, 60, 100, 20] }
+    ])
+    const inner = snapshot([{ tag: 'BUTTON', rect: [500, 400, 80, 30] }])
+    // backendNodeId 要全局唯一：把子帧那份整体挪开，避免与主帧撞号
+    inner.documents[0].nodes.backendNodeId = inner.documents[0].nodes.backendNodeId.map((b) => b + 1000)
+    // frameId 是 StringIndex（指向 strings 的索引），不是帧 ID 字符串
+    const strings = [...base.strings, ...inner.strings, 'MAIN', 'IFRAME']
+    return {
+      strings,
+      documents: [
+        { frameId: strings.length - 2, ...base.documents[0] },
+        { frameId: strings.length - 1, ...inner.documents[0] }
+      ]
+    }
+  }
+
+  it('带 iframe 的页面快照有多份 document（实测 2 份）', () => {
+    const result = extractCandidates(multiDoc(), { viewport: viewport() })
+    // 主帧两份候选
+    expect(result.candidates.map((c) => c.tag)).toEqual(['BUTTON', 'A'])
+    // iframe 里的那份**计数但不静默丢**
+    expect(result.otherDocumentTotal).toBe(1)
+    expect(result.dropped.otherDocument).toBe(1)
+    // clickableTotal 是全部文档之和
+    expect(result.clickableTotal).toBe(3)
+  })
+
+  it('候选带 documentIndex 与 frameId（供 H29 路由）', () => {
+    const result = extractCandidates(multiDoc(), { viewport: viewport() })
+    expect(result.candidates.every((c) => c.documentIndex === 0 && c.frameId === 'MAIN')).toBe(true)
+  })
+
+  it('指定 onlyDocumentIndex=1 时可以只收子帧', () => {
+    const result = extractCandidates(multiDoc(), { viewport: viewport(), onlyDocumentIndex: 1 })
+    expect(result.candidates.map((c) => c.tag)).toEqual(['BUTTON'])
+    expect(result.candidates[0].frameId).toBe('IFRAME')
+    expect(result.otherDocumentTotal).toBe(2)
+  })
+
+  it('extractNodeBounds 合并所有文档的几何（backendNodeId 全局唯一）', () => {
+    const bounds = extractNodeBounds(multiDoc(), 1)
+    // 主帧 2 个 + 子帧 1 个
+    expect(bounds.size).toBe(3)
+  })
+})
+
+
+
+
