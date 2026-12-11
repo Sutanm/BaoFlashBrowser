@@ -10,7 +10,7 @@ describe('CDP 方法分类', () => {
     expect(classifyMethod('DOM.getNodeForLocation')).toEqual({
       kind: 'allowed', methodClass: 'observe', domain: 'DOM'
     })
-    expect(classifyMethod('Accessibility.getPartialAXTree')).toEqual({
+    expect(classifyMethod('Accessibility.getAXNodeAndAncestors')).toEqual({
       kind: 'allowed', methodClass: 'observe', domain: 'Accessibility'
     })
     expect(classifyMethod('Page.getLayoutMetrics')).toEqual({
@@ -90,10 +90,10 @@ describe('CDP 方法分类', () => {
 })
 
 describe('方法参数约束（H19 / H25）', () => {
-  it('getPartialAXTree 必须显式 fetchRelatives:true（观察链路要靠它带回祖先）', () => {
-    expect(checkParams('Accessibility.getPartialAXTree', {})).toContain('fetchRelatives')
-    expect(checkParams('Accessibility.getPartialAXTree', { fetchRelatives: false })).toContain('fetchRelatives')
-    expect(checkParams('Accessibility.getPartialAXTree', { fetchRelatives: true })).toBeUndefined()
+  it('getPartialAXTree 已退出允许集（改用 getAXNodeAndAncestors，实测快 6 倍）', () => {
+    expect(classifyMethod('Accessibility.getPartialAXTree').kind).toBe('forbidden')
+    // 它以前要求显式 fetchRelatives:true；那条约束随调用方一起去掉了
+    expect(checkParams('Accessibility.getAXNodeAndAncestors', { backendNodeId: 1 })).toBeUndefined()
   })
 
   it('describeNode / getDocument 的 depth 有上限', () => {
@@ -113,3 +113,4 @@ describe('方法参数约束（H19 / H25）', () => {
     expect(checkParams('Page.getLayoutMetrics', { anything: 1 })).toBeUndefined()
   })
 })
+

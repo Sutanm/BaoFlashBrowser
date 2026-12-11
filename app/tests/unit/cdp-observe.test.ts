@@ -78,7 +78,7 @@ function fakePort(handlers: {
         const backend = handlers.hit?.(params.x as number, params.y as number)
         return (backend === undefined ? {} : { backendNodeId: backend }) as T
       }
-      if (method === 'Accessibility.getPartialAXTree') {
+      if (method === 'Accessibility.getAXNodeAndAncestors') {
         return (handlers.ax?.(params.backendNodeId as number) ?? { nodes: [] }) as T
       }
       if (method === 'DOM.getContentQuads') {
@@ -143,15 +143,16 @@ describe('观察编排（A1：候选来自快照）', () => {
     expect(result.dsl).toMatch(/^#14 button "提交" /)
   })
 
-  it('H25：getPartialAXTree 必须带 fetchRelatives:true', async () => {
+  it('用 getAXNodeAndAncestors：只回节点+祖先链，不再需要 fetchRelatives', async () => {
     const port = fakePort({
       snapshot: makeSnapshot([{ tag: 'B', rect: [10, 20, 100, 30] }]),
       hit: () => 11,
       ax: (backend) => buttonChain(backend, 14)
     })
     await observePageMap({ runScript: viewportOnly, port })
-    const axCall = port.calls.find((call) => call.method === 'Accessibility.getPartialAXTree')
-    expect(axCall?.params.fetchRelatives).toBe(true)
+    const axCall = port.calls.find((call) => call.method === 'Accessibility.getAXNodeAndAncestors')
+    expect(axCall?.params.fetchRelatives).toBeUndefined()
+    expect(axCall?.params.backendNodeId).toBeGreaterThan(0)
   })
 
   it('H28：同一按钮内的多个候选折叠成一条', async () => {
@@ -278,7 +279,7 @@ describe('观察编排（A1：候选来自快照）', () => {
 
     expect(count('DOM.getNodeForLocation')).toBe(0)
     expect(count('DOM.getContentQuads')).toBe(0)
-    expect(count('Accessibility.getPartialAXTree')).toBe(2)
+    expect(count('Accessibility.getAXNodeAndAncestors')).toBe(2)
     expect(result.map.entries).toHaveLength(2)
     // 目标几何取自快照（设备像素已除 dpr）
     const rects = result.map.entries.map((entry) => entry.rect).sort((a, b) => a[1] - b[1])
@@ -302,5 +303,6 @@ describe('观察编排（A1：候选来自快照）', () => {
     })).rejects.toThrow()
   })
 })
+
 
 

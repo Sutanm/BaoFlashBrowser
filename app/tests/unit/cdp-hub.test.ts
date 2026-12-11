@@ -474,18 +474,20 @@ describe('CDP Hub', () => {
     expect(methods(transport)).toContain('DOM.describeNode')
   })
 
-  it('H19：路由强制参数约束——getPartialAXTree 缺 fetchRelatives:true 直接被拒', async () => {
+  it('H19：路由强制参数约束仍在生效（describeNode.depth）；getPartialAXTree 已改为禁止', async () => {
     const { transport, open } = fixture()
     const session = await open()
     await session.acquireDomain('Accessibility')
+    // §31 之后 `getPartialAXTree` 退出允许集：它会把兄弟/子节点一起带回，比
+    // `getAXNodeAndAncestors` 慢 6 倍。调用方一律拒绝，参数约束也随之废止。
     await expect(session.send('Accessibility.getPartialAXTree', { backendNodeId: 7 }))
-      .rejects.toMatchObject({ code: 'invalid-params' })
+      .rejects.toMatchObject({ code: 'domain-forbidden' })
     expect(methods(transport)).not.toContain('Accessibility.getPartialAXTree')
 
-    // 带上正确参数才放行
-    await expect(session.send('Accessibility.getPartialAXTree', { backendNodeId: 7, fetchRelatives: true }))
+    // 新方法放行，且不需要 fetchRelatives
+    await expect(session.send('Accessibility.getAXNodeAndAncestors', { backendNodeId: 7 }))
       .resolves.toBeDefined()
-    expect(methods(transport)).toContain('Accessibility.getPartialAXTree')
+    expect(methods(transport)).toContain('Accessibility.getAXNodeAndAncestors')
   })
 
   it('H19：describeNode 的 depth 上限在路由层生效', async () => {
@@ -626,6 +628,7 @@ describe('CDP Hub', () => {
     await expect(survivor.send('DOM.describeNode', { backendNodeId: 1 })).resolves.toBeDefined()
   })
 })
+
 
 
 

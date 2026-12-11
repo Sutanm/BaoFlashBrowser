@@ -231,11 +231,17 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       }
     }
 
-    // H25：必须 fetchRelatives:true —— 命中项常是候选内部的文本元素，
-    // 祖先链是唯一能回到"最近的交互型祖先"的信息来源（describeNode 不给 parentId）。
+    /*
+     * H25 已废止（§31）：改用 `getAXNodeAndAncestors`。
+     *
+     * 我们只需要"节点 + 祖先链"，而 `getPartialAXTree(fetchRelatives:true)` 会**连兄弟和子节点
+     * 一起带回**——在子节点多的节点上实测 **6 ms / 7 节点 / 6507 B**，
+     * 而 `getAXNodeAndAncestors` 是 **1 ms / 6 节点 / 6160 B**，快 6 倍且数据更少。
+     * 两者都含 `RootWebArea`，所以 H32 的截断判据照样成立。
+     */
     const ax = await port.send<{ nodes: RawAxNode[] }>(
-      'Accessibility.getPartialAXTree',
-      { backendNodeId: hitBackend, fetchRelatives: true },
+      'Accessibility.getAXNodeAndAncestors',
+      { backendNodeId: hitBackend },
       targetOption
     )
     const nodes = (ax.nodes ?? []).map(toAxLike)

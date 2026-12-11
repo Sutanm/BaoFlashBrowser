@@ -44,7 +44,9 @@ const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; 
   ['DOM.getFrameOwner', { methodClass: 'observe', domain: 'DOM' }],
   // DOMSnapshot 不需要 enable，故不带 domain；但它已移出在线观察路径（H20）
   ['DOMSnapshot.captureSnapshot', { methodClass: 'observe' }],
-  ['Accessibility.getPartialAXTree', { methodClass: 'observe', domain: 'Accessibility' }],
+  // 只用 getAXNodeAndAncestors：它回节点 + 祖先链，正是 H24 需要的。
+  // getPartialAXTree 已无调用方，按 H31 不挂空权限。
+  ['Accessibility.getAXNodeAndAncestors', { methodClass: 'observe', domain: 'Accessibility' }],
   ['Page.getLayoutMetrics', { methodClass: 'observe', domain: 'Page' }],
   ['Page.getFrameTree', { methodClass: 'observe', domain: 'Page' }],
   // ---- 视觉瞬态（必须走临界区） ----
@@ -56,7 +58,8 @@ const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; 
 /** 禁止前缀 → 理由。 */
 const FORBIDDEN_PREFIX = new Map<string, string>([
   // 完整无障碍树会冻结渲染进程主线程（实测 758 ms / rAF 中断 470 ms），H9 已禁
-  ['Accessibility.getFullAXTree', '改用逐候选 getPartialAXTree（H9）'],
+  ['Accessibility.getFullAXTree', '改用逐候选 getAXNodeAndAncestors（H9）'],
+  ['Accessibility.getPartialAXTree', '改用 getAXNodeAndAncestors：它只回节点+祖先链，实测快 6 倍（§31）'],
   ['Runtime.', '绕过 A1 能力层与 CapabilityCallLog，会成为第四条执行通道（架构 §5 规则 6）'],
   ['Input.', '与 A2 已确立的 sendInputEvent 选路重复'],
   ['Emulation.', '会同时改变 quads 与截图视口，打破换算恒等式且不报错（H8）'],
@@ -71,13 +74,11 @@ const FORBIDDEN_PREFIX = new Map<string, string>([
   ['Network.', '不在 A3 范围']
 ])
 
-/** 参数约束（H19 / H25）。返回错误说明则拒绝调用，返回 undefined 表示通过。 */
+/** 参数约束（H19；H25 已废止）。返回错误说明则拒绝调用，返回 undefined 表示通过。 */
 export function checkParams(method: string, params: Record<string, unknown> = {}): string | undefined {
-  if (method === 'Accessibility.getPartialAXTree' && params.fetchRelatives !== true) {
-    // 必须显式 true：观察链路要靠它带回祖先链（命中项常是候选内部的文本元素），
-    // 详见契约 H24/H25。早期 H19 曾要求 false，那会丢失祖先，已废止。
-    return 'fetchRelatives 必须显式为 true'
-  }
+  // H25 已废止：观察链路改用 `getAXNodeAndAncestors`（只回节点 + 祖先链），
+  // 不再需要 `getPartialAXTree(fetchRelatives:true)`——那会连兄弟/子节点一起带回，
+  // 实测在子节点多的节点上慢 6 倍（6 ms vs 1 ms）。
   if (method === 'DOM.describeNode') {
     const depth = params.depth
     if (typeof depth === 'number' && depth > 1) return 'describeNode.depth 不得大于 1'
@@ -113,4 +114,7 @@ export function classifyMethod(method: string): Classification {
 export function allowedMethods(): string[] {
   return [...ALLOWED.keys()].sort()
 }
+
+
+
 
