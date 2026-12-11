@@ -77,9 +77,9 @@ export interface CdpSession {
 
 | 类 | 方法 | 条件 |
 | --- | --- | --- |
-| **只读观察** | `DOM.getNodeForLocation` / `getContentQuads` / `describeNode` / `getDocument` / `resolveNode` / `getBoxModel` / `pushNodesByBackendIdsToFrontend`、`DOMSnapshot.captureSnapshot`、`Accessibility.getFullAXTree` / `getPartialAXTree`、`Page.getLayoutMetrics` / `getFrameTree` / `getFrameOwner` | 需 `acquireDomain`；重读类还要守 H9 的上限 |
+| **只读观察** | `DOM.getNodeForLocation` / `getContentQuads` / `describeNode` / `getDocument` / `resolveNode` / `getBoxModel` / `pushNodesByBackendIdsToFrontend`、`DOMSnapshot.captureSnapshot`、**`Accessibility.getPartialAXTree`**、`Page.getLayoutMetrics` / `getFrameTree` / `getFrameOwner` | 需 `acquireDomain`；几何遍历必须分片让出（H9） |
 | **视觉瞬态** | `Overlay.highlightQuad` / `highlightNode` / `hideHighlight` | 需 `withExclusive('visual')` 临界区（H12） |
-| **禁止** | `Runtime.*`、`Input.*`、`Emulation.*`、`Target.*`、`Page.navigate` / `reload` / `captureScreenshot`、`DOM.set*` / `removeNode` / `moveTo` / `setOuterHTML`、`Network.*` | `domain-forbidden` |
+| **禁止** | **`Accessibility.getFullAXTree`**、`Runtime.*`、`Input.*`、`Emulation.*`、`Target.*`、`Page.navigate` / `reload` / `captureScreenshot`、`DOM.set*` / `removeNode` / `moveTo` / `setOuterHTML`、`Network.*` | `domain-forbidden` |
 | **未分类** | 其余全部 | `unknown-method`，**默认拒绝** |
 
 禁止的理由不是"安全"，是**架构边界**：`Runtime.evaluate` 会绕过 A1 能力层与
@@ -101,7 +101,8 @@ export interface CdpSession {
 | **H6** | `consume.close()` → 释放该消费者全部域 → 若已是最后一个消费者则 detach（沿用现有语义） | 不新增清理路径 |
 | **H7** | `send` 在 `consumer.closed` / 连接停止 / `target` 已分离时，沿用既有 `closed` / `detached` / `target-detached` | A3 不需要新的失效传播 |
 | **H8** | **`Emulation.*` 消费者不可用**，`CdpDomain` 不含 `Emulation` | 它会同时改变 quads 与 `capturePage` 的视口，打破 `DIP = CSS × zoom` / `物理 = CSS × DPR` 而不报错。宿主若确需使用，必须同时广播 `transform-stale` 使全部 A3 引用失效 |
-| **H9** | **重读命令**（`getFullAXTree` / `DOMSnapshot.captureSnapshot` / `DOM.getDocument`）**串行且带规模上限**；超限改用 `getPartialAXTree` 或放弃 | **已实测**：大页面一次 `getFullAXTree` 让 rAF 中断 **434 ms**、掉 122 帧。阻塞发生在**渲染进程主线程**，hub 排队无法缓解 |
+| **H9** | **禁止 `Accessibility.getFullAXTree`**。几何扫描必须**分片让出**（每 8 ms 或更短），AX 只按候选逐个取 `getPartialAXTree({backendNodeId, fetchRelatives:false})` | **已实测**：`getFullAXTree` 758 ms 且冻结 rAF **470 ms**；而分片扫描 8000 元素只用 20 ms、单次阻塞 8.3 ms，逐节点 `getPartialAXTree` ≈0.15 ms/次。阻塞发生在**渲染进程主线程**，hub 排队无法缓解 |
+| **H9b** | 任何**在页面内遍历几何**的命令，都必须由 A3 侧实现**时间预算让出**（`scheduler.yield()` 或等价物），单次阻塞目标 ≤ 10 ms | 实测 8 ms 预算下 8003 元素扫描最大阻塞 8.3 ms；4 ms 预算下 4.4 ms。这是把"冻结"变成"分片"的唯一手段 |
 | **H10** | `CdpChildTarget` 增 `targetId`（必填）与 `generation`（每次 attach 递增）；`send` 的 `target` 只接受句柄，不接受裸 `sessionId`；过期 `generation` → `target-detached` | 没有 `targetId` 就无法把 Page Map 的 `frameId` 关联到 CDP session；没有 `generation` 无法防 sessionId 复用串帧 |
 | **H11** | 方法分类见 §3.1；未分类方法 → `unknown-method`，**不得放行**；新增方法须同时补分类与测试 | 显式合同优于"随 CDP 演进腐化"：表只需覆盖 A3 实际调用的方法 |
 | **H12** | `withExclusive('visual')` 必须是**临界区**：`highlight → capture → hide` 同段，`finally` 强制 `Overlay.hideHighlight` | 高亮是**持续显示**的；一次抛错会让它残留在用户屏幕上，并污染此后每一张截图 |
@@ -172,19 +173,31 @@ type Failure = ... | 'domain-not-acquired'
 
 ### 9.1 H9 的实测依据
 
-大页面（2000 行）一次 `getFullAXTree`（719 ms）期间，页面内 rAF 的表现：
+大页面（2000 行）一次 `getFullAXTree`（719–758 ms）期间，页面内 rAF 的表现：
 
 | 窗口 | 帧数 | p50 间隔 | **最大间隔** | >50 ms 的帧 |
 | --- | --- | --- | --- | --- |
 | 调用前 800 ms | 192 | 4.2 ms | 4.4 ms | 0 |
-| **调用期间** | **70** | 4.2 ms | **434.1 ms** | 1 |
+| **调用期间** | **70** | 4.2 ms | **470.7 ms** | 1 |
 | 调用后 800 ms | 192 | 4.2 ms | 6.0 ms | 0 |
 
-⇒ **渲染进程主线程被冻结约 434 ms、掉 122 帧**。hub 的排队只能让 A3 自己排好队，
-**救不了页面**；唯一有效手段是不发起这么大的读（H9 + H15）。
+⇒ **渲染进程主线程被冻结约 470 ms、掉 122 帧**。hub 的排队只能让 A3 自己排好队，
+**救不了页面**。
 
-> 测量口径瑕疵（记录备查）：本轮"小页面对照"的 URL 未被服务端区分，
-> 实际仍返回 2000 行页面（672 ms），**该对照无效**，不以它作结论。
+**但阻塞可以被切碎**（第三次实测，同一页面）：
+
+| 取法 | 耗时 | **最大阻塞** |
+| --- | --- | --- |
+| 分片扫描几何（8 ms 预算，8003 元素） | **20.3 ms** | **8.3 ms** |
+| 分片扫描几何（4 ms 预算） | 15.2 ms | 4.4 ms |
+| 逐节点 `getPartialAXTree` × 50 | **7.6 ms**（≈0.15 ms/次） | 4.3 ms |
+| 按容器 `getPartialAXTree` | 1 ms | 0 ms —— **只返回 1 个节点，不含子树** |
+
+⇒ 正确的实现形态是 **分片扫描几何 + 逐候选取 AX**（合计 ≈70 ms、阻塞 <10 ms），
+所以 H9 从"限制读的规模"升级为"**禁止 `getFullAXTree`，改走这条组合**"。
+
+> 两个测量口径瑕疵（记录备查）：① 首轮"小页面对照"的 URL 未被服务端区分，该对照无效；
+> ② 分片实验首版在 `send` 包装里引用了浏览器侧的 `window`，第二版因默认 userData 被占而无法启动。
 
 ## 10. 实现顺序建议
 
