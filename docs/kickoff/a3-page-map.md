@@ -1,0 +1,249 @@
+# A3 立项：Page Map 与坐标
+
+> **状态：已立项，未验收。** 本文是 A3 的实现合同；验收证据未回填前，不得表述为"已通过"。
+>
+> 依据：[技术评估与实测报告](../reports/2026-12-11-a3-page-map-assessment.md)（含全部实测数据与被推翻的判断）·
+> [权威架构 §9/§10](../agent-automation-architecture.md#9-page-map-与观察) ·
+> [M3 立项记录](m3-specialized-capabilities.md#候选工作流)
+
+## 1. 范围
+
+**一句话**：让页面变成**可寻址、可校验、可回放**的地址空间，供后续 A4/A5 消费。
+
+| 纳入 | 不纳入（归属） |
+| --- | --- |
+| 观察：Page Map v1（跨帧、视口内可交互子集） | 动作注入 / wait / assert / Workflow IR（A4） |
+| 地址：`TargetRef`（短引用）+ `DurableTargetSpec`（可序列化配方） | OCR / 模板匹配 / 视觉断言（A6） |
+| 坐标平面：七个空间的权威来源与换算 | **surface 内部的视觉定位与 OCR**（A6，见 §5.4） |
+| 有效性：三查 + 失效原因码 | Agent Host / 审批 / Adapter（A5） |
+| 执行落点：semantic / pointer 分治 + 回执 | user activation 绕过（架构 §10.6 已判出 M3 范围） |
+
+**进入条件已满足**：A2 CDP Hub 已验收（2026-12-08）、Userscript 平台已验收（2026-12-10）。
+
+## 2. 决定性前提：复用 CDP，不自研
+
+2026-12-11 在本项目运行时（Electron 45.6.1 / Chromium 156.0.8078.129）实测，以下能力全部可用，
+**A3 不再自研对应的基础设施**：
+
+| 能力 | 用途 |
+| --- | --- |
+| `Page.getLayoutMetrics`（`cssLayoutViewport` / `cssVisualViewport` / `cssContentSize`） | 坐标平面的权威来源；`zoom` 直接读 `cssVisualViewport.zoom` |
+| `DOM.getNodeForLocation` | 命中测试，一步给出 `backendNodeId` + **`frameId`** |
+| `DOM.getContentQuads` | 元素几何（**根视口坐标**，旋转元素给 8 角） |
+| `DOM.getDocument({pierce:true})` / `DOM.resolveNode` | 解析，**可穿 closed shadow root** |
+| `Accessibility.getFullAXTree` / `getPartialAXTree` | Page Map 骨架；两阶段观察的协议级实现 |
+| `Target.attachToTarget({flatten:true})` | 跨源 OOPIF 独立接管 |
+| `DOMSnapshot.captureSnapshot` | 批量布局盒（视口求交用） |
+| `Overlay.highlightQuad` | 高亮渲染（**与截图互斥**，见 §7） |
+
+## 3. 合同：十条硬规则
+
+| # | 规则 |
+| --- | --- |
+| **R1** | 任何数值型几何字段必须与**适用域**成对出现（frame / space / zoom / 容差）。裸 `x/y` 不是数据，是 bug |
+| **R2** | 跨帧坐标必须取「根文档坐标」的权威来源（CDP quads），**不得自己逐层累加偏移** |
+| **R3** | 「地址命中」= **现在能解析 AND 现在能测量**；视觉引用永不静默重测 |
+| **R4** | 容差下界 = `取整次数 × 0.5 / zoom`，且须计入 `getNodeForLocation` 的 **±0.5 px 整数化**；数值由 M3 标定 |
+| **R5** | 「找到它」「点得到它」「点了有反应」是**三件事**，必须分开表达 |
+| **R6** | 执行通道必须与观察通道一致；执行前必须回答「该目标此刻对用户可见吗」 |
+| **R7** | 失效必须给**可区分**的原因码，不得表现为「找不到」 |
+| **R8a** | 语义类动作在目标帧内、同一次脚本执行中完成校验与执行 |
+| **R8b** | 指针类动作 = 帧内校验 → 主进程派发 → **真实派发时捕获监听**记录落点 → 比对；**指针类不可能帧内原子化** |
+| **R8c** | 指针类必须产出 `actionReceipt`；确认失败按 §6.3 固定表处置，不得默认重试 |
+| **R9** | 观察主通道是 CDP 而非页面 JS ⇒ **closed shadow root 内元素可 locator 化**；仅页面 JS 通道降级为视觉引用 |
+| **R10** | 裁剪规则**不得删除可交互角色**；保留率是逐站点门禁用例，不是目测 |
+
+## 4. 坐标平面
+
+### 4.1 七个空间
+
+元素 CSS → 帧文档 → **根视口** → 截图/视口 → 页面视图 DIP → 窗口客户区 → 屏幕；
+surface 另有局部/归一化坐标。
+
+**权威来源**：`cssLayoutViewport`（`clientWidth/Height`、`pageX/pageY`）、
+`cssVisualViewport`（含 `zoom`、`scale`）、`cssContentSize`、`devicePixelRatio`。
+
+> 实测口径：页面缩放时 **CSS 坐标不变**，变化全部体现在 `cssVisualViewport.zoom` 与
+> `clientWidth/Height` 上（zoom 1→1.5 时 `clientWidth` 1186→790、DPR 1.5→2.25）。
+
+### 4.2 两级容差，分别定义
+
+| | `T_geom`（几何容差） | `T_point`（期望点不确定度） |
+| --- | --- | --- |
+| 问的是 | 同一个数算两遍一致吗 | 我这个期望点准不准 |
+| 来源 | 取整次数 × 0.5 / zoom | **每个引用自带**（视觉定位、OCR 框偏差） |
+| DOM 引用 | 非零 | **恒为 0** |
+
+**不得给二者指定同一默认值**——把 `T_point` 压到算术精度量级，视觉引用的 `within` 将永不成立。
+**声明不了 `T_point` 的引用不许声称 `within`**；另设全局上限 `T_pointMax` 防止滥用。
+
+## 5. 观察：Page Map v1
+
+### 5.1 口径与表示（两条都是默认）
+
+1. **只留「视口内 ∩ 可交互」子集**——不做全树。实测：4399 从 5218 节点降到 345。
+2. **紧凑 DSL 序列化**，不发原始 `AXNode` JSON。实测：同样 345 节点，**173 KB → 11 KB（1%）**。
+
+> 原始 `AXNode` 每节点 500–700 B，绝大部分是样式/属性对象；它不是"压缩过的表示"。
+> 外部也有同向证据：a11y 快照在链接密集页可能比原始 HTML 还大。
+
+### 5.2 两阶段观察（协议级实现，不自研调度）
+
+| 阶段 | API | 实测规模 |
+| --- | --- | --- |
+| Overview | `getFullAXTree({depth:2})` | 48.5 KB |
+| Inspect | `getPartialAXTree({backendNodeId})` | 675 B / 节点 |
+
+### 5.3 预算与兜底
+
+- 默认走 §5.1 的两条；**硬上限只兜病态页面**（如 2000 行列表：18004 节点 / 6.9 MB / 740 ms）；
+- 裁剪顺序**确定化**（同样输入必须裁出同样结果，否则工作流不可重放）；
+- 被裁项必须进 `warnings` 并带计数。
+
+### 5.4 surface（Flash / canvas）的边界
+
+`on-surface` 是**协议事实**：点在 embed 上 `getNodeForLocation` 返回 embed 自身、
+`getContentQuads` 只给 embed 的盒子、AX 里只有一个插件节点、内部结构不存在。
+
+- `surfaceId` 由 A3 自维护（生命周期、引擎切换、canvas 重建）；
+- **几何与命中复用 CDP，不自研**；
+- **surface 内部的再识别属 A6**。因此 A6 之前，Flash 内单次操作失败只能整段重来——
+  这是范围事实，不是能力缺陷。
+
+## 6. 地址与有效性
+
+### 6.1 两类地址
+
+| | `TargetRef` | `DurableTargetSpec` |
+| --- | --- | --- |
+| 性质 | 观察快照内的**短期句柄** | 可序列化的**定位配方** |
+| 生命周期 | 绑 `(observationId, captureId)`，**严格一次性** | 每次使用重新解析 |
+| 跨导航 | 禁止 | 允许（结果取决于当时页面） |
+
+不承诺 Page Map 临时目标一定能反推出 `DurableTargetSpec`。
+预留 `reobserve(node)` 扩展点（工业界的降级链：exact hash → stable hash → xpath → ax-name → attribute），
+**但不启用特征匹配**。
+
+### 6.2 三查（每一步都有 CDP 原语）
+
+| 检查 | 原语 |
+| --- | --- |
+| ① 解析 | `DOM.getDocument({pierce:true})` / `DOM.resolveNode` |
+| ② 几何 | `DOM.getContentQuads`（**用 quad 不用 rect**，旋转元素的 rect 是包围盒） |
+| ③ 可达 | `DOM.getNodeForLocation({x:round(x),y:round(y)})` |
+
+**性能口径（实测）**：三查 **p50 0.32 ms**；取一次 AX 树 30–740 ms。
+⇒ **校验便宜、观察贵**：每动作三查可行，每动作重新观察不可行。
+
+### 6.3 失效原因码 → 消费方行为
+
+| 码 | 消费方应做 |
+| --- | --- |
+| `not-resolved` | 重新观察，或换配方次选策略 |
+| `rect-moved` | 用新 rect 更新缓存后重试 |
+| `not-visible` | 换语义通道，或滚进视口 |
+| `ambiguous` | 读可用；写须先消歧 |
+| `frame-gone` | 换帧或终止 |
+| `binding-stale` / `navigation-stale` | 丢弃全部短引用，重新观察 |
+| `surface-rebuilt` | 重新截取 surface，丢弃视觉引用 |
+
+两套语汇**都不进 `CapabilityFailureCode`**（那是拒绝语汇，且要求每码被测试真的走通）。
+
+## 7. 执行与回执
+
+### 7.1 按动作类分治
+
+| 动作类 | 路径 | 原子性 |
+| --- | --- | --- |
+| **semantic**（fill / focus / selectOption / setInputFiles） | 目标帧内一次脚本完成校验+执行 | **可真正原子** |
+| **pointer**（click / drag / hover by point） | 帧内校验 → 主进程 `sendInputEvent` → 捕获监听记录落点 | **天然存在 TOCTOU 窗口，必须显式承认** |
+
+指针类不可能帧内原子化：帧内 `el.click()` 是不可信合成事件，**到不了 PPAPI 插件进程**。
+
+### 7.2 动作结果（回执字段，非失败码）
+
+`exact` / `within` / `on-surface` / `miss` / `nothing` / **`unconfirmed`**。
+
+> `unconfirmed`（监听未回）必须与 `nothing`（确认命中根）区分：前者不可重试。
+
+### 7.3 补偿：按失败形态分治
+
+| 失败形态 | 反应 |
+| --- | --- |
+| `hit-nothing` | 允许最多 1 次重试（门槛见下） |
+| `occluded` | **不重试**，中止并上报"命中了观察外的元素" |
+| `hit-miss` | **同一 observation 内不得重试**，须重新观察 |
+| `stale` 族 | 不重试，重建引用 |
+
+**重试门槛**：① 动作在**静态动作表**里被标 `retryable`（**Page Map 不提供该位**，否则不可信源可让写操作重放）；
+② 形态属上表允许的；③ 重试前重新校验通过。默认上限 1 次。
+
+**回滚不作动作级选项**（属 A4）；回执须留下足够证据供将来补偿。
+
+### 7.4 记录
+
+| 腿 | 内容 | 生命期 |
+| --- | --- | --- |
+| **记录腿** | `targetId` / `actualTargetId` / `hit` / `hitDxPx` / `hitDyPx` / `retryPolicy` / `refCode` | 环形缓冲（默认 500，纯内存） |
+| **载荷腿** | 元素描述、rect、截图片素 | 仅即时返回值，**默认不落库** |
+
+`hitDxPx`/`hitDyPx` 单位 **CSS px**、坐标系为**目标所在帧视口坐标**、符号 `实际 − 期望`。
+
+## 8. 已知成本与风险
+
+| 项 | 实测/评估 | 处置 |
+| --- | --- | --- |
+| 三查（校验） | 0.32 ms | 每动作做，无压力 |
+| 取 AX（观察） | 30–740 ms | 每步一次；靠视口∩可交互 + DSL 压体积 |
+| `capturePage` | 小矩形 3.89 ms / 全窗 5.66 ms（**固定开销主导，裁小只省 30%**） | 视觉引用偶发校验，不逐帧 |
+| `getDocument({depth:-1})` | 4.49 ms | 尽量用局部接口 |
+| 跨源 OOPIF | `frameTree` 不含、`pierce` 不穿透，必须 sessionId | 帧枚举走 `Target.setAutoAttach` |
+| `Overlay.highlightQuad` | 会进截图 | 与 `capturePage` 互斥 |
+| `getNodeForLocation` | **只吃整数**（±0.5 px 量化） | 计入 `T_geom` |
+| AX 树 per-frame | 子帧要 `{frameId}`，跨源要 sessionId | 按帧取 |
+
+## 9. 验收
+
+### 9.1 已有证据
+
+| 项 | 状态 |
+| --- | --- |
+| 地址模型演示（8 步） | 完成，[可交互](../design/a3-address-model-demo.html) |
+| 演示可复跑验证 | [`probe-a3-address-demo.cjs`](../../app/scripts/probe-a3-address-demo.cjs) **11/11 通过** |
+| CDP 能力实证（8 项） | 完成，[报告 §2.8](../reports/2026-12-11-a3-page-map-assessment.md) |
+| 成本实测 T1 / T2 / T2b | 完成，同上 |
+
+### 9.2 待跑探针
+
+| 编号 | 内容 | 依赖 |
+| --- | --- | --- |
+| **M3** | 误差分布 → `T_geom` / `T_pointMax`（含节流/遮挡下的 B 类误判断言） | 无，可先跑 |
+| **M1** | 跨源 OOPIF 动态挂载可靠性 + AX 树在大页面上的体积/耗时 | — |
+| **M2** | `DOMSnapshot` 在 sessionId 下的表现；多实例 embed 的 `surfaceId` 区分 | — |
+| **M4** | 同构兄弟假阳性率 + 唯一性确认耗时 | — |
+| **T3** | 每页常驻 debugger 的副作用（FPS/内存/Flash、与用户开 DevTools 冲突） | — |
+| **T4** | `getNodeForLocation` 在 OOPIF 边界语义；`getContentQuads` 对滚出视口元素 | — |
+
+### 9.3 退出证据
+
+1. 滚动/缩放/resize 之后重新查询：要么判同一目标，要么**明确判失效**，不允许静默漂移；
+2. 两空间往返在容差内，超限**报错而非返回近似值**（依赖 M3）；
+3. 无适用域的坐标**在类型上不可表达**；
+4. 三类 fixture（普通表单 / 复杂 iframe / Canvas-Flash）跑通，且通道一致（R6）、
+   semantic 原子化（R8a）、pointer 产出回执（R8b/R8c）；依赖 M2；
+5. §6.3 的"码→行为"表**逐行**有对应用例；
+6. 显式失败用例：列表滚动后视觉引用像素比对仍通过但语义已变，必须判 `ambiguous`（依赖 M4）；
+7. closed root 经 CDP 通道可正常寻址；页面 JS 通道下如实标降级（R9）。
+
+## 10. 回填位
+
+| 项 | 内容 |
+| --- | --- |
+| 立项日期 | 2026-12-11 |
+| 验收日期 | — |
+| 构建/提交标识 | — |
+| 验收结果 | — |
+| 证据链接 | — |
+| 遗留事项 | T3/T4 未跑；`T_point` 初值待 M3；surface 内部再识别属 A6 |
+
+> 规则：验收完成前不写入任何"A3 已通过"表述；单个探针通过不等于 A3 验收。
