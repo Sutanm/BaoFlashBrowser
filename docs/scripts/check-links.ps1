@@ -8,7 +8,9 @@
   规则：
     - 只检查「相对路径」链接；http(s)/mailto/#anchor/绝对路径 一律跳过；
     - 跳过围栏代码块（``` 之间）内的内容——C++ 的 [](bool){} 长得像 Markdown 链接；
-    - docs/api/ 整体豁免：那里是上游原文，链接按 Electron 上游文档树书写，本地本来就不存在。
+    - docs/api/ 整体豁免：那里是上游原文，链接按 Electron 上游文档树书写，本地本来就不存在；
+    - app/.tmp/ 整体跳过：那里面是打包/预览的中间产物（win-unpacked 的副本），
+      按打包目录深度写相对链接，必然对不上仓库树；它是 gitignore 的，不是交付物。
 
 .PARAMETER Root
   仓库根目录，默认按脚本位置推断（docs/scripts/ 上两级）。
@@ -49,7 +51,10 @@ $files = Get-ChildItem $scanRoot -Recurse -File -Filter *.md |
     $_.FullName -notmatch '\\test-results\\' -and
     # app/.cache 是打包/预览的本地产物（gitignore 里已忽略），里面的 NOTICE/licenses
     # 是 win-unpacked 的副本，按打包目录深度写相对链接，必然对不上仓库树。
-    $_.FullName -notmatch '\\\.cache\\'
+    $_.FullName -notmatch '\\\.cache\\' -and
+    # 同理：app/.tmp 是调试与试打包的中间物（累计曾到 7GB，gitignore 里已忽略），
+    # 里面的 win-unpacked 副本带 NOTICE/licenses 的深度相对链接，扫描它只会产生假断链。
+    $_.FullName -notmatch '\\\.tmp\\'
   }
 
 $broken   = New-Object System.Collections.Generic.List[string]
