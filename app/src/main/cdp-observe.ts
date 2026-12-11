@@ -13,7 +13,7 @@ import type { CdpChildTarget, CdpDomain } from './cdp-hub'
 import { resolveTargetFromAx } from './cdp-ax-target'
 import type { AxLikeNode } from './cdp-ax-target'
 import { assemblePageMap, planProbes, toDsl } from './cdp-page-map'
-import type { MapCandidate, PageMap, ProbePlan, ProbeResolution } from './cdp-page-map'
+import type { MapCandidate, PageMap, ProbePlan, ProbeResolution, Rect } from './cdp-page-map'
 import { buildObservationScript, CANDIDATE_LIMIT, parseObservationResult } from './cdp-observation-scripts'
 import type { ObservationScriptError } from './cdp-observation-scripts'
 
@@ -44,6 +44,8 @@ export interface ObserveResult {
   dsl: string
   stats: {
     candidates: number
+    /** 脚本因候选上限停下（真实候选数可能更多）。 */
+    candidatesTruncated: boolean
     planned: number
     targets: number
     scriptMs: number
@@ -168,6 +170,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 
   // 域按作用域持有（H16）：观察一结束就释放，不在会话期间常驻——
   // 实测 AX 域长持有会让渲染进程内存持续上涨（比对照组多 5.6 MB / 20 s）。
+  let targetRects = new Map<number, Rect>()
   await port.withDomain('DOM', async () => {
     await port.withDomain('Accessibility', async () => {
       for (const plan of plans) {
@@ -175,15 +178,51 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
         await probeOne(plan)
       }
     }, target)
+    targetRects = await collectTargetRects()
   }, target)
   const probeMs = now() - probeStarted
 
-  const map = assemblePageMap(plans, resolutions, { limit })
+  /**
+   * H24 的最后一步：**目标几何取自目标自己**。
+   *
+   * 不能拿候选的 rect 代替——一个按钮里的 7 个候选各有自己的框，
+   * 折叠后留下那条若用"第一个候选的框"，描述的就是某个 span，不是按钮。
+   * 代价是**每个唯一目标**一次调用（不是每个候选）。
+   */
+  async function collectTargetRects(): Promise<Map<number, Rect>> {
+    const rects = new Map<number, Rect>()
+    const targets = new Set<number>()
+    for (const resolution of resolutions) {
+      if (resolution.hit && resolution.truncated !== true) targets.add(resolution.target)
+    }
+    for (const target of targets) {
+      try {
+        const quads = await port.send<{ quads?: number[][] }>(
+          'DOM.getContentQuads',
+          { backendNodeId: target },
+          targetOption
+        )
+        const quad = quads.quads?.[0]
+        if (!quad || quad.length < 8) continue
+        const xs = [quad[0], quad[2], quad[4], quad[6]]
+        const ys = [quad[1], quad[3], quad[5], quad[7]]
+        const left = Math.min(...xs)
+        const top = Math.min(...ys)
+        rects.set(target, [left, top, Math.max(...xs) - left, Math.max(...ys) - top])
+      } catch {
+        // 拿不到（例如 display:none 后返回空数组）就退回候选框
+      }
+    }
+    return rects
+  }
+
+  const map = assemblePageMap(plans, resolutions, { limit, targetRects })
   return {
     map,
     dsl: toDsl(map),
     stats: {
       candidates: rectsResult.candidates.length,
+      candidatesTruncated: rectsResult.truncated,
       planned: plans.filter((plan) => plan.outcome === 'planned').length,
       targets: map.entries.length,
       scriptMs: +scriptMs.toFixed(1),
@@ -197,4 +236,6 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
+
 

@@ -156,12 +156,18 @@ function observationMain(request: unknown): Promise<unknown> {
   const collect = (nodes: ArrayLike<Element>, from: number, into: unknown[], scannedBase: number) => {
     let scanned = scannedBase
     let index = from
+    // 视口预过滤：实测 163/MDN 的候选里有 **127/143 个根本不在视口内**，
+    // 若让它们占用候选上限，真正能探测的只剩一半。这里在脚本里先按布局视口裁一遍
+    // （可见区偏移校正与三分分类仍由 planProbes 负责）。
+    const viewW = window.innerWidth
+    const viewH = window.innerHeight
     for (; index < nodes.length; index++) {
       const el = nodes[index]
       scanned++
       // 只用几何：不读 id / class / 文本，避免脚本成为身份来源
       const r = el.getBoundingClientRect()
-      if (r.width > 0 && r.height > 0) {
+      if (r.width > 0 && r.height > 0 &&
+        r.left + r.width > 0 && r.top + r.height > 0 && r.left < viewW && r.top < viewH) {
         if (into.length >= limit) return { done: true, scanned, next: index }
         into.push({ index: into.length, tag: el.tagName, rect: [r.left, r.top, r.width, r.height] })
       }
@@ -180,7 +186,8 @@ function observationMain(request: unknown): Promise<unknown> {
       kind,
       candidates,
       scanned: result.scanned,
-      truncated: candidates.length >= limit && result.scanned < nodes.length,
+      // 只有**因候选上限停下**才算截断；扫完剩下的只是视口外元素，不算
+      truncated: result.done,
       chunked: false
     })
   }
@@ -297,4 +304,6 @@ export function parseObservationResult(value: unknown): ObservationResult {
   }
   throw new ObservationScriptError('script-contract-violation', `未知 kind: ${String(kind)}`)
 }
+
+
 

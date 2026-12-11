@@ -71,11 +71,22 @@ export interface PageMap {
     outOfViewport: number
     probeFailed: number
     axTruncated: number
+    /**
+     * 命中解析到**文档根**（`RootWebArea` / `WebArea`）的候选数。
+     *
+     * 实测（百度首屏）：168 个候选里有 75 个命中后一路走到根，
+     * 折叠成一条 `#1 RootWebArea ... +74`。那不是"目标"，是没有信息量的落点——
+     * 留在图里会让一条根节点吞掉几十个候选，还会把真正的元素挤掉。
+     */
+    nonInteractiveRoot: number
   }
   /** 折叠掉的总候选数（H28）。 */
   collapsed: number
   warnings: string[]
 }
+
+/** 解析到这些角色上时视为"命中落到了文档根"，不入图。 */
+const ROOT_ROLES = new Set(['RootWebArea', 'WebArea'])
 
 /**
  * 规划探测点（H26）。
@@ -125,10 +136,22 @@ function compareEntries(a: PageMapEntry, b: PageMapEntry): number {
 export function assemblePageMap(
   plans: ProbePlan[],
   resolutions: ProbeResolution[],
-  options: { limit?: number } = {}
+  options: {
+    limit?: number
+    /**
+     * 目标自己的几何（`DOM.getContentQuads(目标)` 的结果）。
+     *
+     * **不能用候选的 rect 代替**：一个按钮里的 7 个候选各有自己的框，
+     * 折叠后留下来的那条若用"第一个候选的框"，描述的就是某个 span，不是按钮。
+     */
+    targetRects?: Map<number, Rect>
+  } = {}
 ): PageMap {
   const limit = options.limit ?? 300
-  const dropped = { notRendered: 0, outOfViewport: 0, probeFailed: 0, axTruncated: 0 }
+  const targetRects = options.targetRects
+  const dropped = {
+    notRendered: 0, outOfViewport: 0, probeFailed: 0, axTruncated: 0, nonInteractiveRoot: 0
+  }
 
   for (const plan of plans) {
     if (plan.outcome === 'not-rendered') dropped.notRendered++
@@ -157,6 +180,11 @@ export function assemblePageMap(
       dropped.axTruncated++
       continue
     }
+    // 命中落到文档根：不携带任何位置信息，不入图（否则一条根节点会吞掉几十个候选）
+    if (ROOT_ROLES.has(resolution.role)) {
+      dropped.nonInteractiveRoot++
+      continue
+    }
 
     const existing = merged.get(resolution.target)
     if (existing) {
@@ -164,11 +192,13 @@ export function assemblePageMap(
       collapsed++
       continue
     }
+    // 几何优先用**目标自己**的框；拿不到才退回候选的框
+    const targetRect = targetRects?.get(resolution.target) ?? plan.rect
     merged.set(resolution.target, {
       target: resolution.target,
       role: resolution.role,
       name: resolution.name,
-      rect: plan.rect,
+      rect: targetRect,
       collapsedFrom: 1,
       ...(resolution.fallback === undefined ? {} : { fallback: resolution.fallback })
     })
@@ -184,6 +214,7 @@ export function assemblePageMap(
   if (collapsed > 0) warnings.push(`collapsed: ${collapsed} candidates into ${merged.size} targets`)
   if (dropped.probeFailed > 0) warnings.push(`probe-failed: ${dropped.probeFailed}`)
   if (dropped.axTruncated > 0) warnings.push(`ax-truncated: ${dropped.axTruncated}`)
+  if (dropped.nonInteractiveRoot > 0) warnings.push(`non-interactive-root: ${dropped.nonInteractiveRoot}`)
 
   return { entries, dropped, collapsed, warnings }
 }
@@ -206,15 +237,18 @@ function clipName(name: string): string {
  */
 export function toDsl(map: PageMap): string {
   return map.entries.map((entry) => {
+    // 坐标取整：`getBoundingClientRect` 给的浮点会写成 1084.666748046875，
+    // 一行白占十几个字节，而地图要的是"大概在哪"，不需要亚像素精度。
     const parts = [
       `#${entry.target}`,
       entry.role || 'unknown',
       JSON.stringify(clipName(entry.name)),
-      `${entry.rect[0]},${entry.rect[1]}`,
-      `${entry.rect[2]}x${entry.rect[3]}`
+      `${Math.round(entry.rect[0])},${Math.round(entry.rect[1])}`,
+      `${Math.round(entry.rect[2])}x${Math.round(entry.rect[3])}`
     ]
     if (entry.collapsedFrom > 1) parts.push(`+${entry.collapsedFrom - 1}`)
     if (entry.fallback === 'non-interactive') parts.push('~')
     return parts.join(' ')
   }).join('\n')
 }
+

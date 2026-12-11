@@ -34,6 +34,7 @@ const buttonChain = (hitBackend: number, buttonBackend: number) => ({
 function fakePort(handlers: {
   hit?: (x: number, y: number) => number | undefined
   ax?: (backend: number) => unknown
+  quads?: (backend: number) => unknown
 } = {}): ObservationPort & { calls: { method: string; params: Record<string, unknown> }[] } {
   const calls: { method: string; params: Record<string, unknown> }[] = []
   return {
@@ -46,6 +47,9 @@ function fakePort(handlers: {
       }
       if (method === 'Accessibility.getPartialAXTree') {
         return (handlers.ax?.(params.backendNodeId as number) ?? { nodes: [] }) as T
+      }
+      if (method === 'DOM.getContentQuads') {
+        return (handlers.quads?.(params.backendNodeId as number) ?? { quads: [] }) as T
       }
       return {} as T
     },
@@ -216,3 +220,4 @@ describe('观察编排', () => {
     })).rejects.toThrow()
   })
 })
+

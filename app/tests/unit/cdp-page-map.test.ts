@@ -134,7 +134,7 @@ describe('组装与去重（H28 / H30）', () => {
       hit(4, 88)
     ]
     const map = assemblePageMap(plans, resolutions)
-    expect(map.dropped).toEqual({ notRendered: 1, outOfViewport: 1, probeFailed: 1, axTruncated: 1 })
+    expect(map.dropped).toEqual({ notRendered: 1, outOfViewport: 1, probeFailed: 1, axTruncated: 1, nonInteractiveRoot: 0 })
     expect(map.entries.map((e) => e.target)).toEqual([88])
   })
 
@@ -142,6 +142,36 @@ describe('组装与去重（H28 / H30）', () => {
     const plans = [plan(0, [0, 0, 5, 5])]
     const map = assemblePageMap(plans, [hit(0, 5, { fallback: 'non-interactive' } as Partial<ProbeResolution>)])
     expect(map.entries[0].fallback).toBe('non-interactive')
+  })
+
+  it('H24：目标几何取自**目标自己**，不是候选的框', () => {
+    // 候选是按钮内某个 span 的框，目标的框是整颗按钮
+    const plans = [plan(0, [120, 340, 30, 20])]
+    const targetRects = new Map([[226, [100, 330, 80, 40] as [number, number, number, number]]])
+    const map = assemblePageMap(plans, [hit(0, 226)], { targetRects })
+    expect(map.entries[0].rect).toEqual([100, 330, 80, 40])
+  })
+
+  it('H24：拿不到目标几何时退回候选框，不丢条目', () => {
+    const plans = [plan(0, [120, 340, 30, 20])]
+    const map = assemblePageMap(plans, [hit(0, 226)], { targetRects: new Map() })
+    expect(map.entries[0].rect).toEqual([120, 340, 30, 20])
+  })
+
+  it('命中落到文档根时不入图，单独计数（否则一条根节点会吞掉几十个候选）', () => {
+    // 实测百度首屏：168 个候选里 75 个命中走到 RootWebArea，折叠成 +74 一条
+    const plans = Array.from({ length: 5 }, (_, i) => plan(i, [0, i * 10, 5, 5]))
+    const map = assemblePageMap(plans, plans.map((_, i) => hit(i, 1, { role: 'RootWebArea', name: '页面' })))
+    expect(map.entries).toHaveLength(0)
+    expect(map.dropped.nonInteractiveRoot).toBe(5)
+    expect(map.warnings.some((w) => w.startsWith('non-interactive-root:'))).toBe(true)
+  })
+
+  it('WebArea（非根文档）同样按根对待', () => {
+    const plans = [plan(0, [0, 0, 5, 5])]
+    const map = assemblePageMap(plans, [hit(0, 2, { role: 'WebArea' })])
+    expect(map.entries).toHaveLength(0)
+    expect(map.dropped.nonInteractiveRoot).toBe(1)
   })
 })
 
@@ -154,6 +184,13 @@ describe('紧凑 DSL（§5.1）', () => {
       index: 0, hit: true, target: 226, role: 'button', name: '提交'
     }])
     expect(toDsl(map)).toBe('#226 button "提交" 120,340 80x28')
+  })
+
+  it('坐标取整——浮点会写出 1084.666748046875 这种，一行白占十几个字节', () => {
+    const map = assemblePageMap([plan(0, [1084.666748046875, 0.4, 100.2, 60.7])], [{
+      index: 0, hit: true, target: 1, role: 'link', name: 'A'
+    }])
+    expect(toDsl(map)).toBe('#1 link "A" 1085,0 100x61')
   })
 
   it('折叠数与回退各自有标记', () => {
@@ -192,3 +229,4 @@ describe('紧凑 DSL（§5.1）', () => {
     expect(toDsl(assemblePageMap([], []))).toBe('')
   })
 })
+
