@@ -1,0 +1,1817 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>A3 地址模型演示</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #14161b;
+    --panel: #1b1e25;
+    --panel-2: #22262f;
+    --line: #2e3440;
+    --text: #e6e9ef;
+    --dim: #8b93a3;
+    --accent: #7aa2f7;
+    --green: #4ade80;
+    --red: #f87171;
+    --amber: #fbbf24;
+    --violet: #c4a7ff;
+    --mono: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.5 system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+    background: linear-gradient(180deg, #1c2029, #161920);
+  }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  header .sub { color: var(--dim); font-size: 12px; }
+  header .grow { flex: 1; }
+  .btn {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    padding: 5px 11px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  }
+  .btn:hover { background: #2a3039; border-color: #3b4350; }
+  .btn.primary { background: #2b3a5c; border-color: #3e5a8f; color: #cfe0ff; }
+  .btn.primary:hover { background: #33466f; }
+  .btn:disabled { opacity: .45; cursor: default; }
+
+  main { flex: 1; display: grid; grid-template-columns: minmax(420px, 1fr) 560px; min-height: 0; }
+
+  /* ---------- 左：模拟浏览器 ---------- */
+  .stage { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--line); }
+  .chrome {
+    padding: 7px 10px; background: #1a1d24; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim);
+  }
+  .chrome .dot { width: 9px; height: 9px; border-radius: 50%; background: #3a4150; }
+  .chrome .url {
+    flex: 1; background: #12151a; border: 1px solid var(--line); border-radius: 20px;
+    padding: 4px 12px; font-family: var(--mono); font-size: 11px; color: #9aa4b6;
+  }
+  .chrome .badge { color: var(--amber); font-family: var(--mono); font-size: 11px; }
+
+  .viewport-wrap { position: relative; flex: 1; min-height: 0; background: #0f1115; }
+  .viewport {
+    position: absolute; inset: 0; overflow: auto; background: #fff; color: #1a1a1a;
+  }
+  .page { transform-origin: top left; padding: 18px 22px 60px; box-sizing: border-box; }
+  /*
+   * transform: scale() 不改变布局尺寸，滚动条按 layout 高度算 —— 于是 125% 后
+   * 内容溢出却滚不到底。这个容器把「视觉尺寸」补回布局里，滚动范围才对得上。
+   * 真实浏览器的页面缩放会重排，不会出现这个问题；这里是模拟，必须显式补。
+   */
+  .page-scaler { position: relative; }
+
+  .overlay-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .mark {
+    position: absolute; border-radius: 3px; font: 11px/1.3 var(--mono);
+    padding: 1px 4px; white-space: nowrap; transition: none;
+  }
+  .mark.green { outline: 2px solid #16a34a; outline-offset: 1px; }
+  .mark.green > .tag { background: #16a34a; color: #fff; }
+  .mark.red { outline: 2px dashed #dc2626; outline-offset: 1px; }
+  .mark.red > .tag { background: #dc2626; color: #fff; }
+  .mark.amber { outline: 2px solid #d97706; outline-offset: 1px; }
+  .mark.amber > .tag { background: #d97706; color: #fff; }
+  .mark > .tag {
+    position: absolute; left: -2px; top: -18px; padding: 0 5px; border-radius: 3px 3px 3px 0;
+    font-size: 10px; line-height: 15px;
+  }
+
+  /* ---------- 右：检查器 ---------- */
+  .inspector { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  .tabs { display: flex; gap: 2px; padding: 8px 10px 0; border-bottom: 1px solid var(--line); }
+  .tab {
+    padding: 5px 11px; font-size: 12px; color: var(--dim); cursor: pointer;
+    border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0;
+  }
+  .tab.on { color: var(--text); background: var(--panel-2); border-color: var(--line); }
+  .panes { flex: 1; overflow: auto; padding: 12px; min-height: 0; }
+  .pane { display: none; }
+  .pane.on { display: block; }
+
+  .card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 10px; }
+  .card > h3 {
+    margin: 0; padding: 7px 10px; font-size: 11px; font-weight: 600; letter-spacing: .5px;
+    color: var(--dim); text-transform: uppercase; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .card > h3 .hint { text-transform: none; letter-spacing: 0; font-weight: 400; color: #6b7484; }
+  .card .body { padding: 9px 10px; }
+
+  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
+  th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid #262b34; vertical-align: top; }
+  th { color: var(--dim); font-weight: 500; font-size: 10.5px; text-transform: uppercase; letter-spacing: .4px; }
+  tr:last-child td { border-bottom: none; }
+  td.num { text-align: right; color: #cbd5e1; white-space: nowrap; }
+  td .dim { color: var(--dim); }
+
+  .gen { display: flex; gap: 6px; flex-wrap: wrap; }
+  .gen .g {
+    flex: 1 1 30%; background: #1a1e26; border: 1px solid var(--line); border-radius: 6px;
+    padding: 5px 7px; font-family: var(--mono);
+  }
+  .gen .g .k { font-size: 10px; color: var(--dim); letter-spacing: .3px; }
+  .gen .g .v { font-size: 15px; color: var(--text); }
+  .gen .g.bump { border-color: var(--amber); background: #2a2417; }
+  .gen .g.bump .v { color: var(--amber); }
+
+  .verdict { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .pill {
+    padding: 1px 8px; border-radius: 20px; font-family: var(--mono); font-size: 11px;
+    border: 1px solid;
+  }
+  .pill.ok { color: var(--green); border-color: #2b6b45; background: #12241a; }
+  .pill.bad { color: var(--red); border-color: #7f2b2b; background: #2a1414; }
+  .pill.warn { color: var(--amber); border-color: #7a5a18; background: #2a2314; }
+  .pill.info { color: var(--accent); border-color: #2e4a7a; background: #16202f; }
+  .note { color: var(--dim); font-size: 11.5px; margin-top: 6px; }
+  .note b { color: #b9c2d0; font-weight: 600; }
+
+  pre.json {
+    margin: 0; font-family: var(--mono); font-size: 11px; line-height: 1.55;
+    color: #b9c2d0; white-space: pre-wrap; word-break: break-all;
+  }
+  pre.json .k { color: #7aa2f7; }
+  pre.json .s { color: #9ece6a; }
+  pre.json .n { color: #e0af68; }
+
+  .log { border-top: 1px solid var(--line); background: #171a21; max-height: 208px; overflow: auto; }
+  .log .row {
+    display: flex; gap: 8px; padding: 4px 12px; border-bottom: 1px solid #1f242c;
+    font-family: var(--mono); font-size: 11px; align-items: baseline;
+  }
+  .log .row:last-child { border-bottom: none; }
+  .log .seq { color: #5b6472; min-width: 24px; }
+  .log .ev { color: var(--accent); min-width: 132px; }
+  .log .detail { color: #a8b1c1; flex: 1; }
+  .log .row.bad .ev { color: var(--red); }
+  .log .row.good .ev { color: var(--green); }
+  .log .row.warn .ev { color: var(--amber); }
+
+  .footer { border-top: 1px solid var(--line); background: #191d24; }
+  .scenario { display: flex; align-items: center; gap: 10px; padding: 8px 14px; flex-wrap: wrap; }
+  .scenario .step { font-family: var(--mono); color: var(--dim); font-size: 11.5px; }
+  .scenario .title { font-weight: 600; }
+  .scenario .expect { color: var(--dim); font-size: 12px; }
+  .scenario .expect b { color: #cbd5e1; }
+  .callout {
+    padding: 7px 14px; border-top: 1px solid var(--line); background: #14171d;
+    font-size: 12px; color: #b9c2d0; min-height: 34px;
+  }
+  .callout b { color: #fff; }
+
+  .row-flex { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .swatches { display: flex; gap: 12px; font-family: var(--mono); font-size: 11px; color: var(--dim); }
+  .swatches i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  input[type=range] { width: 130px; accent-color: var(--accent); }
+  .slider-row { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11.5px; color: var(--dim); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>A3 地址模型演示</h1>
+  <div class="sub">坐标不是地址 —— 同一个目标在页面变化后，裸数值与「值 + 适用域」的差别</div>
+  <div class="grow"></div>
+  <button class="btn primary" id="play">▶ 按剧本演示（8 步）</button>
+  <button class="btn" id="nextStep">下一步</button>
+  <button class="btn" id="reset">重置</button>
+</header>
+
+<main>
+  <!-- ============ 左：模拟浏览器页面 ============ -->
+  <section class="stage">
+    <div class="chrome">
+      <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+      <div class="url">file:///docs/design/a3-address-model-demo.html</div>
+      <span class="badge" id="chromeBadge">zoom 100%</span>
+    </div>
+    <div class="viewport-wrap">
+      <div class="viewport" id="viewport">
+        <div class="page-scaler" id="pageScaler">
+        <div class="page" id="page">
+          <p style="font-family:var(--mono);font-size:11px;color:#666;margin:0 0 10px">
+            演示页面（真实 DOM：表单 / 两层 iframe / Shadow DOM / canvas 表面）
+          </p>
+
+          <div id="login-card"
+               style="border:1px solid #ddd;border-radius:8px;padding:12px 14px;max-width:340px;margin-bottom:16px">
+            <div style="font-weight:600;margin-bottom:8px">登录</div>
+            <label style="display:block;font-size:12px;color:#555;margin-bottom:4px">用户名</label>
+            <input id="login-user" style="width:100%;padding:6px 8px;border:1px solid #ccc;border-radius:5px;margin-bottom:8px">
+            <label style="display:block;font-size:12px;color:#555;margin-bottom:4px">密码</label>
+            <input id="login-pass" type="password" style="width:100%;padding:6px 8px;border:1px solid #ccc;border-radius:5px;margin-bottom:10px">
+            <button id="login-btn"
+                    style="padding:6px 16px;border:1px solid #2b6cb0;background:#3182ce;color:#fff;border-radius:5px;cursor:pointer">
+              登录
+            </button>
+            <span style="font-size:11px;color:#999;margin-left:8px">← 剧本目标 ①</span>
+          </div>
+
+          <div id="list" style="border-top:1px solid #eee;padding-top:8px;margin-bottom:16px"></div>
+
+          <div style="font-weight:600;margin:6px 0 6px">iframe（跨帧坐标）</div>
+          <div id="frame-a-host"></div>
+
+          <div style="font-weight:600;margin:16px 0 8px">canvas 表面（模拟 Flash / Ruffle 画面）</div>
+          <canvas id="flash-surface" width="440" height="150"
+                  style="border:1px solid #ddd;border-radius:6px;display:block;background:#0b1020"></canvas>
+          <div style="font-size:11px;color:#999;margin-top:4px" id="surfaceNote">surfaceId = s1</div>
+
+          <div style="font-weight:600;margin:20px 0 8px">隐形目标实验室（第 8 步：看不见能不能点）</div>
+          <div id="lab"
+               style="border:1px solid #ddd;border-radius:6px;padding:10px;font-size:12px;color:#333;position:relative"></div>
+          <div style="font-size:11px;color:#999;margin-top:6px" id="labNote">
+            每个格子里都有一个真实的 button，只是各自被做了手脚。
+          </div>
+        </div>
+        </div>
+      </div>
+      <div class="overlay-layer" id="overlays"></div>
+    </div>
+  </section>
+
+  <!-- ============ 右：检查器 ============ -->
+  <aside class="inspector">
+    <div class="tabs">
+      <div class="tab on" data-pane="pane-ref">地址</div>
+      <div class="tab" data-pane="pane-coord">坐标（7 个空间）</div>
+      <div class="tab" data-pane="pane-valid">有效性</div>
+      <div class="tab" data-pane="pane-map">Page Map</div>
+      <div class="tab" data-pane="pane-oper">操作性</div>
+    </div>
+    <div class="panes">
+
+      <!-- 地址 -->
+      <div class="pane on" id="pane-ref">
+        <div class="card">
+          <h3>选中的目标 <span class="hint" id="refHint">尚未选中</span></h3>
+          <div class="body">
+            <div class="row-flex" style="margin-bottom:8px">
+              <span class="pill info" id="refKind">—</span>
+              <span class="dim" style="font-size:11.5px" id="refPath">点击页面里的元素，或按剧本演示</span>
+            </div>
+            <pre class="json" id="refJson">（空）</pre>
+          </div>
+        </div>
+        <div class="card">
+          <h3>代际 <span class="hint">任何变化都要能回答「哪一代」</span></h3>
+          <div class="body">
+            <div class="gen">
+              <div class="g" data-gen="bindingId"><div class="k">binding</div><div class="v" id="gen-bindingId">1</div></div>
+              <div class="g" data-gen="navigationId"><div class="k">navigation</div><div class="v" id="gen-navigationId">1</div></div>
+              <div class="g" data-gen="spatialGeneration"><div class="k">spatial</div><div class="v" id="gen-spatialGeneration">0</div></div>
+              <div class="g" data-gen="captureId"><div class="k">capture</div><div class="v" id="gen-captureId">1</div></div>
+              <div class="g" data-gen="transformVersion"><div class="k">transform</div><div class="v" id="gen-transformVersion">1</div></div>
+              <div class="g" data-gen="observationId"><div class="k">observation</div><div class="v" id="gen-observationId" style="font-size:12px">obs-1</div></div>
+            </div>
+            <div class="note">最近变化：<b id="lastChange">初始化</b></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 坐标 -->
+      <div class="pane" id="pane-coord">
+        <div class="card">
+          <h3>同一个目标，在 7 个空间里 <span class="hint">没有「一个坐标」，只有「某个空间里的坐标」</span></h3>
+          <div class="body" style="padding:4px 6px">
+            <table id="coordTable">
+              <thead><tr><th>空间</th><th>x, y</th><th>宽 × 高</th><th>适用域</th></tr></thead>
+              <tbody><tr><td colspan="4" class="dim">尚未选中</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3>往返换算与容差 <span class="hint">屏幕 → 视图 → 截图 → 顶层 → 元素</span></h3>
+          <div class="body">
+            <div class="slider-row">
+              容差阈值
+              <input type="range" id="tol" min="0.25" max="3" step="0.25" value="1">
+              <span id="tolVal">1.0</span> CSS px
+            </div>
+            <div style="margin-top:8px" id="roundTrip"></div>
+            <div class="note">
+              误差来自链路里每一次取整（截图是整数像素、DIP 取整、DPR 取整）。
+              <b>容差不是拍脑袋的经验值，它必须 ≥ 链路深度 × 取整粒度 / 缩放</b>。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 有效性 -->
+      <div class="pane" id="pane-valid">
+        <div class="card">
+          <h3>地址有效性 <span class="hint">必须给原因码，不能只说「找不到」</span></h3>
+          <div class="body">
+            <div class="verdict">
+              <span class="pill" id="validPill">—</span>
+              <span id="validText" style="font-size:12px;color:var(--dim)">尚未选中</span>
+            </div>
+            <div class="note" id="validNote"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>缓存几何的有效期 <span class="hint">地址活着，不代表坐标还活着</span></h3>
+          <div class="body">
+            <table>
+              <tbody>
+                <tr><td>地址（locator）</td><td class="num" id="geoAddr">—</td></tr>
+                <tr><td>缓存几何（rect）</td><td class="num" id="geoRect">—</td></tr>
+              </tbody>
+            </table>
+            <div class="note">
+              这就是「值 + 适用域」：同一个 rect，<b>适用域里的 spatial 代际变了，值就必须作废</b>，
+              但地址还能重新解析。
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>失效原因码表</h3>
+          <div class="body" style="padding:4px 6px">
+            <table>
+              <tbody>
+                <tr><td>binding-stale</td><td class="dim">WebContents 绑定换了（崩溃恢复 / 休眠唤醒 / 引擎切换）</td></tr>
+                <tr><td>navigation-stale</td><td class="dim">主文档导航代际变了</td></tr>
+                <tr><td>spatial-stale</td><td class="dim">滚动 / 缩放 / resize —— 页面没换，几何变了</td></tr>
+                <tr><td>capture-stale</td><td class="dim">截图过期（视觉目标绑的是某一张图）</td></tr>
+                <tr><td>transform-stale</td><td class="dim">坐标变换代际变了（缩放 / DPR 变）</td></tr>
+                <tr><td>surface-rebuilt</td><td class="dim">表面重建（PPAPI ↔ Ruffle 切换、canvas 重建）</td></tr>
+                <tr><td>target-gone</td><td class="dim">真的没了（元素被移除、frame 卸载）</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Page map -->
+      <div class="pane" id="pane-map">
+        <div class="card">
+          <h3>Page Map（本次观察）<span class="hint" id="mapHint"></span></h3>
+          <div class="body" style="padding:4px 6px">
+            <table>
+              <thead><tr><th>短 ID</th><th>frame 链</th><th>定位配方</th><th>标签</th></tr></thead>
+              <tbody id="mapBody"><tr><td colspan="4" class="dim">点击「重新观察」</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="note" style="padding:0 4px">
+          短 ID（targetId）只属于这一次 observation；能跨观察活下来的是右侧那列<b>定位配方</b>，
+          它才是地址。这就是为什么「记录元素序号」和「记录地址」不是一回事。
+        </div>
+      </div>
+
+      <!-- 操作性 -->
+      <div class="pane" id="pane-oper">
+        <div class="card">
+          <h3>同一个按钮，三条通道 <span class="hint">看不见 ≠ 不能点</span></h3>
+          <div class="body" style="padding:4px 6px">
+            <table>
+              <thead><tr><th>目标</th><th>布局盒</th><th>命中测试</th><th>DOM click</th></tr></thead>
+              <tbody id="operBody"><tr><td colspan="4" class="dim">点「跑一遍」</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3>结论</h3>
+          <div class="body">
+            <div class="note" style="margin-top:0">
+              <b>DOM 通道</b>（<code>el.click()</code> / <code>dispatchEvent</code>）绕过布局、滚动、遮挡、
+              命中测试 —— 只要节点在文档里就能触发处理函数。<br>
+              <b>坐标通道</b>（<code>sendInputEvent</code> / CDP <code>Input.*</code>）必须先命中：
+              要有布局盒、要在可视区内、没被挡住、<code>pointer-events</code> 不是 <code>none</code>。<br>
+              两条通道覆盖的目标集合<b>不一样</b>，所以「找到它」和「点得到它」必须是两件事。
+            </div>
+            <div class="row-flex" style="margin-top:8px">
+              <button class="btn" id="runOper">跑一遍</button>
+              <span class="dim" style="font-size:11.5px" id="operSummary"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<footer class="footer">
+  <div class="scenario">
+    <span class="step" id="stepNo">剧本未开始</span>
+    <span class="title" id="stepTitle">点右上角「按剧本演示」</span>
+    <span class="expect" id="stepExpect"></span>
+  </div>
+  <div class="callout" id="callout">
+    想先自己玩：直接点页面里的元素 → 看右侧「地址 / 坐标 / 有效性」三个标签页。
+  </div>
+  <div class="log" id="log"></div>
+</footer>
+
+<script>
+'use strict';
+
+/* =====================================================================
+ * A3 地址模型演示
+ *
+ * 演示的核心命题（每一处都能在屏幕上看出来）：
+ *   1. 坐标是「一次测量」，必须有适用域；裸数值在页面变化后会静默漂移。
+ *   2. 地址是「一次解析」，locator 活在 document 里，可跨观察/跨滚动重解析。
+ *   3. 视觉目标绑 capture + transform + spatial 代际 → 变化即失效，且给原因码。
+ *   4. 同一元素在不同空间里有不同的数，换算必须显式，误差来自取整累积。
+ *
+ * 真实 vs 模拟：
+ *   真实——元素 rect、滚动、iframe 嵌套、Shadow DOM、命中测试（elementFromPoint）都由浏览器算。
+ *   模拟——截图语义（captureId）、Chromium 的 DIP 取整、代际推进、surface 重建。
+ * ===================================================================== */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const WINDOW_ORIGIN = { x: 120, y: 80 };   // 模拟「窗口在屏幕上的位置」
+const VIEW_ORIGIN = { x: 0, y: 0 };        // 模拟「页面视图在窗口客户区里的原点」
+
+const state = {
+  zoom: 1,
+  dpr: 1,
+  bindingId: 1,
+  navigationId: 1,
+  spatialGeneration: 0,
+  captureId: 1,
+  transformVersion: 1,
+  observationId: 'obs-1',
+  obsSeq: 1,
+  targetSeq: 0,
+  lastChange: '初始化',
+  targets: new Map(),      // targetId -> target
+  elementIndex: new Map(), // Element -> targetId
+  surfaces: new Map(),     // surfaceId -> { element, captureId }
+  selection: null,         // { ref, targetId, snapshot }
+  naked: null,             // { x, y, w, h, space:'capture', label }
+  logSeq: 0,
+  tolerance: 1,
+  bumped: new Set(),
+};
+
+/* ---------------------------------------------------------------- 帧结构 */
+
+const frames = [];  // [root, frameA, frameB]
+
+function makeFrame(parent, hostEl, id, label, height) {
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('data-frame-id', id);
+  iframe.style.cssText =
+    'width:100%;border:1px solid #ccc;border-radius:6px;display:block;background:#fff;' +
+    'height:' + height + 'px';
+  hostEl.appendChild(iframe);
+  const frame = {
+    id, label, iframe, parent,
+    doc: iframe.contentDocument,
+    scrollX: 0, scrollY: 0,
+  };
+  frame.doc.open();
+  frame.doc.write('<!doctype html><meta charset="utf-8"><body style="margin:0;padding:12px;font:13px system-ui"></body>');
+  frame.doc.close();
+  frames.push(frame);
+  return frame;
+}
+
+const rootFrame = { id: 'root', label: '顶层文档', iframe: null, parent: null, doc: document, scrollX: 0, scrollY: 0 };
+frames.push(rootFrame);
+
+const vp = $('#viewport');
+const page = $('#page');
+const pageScaler = $('#pageScaler');
+const overlays = $('#overlays');
+
+/* 列表：给滚动制造内容 */
+(function buildList() {
+  const list = $('#list');
+  let html = '';
+  for (let i = 1; i <= 14; i++) {
+    html += '<div class="row" style="padding:7px 4px;border-bottom:1px solid #f0f0f0;font-size:12.5px;color:#333">' +
+      '列表第 ' + i + ' 项 —— 用来说明「滚动之后同一个屏幕位置换了内容」</div>';
+  }
+  list.innerHTML = html;
+})();
+
+/* 帧 A（可滚动，用于「iframe 祖先滚动」）*/
+const frameA = makeFrame(rootFrame, $('#frame-a-host'), 'frame-a', 'iframe A', 300);
+frameA.doc.body.innerHTML =
+  '<div style="font:13px system-ui;color:#333">' +
+  '  <div style="font-weight:600;margin-bottom:6px">iframe A（自己的滚动条）</div>' +
+  '  <div style="height:26px;color:#888;font-size:12px">往下滚这段，frame B 里的元素坐标会变</div>' +
+  '  <div style="height:120px"></div>' +
+  '  <div style="font-weight:600;margin:6px 0">iframe B（嵌套第二层）</div>' +
+  '  <div id="frame-b-host-in-a"></div>' +
+  '  <div style="height:260px"></div>' +
+  '</div>';
+
+const frameB = makeFrame(frameA, frameA.doc.getElementById('frame-b-host-in-a'), 'frame-b', 'iframe B', 130);
+frameB.doc.body.innerHTML =
+  '<div style="font:13px system-ui;color:#333">' +
+  '  <div style="font-size:12px;color:#888;margin-bottom:6px">Shadow DOM host</div>' +
+  '  <div id="shadow-host"></div>' +
+  '</div>';
+
+const shadowHost = frameB.doc.getElementById('shadow-host');
+const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+shadowRoot.innerHTML =
+  '<button id="vm-ok" style="padding:6px 14px;border:1px solid #2f855a;background:#38a169;' +
+  'color:#fff;border-radius:5px;cursor:pointer;font:13px system-ui">VM 内的按钮</button>' +
+  '<span style="font-size:11px;color:#999;margin-left:6px">← 剧本目标 ②（两层 frame + shadow）</span>';
+
+/* canvas 表面 */
+let surfaceSeq = 1;
+function drawSurface(canvas, gen) {
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#0b1020';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = '#26304d';
+  for (let x = 0; x < canvas.width; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+  }
+  for (let y = 0; y < canvas.height; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+  }
+  ctx.fillStyle = '#7aa2f7';
+  ctx.font = '600 15px system-ui';
+  ctx.fillText('模拟 Flash 画面（surface ' + gen + '）', 18, 34);
+  ctx.fillStyle = '#4a5570';
+  ctx.font = '12px ui-monospace, monospace';
+  ctx.fillText('这个画面里的内容没有 DOM，只能靠视觉定位', 18, 56);
+  ctx.fillText('坐标落在 surface 局部坐标系里', 18, 74);
+}
+let surfaceEl = $('#flash-surface');
+drawSurface(surfaceEl, 's1');
+state.surfaces.set('s1', { element: surfaceEl, captureId: state.captureId });
+
+/* ---------------------------------------------------------------- 观察 */
+
+function describeEl(el) {
+  const tag = el.tagName.toLowerCase();
+  const id = el.id ? '#' + el.id : '';
+  const text = (el.textContent || '').trim().slice(0, 14);
+  return tag + id + (text && tag !== 'input' && tag !== 'canvas' && tag !== 'iframe' ? ' · ' + text : '');
+}
+
+function frameDepth(frame) {
+  let d = 0, f = frame;
+  while (f && f.parent) { d++; f = f.parent; }
+  return d;
+}
+
+function frameChain(frame) {
+  const chain = [];
+  let f = frame;
+  while (f && f.parent) { chain.unshift(f.id); f = f.parent; }
+  return chain;
+}
+
+/** 元素在本帧里的定位配方（这是「地址」的可序列化部分）*/
+function locatorFor(el, frame) {
+  // 在 shadow root 里？
+  let node = el;
+  let shadowHostEl = null;
+  while (node && node !== frame.doc) {
+    const rootNode = node.getRootNode && node.getRootNode();
+    if (rootNode && rootNode.host) { shadowHostEl = rootNode.host; break; }
+    node = node.parentNode;
+  }
+  if (shadowHostEl) {
+    const hostSel = '#' + shadowHostEl.id;
+    const inner = el.id ? '#' + el.id : el.tagName.toLowerCase();
+    return { kind: 'shadow-css', host: hostSel, value: inner };
+  }
+  return { kind: 'css', value: el.id ? '#' + el.id : el.tagName.toLowerCase() };
+}
+
+function resolveLocator(locator, frame) {
+  try {
+    if (!frame || !frame.doc || !frame.doc.body) return null;
+    if (locator.kind === 'css') {
+      const el = frame.doc.querySelector(locator.value);
+      if (el && el.tagName === 'IFRAME') return null;
+      return el;
+    }
+    if (locator.kind === 'shadow-css') {
+      const host = frame.doc.querySelector(locator.host);
+      if (!host || !host.shadowRoot) return null;
+      return host.shadowRoot.querySelector(locator.value);
+    }
+  } catch (e) { /* 跨源或已卸载 */ }
+  return null;
+}
+
+function observe() {
+  state.obsSeq += 1;
+  state.observationId = 'obs-' + state.obsSeq;
+  state.targets.clear();
+  state.elementIndex.clear();
+  let n = state.targetSeq;
+  const collect = (root, frame) => {
+    const nodes = root.querySelectorAll
+      ? root.querySelectorAll('a,button,input,canvas,[role="button"]')
+      : [];
+    for (const el of nodes) {
+      if (el.tagName === 'IFRAME') continue;
+      const targetId = 't' + (++n);
+      const target = {
+        targetId,
+        frameId: frame.id,
+        frame,
+        element: el,
+        label: describeEl(el),
+        locator: locatorFor(el, frame),
+        depth: frameDepth(frame),
+        isSurface: el.tagName === 'CANVAS',
+        surfaceId: el.tagName === 'CANVAS' ? 's' + surfaceSeq : undefined,
+      };
+      state.targets.set(targetId, target);
+      state.elementIndex.set(el, targetId);
+    }
+    for (const el of root.querySelectorAll ? root.querySelectorAll('*') : []) {
+      if (el.shadowRoot) collect(el.shadowRoot, frame);
+    }
+  };
+  const walk = (frame) => {
+    collect(frame.doc, frame);
+    for (const f of frames) if (f.parent === frame) walk(f);
+  };
+  walk(rootFrame);
+  state.targetSeq = n;   // 短 ID 全局单调递增：每次观察都发新 ID，不复用
+  renderMap();
+  return state.targets;
+}
+
+/* ---------------------------------------------------------------- 坐标测量 */
+/*
+ * 这里踩到的坑值得单独写下来（就是 A3 要解决的问题本身）：
+ *   getBoundingClientRect() 给的是「窗口客户区」坐标，不是页面文档坐标。
+ *   根文档里的元素，其 rect 还包含 #viewport 这个滚动容器自身在窗口里的偏移；
+ *   而 iframe 里的元素，其 rect 是相对该 iframe 自己的视口。
+ *   两者混着用，就会得到「红框比目标低 145px」这种看起来对、其实错的数。
+ *
+ * 四个空间，转一次就要显式写一次：
+ *   W 窗口客户区  ← getBoundingClientRect 的原始空间
+ *   D 根文档      ← D = (W - vpRect) / zoom + scroll
+ *   V 视口        ← V = D - scroll（截图就是 V）
+ *   F 帧内视口    ← iframe 里的元素的原始空间
+ */
+
+function vpRectNow() { return vp.getBoundingClientRect(); }
+
+/** 按栅格取整（模拟整数 DIP / 整数像素）*/
+function roundTo(v, grid) { return Math.round(v / grid) * grid; }
+
+function scrollOf(frame) {
+  // 根文档的滚动容器是 #viewport 这个 div，不是 window。
+  // document.scrollingElement 给的是 window 的滚动量（这里恒为 0），不能直接用 ——
+  // 这正是「同一个量有两个来源，取错一个就整体偏移」的实例。
+  if (frame === rootFrame) return { x: vp.scrollLeft, y: vp.scrollTop };
+  const s = frame.doc.scrollingElement || frame.doc.documentElement;
+  return { x: s ? s.scrollLeft : 0, y: s ? s.scrollTop : 0 };
+}
+
+/** 元素在其所在帧视口里的坐标（往返校验要复现的就是这个）
+ *  注意：根文档里的 getBoundingClientRect 是窗口坐标，必须先减掉视口容器偏移并除回 zoom；
+ *  iframe 里的元素则是「父帧视口」坐标，无需变换 —— 这两者不是同一个空间。 */
+function frameLocalRect(el, frame) {
+  const r = el.getBoundingClientRect();
+  if (frame === rootFrame) {
+    const box = vpRectNow();
+    const z = state.zoom;
+    return { x: (r.left - box.left) / z, y: (r.top - box.top) / z, w: r.width / z, h: r.height / z };
+  }
+  return { x: r.left, y: r.top, w: r.width, h: r.height };
+}
+
+/**
+ * 帧内容原点（0,0）在根文档里的绝对坐标；根文档为 (0,0)。
+ * 一切都建立在这个绝对原点上：有了它，任意帧内坐标都只差一次加法，
+ * 不再需要「逐层累加、每层都可能漏一个边框」的写法。
+ */
+function frameOriginInRootDoc(frame, depth) {
+  if (!frame || frame === rootFrame) return { x: 0, y: 0 };
+  if ((depth || 0) > 8) return { x: 0, y: 0 };
+  // 宿主 iframe 在父帧视口里的位置
+  const hostLocal = frameLocalRect(frame.iframe, frame.parent);
+  const hostRoot = frameLocalToRootDoc(hostLocal, frame.parent, (depth || 0) + 1);
+  return {
+    x: hostRoot.x + frame.iframe.clientLeft,
+    y: hostRoot.y + frame.iframe.clientTop,
+  };
+}
+
+/** 帧内视口坐标 → 根文档坐标 */
+function frameLocalToRootDoc(p, frame, depth) {
+  const s = scrollOf(frame);
+  const o = frameOriginInRootDoc(frame, depth);
+  return { x: o.x + p.x + s.x, y: o.y + p.y + s.y };
+}
+
+/** 元素的 rect（帧内视口坐标）→ 根文档坐标 + 换算链路 */
+function chainToRootDoc(local, frame) {
+  const topDoc = frameLocalToRootDoc(local, frame);
+  const hops = [];
+  let f = frame;
+  while (f && f.parent) {
+    hops.push({
+      frame: f.id,
+      origin: frameOriginInRootDoc(f),
+      scroll: scrollOf(f),
+    });
+    f = f.parent;
+  }
+  return { rect: { x: topDoc.x, y: topDoc.y, w: local.w, h: local.h }, hops };
+}
+
+function measure(target) {
+  const el = target.element;
+  const frame = target.frame;
+  if (!el || !el.getBoundingClientRect) return null;
+  const local = frameLocalRect(el, frame);
+  if (local.w === 0 && local.h === 0) return null;
+
+  const rootScroll = { x: vp.scrollLeft, y: vp.scrollTop };
+  const { rect: topDoc, hops } = chainToRootDoc(local, frame);
+
+  // 视口 / 截图空间 = 文档坐标 - 滚动
+  const capture = { x: topDoc.x - rootScroll.x, y: topDoc.y - rootScroll.y, w: topDoc.w, h: topDoc.h };
+
+  // 页面视图 DIP：CSS → DIP 乘 zoom，并按整数 DIP 取整（Chromium 的视图边界是整数 DIP）
+  const viewDipRaw = {
+    x: capture.x * state.zoom, y: capture.y * state.zoom,
+    w: capture.w * state.zoom, h: capture.h * state.zoom,
+  };
+  const viewDip = {
+    x: roundTo(viewDipRaw.x, 1), y: roundTo(viewDipRaw.y, 1),
+    w: roundTo(viewDipRaw.w, 1), h: roundTo(viewDipRaw.h, 1),
+  };
+  const clientRect = { x: viewDip.x + VIEW_ORIGIN.x, y: viewDip.y + VIEW_ORIGIN.y, w: viewDip.w, h: viewDip.h };
+  const screen = { x: clientRect.x + WINDOW_ORIGIN.x, y: clientRect.y + WINDOW_ORIGIN.y, w: clientRect.w, h: clientRect.h };
+
+  const snapshot = {
+    elementCss: local,                                   // 所在帧视口坐标
+    frameDoc: { x: local.x + scrollOf(frame).x, y: local.y + scrollOf(frame).y, w: local.w, h: local.h },
+    topDoc,
+    capture,
+    viewDip,
+    viewDipRaw,
+    client: clientRect,
+    screen,
+    hops,
+    surface: target.isSurface
+      ? { surfaceId: target.surfaceId, normalized: { x: 0, y: 0 } }
+      : null,
+    // 适用域：这份快照属于哪一次测量
+    zoom: state.zoom,
+    scroll: { x: rootScroll.x, y: rootScroll.y },
+    frameScroll: scrollOf(frame),
+    dpr: state.dpr,
+    spatialGeneration: state.spatialGeneration,
+    bindingId: state.bindingId,
+    navigationId: state.navigationId,
+    captureId: state.captureId,
+    transformVersion: state.transformVersion,
+  };
+  return snapshot;
+}
+
+/* ---------------------------------------------------------------- 引用 */
+
+function selectTarget(target, opts = {}) {
+  const snap = measure(target);
+  if (!snap) { log('选中失败', '元素不可见（rect 为 0）', 'warn'); return; }
+  snap.frameRef = target.frame;
+  const base = {
+    tabId: 1,
+    bindingId: state.bindingId,
+    navigationId: state.navigationId,
+    frameId: target.frameId,
+    observationId: state.observationId,
+    targetId: target.targetId,
+    producedBy: opts.producedBy || 'human-ui',
+  };
+  let ref;
+  if (opts.domOnly) {
+    // 同一块画面也可以只用 DOM 地址寻址（不绑 surface / capture）
+    ref = Object.assign({}, base, { kind: 'dom' });
+  } else if (opts.visual && target.isSurface) {
+    ref = Object.assign({}, base, {
+      kind: 'visual',
+      surfaceId: target.surfaceId,
+      captureId: state.captureId,
+      transformVersion: state.transformVersion,
+      spatialGeneration: state.spatialGeneration,
+    });
+  } else if (target.isSurface) {
+    ref = Object.assign({}, base, { kind: 'surface', surfaceId: target.surfaceId });
+  } else {
+    ref = Object.assign({}, base, { kind: 'dom' });
+  }
+  ref.locator = target.locator;
+  ref.frameChain = frameChain(target.frame);
+
+  state.selection = { ref, targetId: target.targetId, snapshot: snap, target, label: target.label };
+
+  // 重新观察后短 ID 会变，这里同步到最新一次观察
+  state.observationId = state.observationId;
+  drawSelectionMark();
+  renderRef();
+  renderCoord();
+  renderValid();
+  log('① 选中目标', target.label + '  → ' + ref.kind + ' 引用，observation ' + ref.observationId, 'good');
+  return state.selection;
+}
+
+function resolveRef(ref) {
+  const frame = frames.find((f) => f.id === ref.frameId);
+  if (!frame) return null;
+  const el = resolveLocator(ref.locator, frame);
+  if (!el) return null;
+  if (el.tagName === 'CANVAS' && ref.surfaceId) {
+    const s = state.surfaces.get(ref.surfaceId);
+    if (!s || s.element !== el) {
+      // 元素还在，但已经是新的 surface 了
+      return { el, replacedSurface: true };
+    }
+  }
+  return { el };
+}
+
+function validate(ref) {
+  const codes = [];
+  const add = (code, why) => codes.push([code, why]);
+  if (ref.bindingId !== state.bindingId) {
+    add('binding-stale', 'WebContents 绑定已更换（第 ' + ref.bindingId + ' 代 → 第 ' + state.bindingId + ' 代）');
+  }
+  if (ref.navigationId !== state.navigationId) {
+    add('navigation-stale', '主文档导航代际已变（' + ref.navigationId + ' → ' + state.navigationId + '）');
+  }
+  if (ref.kind === 'visual' && ref.spatialGeneration !== state.spatialGeneration) {
+    add('spatial-stale', '滚动/缩放/resize 改变了几何（spatial ' + ref.spatialGeneration + ' → ' + state.spatialGeneration + '），视觉坐标不再指向原内容');
+  }
+  if (ref.kind === 'visual' && ref.captureId !== state.captureId) {
+    add('capture-stale', '截图已过期（capture ' + ref.captureId + ' → ' + state.captureId + '）');
+  }
+  if (ref.kind === 'visual' && ref.transformVersion !== state.transformVersion) {
+    add('transform-stale', '坐标变换代际已变（transform ' + ref.transformVersion + ' → ' + state.transformVersion + '）');
+  }
+  if (ref.surfaceId && !state.surfaces.get(ref.surfaceId)) {
+    add('surface-rebuilt', '表面 ' + ref.surfaceId + ' 已被重建（引擎切换 / canvas 重建）');
+  }
+  const r = resolveRef(ref);
+  if (!r) {
+    add('target-gone', '定位配方在当前文档里解析不到元素');
+  } else if (r.replacedSurface) {
+    add('surface-rebuilt', '元素还在，但 surface ' + ref.surfaceId + ' 已被替换成新的那一块');
+  }
+  if (codes.length === 0) {
+    return { ok: true, code: 'ok', why: '地址可解析；几何有效期为 spatial 第 ' + state.spatialGeneration + ' 代', all: [] };
+  }
+  // 越具体的失效越先报：target-gone > surface-rebuilt > capture/transform/spatial > navigation > binding
+  const order = ['target-gone', 'surface-rebuilt', 'capture-stale', 'transform-stale', 'spatial-stale', 'navigation-stale', 'binding-stale'];
+  codes.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+  return { ok: false, code: codes[0][0], why: codes[0][1], all: codes };
+}
+
+/* ---------------------------------------------------------------- 覆盖层 */
+
+/** 只清掉「即将重画的那一种」框 —— 早先的实现按 keep 清，会把别种框一起抹掉 */
+function clearMarks(cls) {
+  if (!cls) { $$('.mark', overlays).forEach((el) => el.remove()); return; }
+  $$('.mark.' + cls, overlays).forEach((el) => el.remove());
+}
+
+function place(space, rect, cls, label) {
+  const z = state.zoom;
+  let left, top2;
+  if (space === 'capture') {
+    // 截图空间：视口坐标，直接乘 zoom；不随滚动移动 —— 这正是漂移的来源
+    left = rect.x * z; top2 = rect.y * z;
+  } else if (space === 'topDoc') {
+    left = (rect.x - vp.scrollLeft) * z; top2 = (rect.y - vp.scrollTop) * z;
+  } else {
+    left = rect.x * z; top2 = rect.y * z;
+  }
+  const mark = document.createElement('div');
+  mark.className = 'mark ' + cls;
+  mark.dataset.space = space;
+  mark.style.left = left + 'px';
+  mark.style.top = top2 + 'px';
+  mark.style.width = Math.max(2, rect.w * z) + 'px';
+  mark.style.height = Math.max(2, rect.h * z) + 'px';
+  if (label) {
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = label;
+    mark.appendChild(tag);
+  }
+  overlays.appendChild(mark);
+  return mark;
+}
+
+/**
+ * 重新解析地址并重新测量。
+ * 「地址命中」的正确含义是：**现在**能解析到同一个元素并测出**现在**的几何，
+ * 而不是把选中那一刻的 topDoc 一直画下去 —— 缩放会重排、滚动会整体位移，
+ * 缓存几何一旦过期，框就会偏（实测：缩放 125% 后偏到一个字段下面，再滚动直接脱靶）。
+ */
+function freshSnapshotForCurrentTarget() {
+  const s = state.selection;
+  if (!s) return null;
+  const frame = frames.find((f) => f.id === (s.ref.frameId || 'root'));
+  if (!frame) return null;
+  const r = resolveRef(s.ref);
+  if (!r || !r.el || r.replacedSurface) return null;
+  return measure({
+    element: r.el,
+    frame,
+    isSurface: r.el.tagName === 'CANVAS',
+    surfaceId: s.ref.surfaceId,
+    frameId: s.ref.frameId,
+    locator: s.ref.locator,
+    label: s.label,
+  });
+}
+
+function drawSelectionMark() {
+  // 有效/失效是同一块「当前选中」指示，两种颜色都要先清，否则会层层叠加
+  clearMarks('green');
+  clearMarks('amber');
+  state.freshSnapshot = null;
+  if (!state.selection) return;
+  const verdict = validate(state.selection.ref);
+  const snap = state.selection.snapshot;
+
+  if (!verdict.ok) {
+    // 失效：画出它「当年」的那组坐标，并标出原因码 —— 不重测，重测就等于假装没失效
+    place('capture', snap.capture, 'amber', verdict.code);
+    return;
+  }
+
+  if (state.selection.ref.kind === 'visual') {
+    // 视觉引用：坐标就是「那张图上的那个点」，只要没失效就按原样画，绝不重测
+    place('capture', snap.capture, 'green', '视觉坐标有效');
+    return;
+  }
+
+  // DOM / surface 地址：重新解析 + 重新测量后再画
+  const fresh = freshSnapshotForCurrentTarget();
+  if (!fresh) {
+    place('capture', snap.capture, 'amber', 'target-gone');
+    return;
+  }
+  state.freshSnapshot = fresh;
+  // 目标滚出可视区时，框会落在视口外 —— 这不是偏移，必须说清楚，否则看起来像 bug。
+  // 判据取「框中心」：那才是点击真正落下去的点。
+  const cx = fresh.capture.x + fresh.capture.w / 2;
+  const cy = fresh.capture.y + fresh.capture.h / 2;
+  const off = cx < 0 || cx > vp.clientWidth || cy < 0 || cy > vp.clientHeight;
+  state.selectionOffscreen = off;
+  place('topDoc', fresh.topDoc, 'green', off ? '地址命中（目标在可视区外）' : '地址命中');
+}
+
+/** 缓存几何是否还成立（缩放会重排，所以 transform 也要算）*/
+function geometryStale(snap) {
+  return snap.spatialGeneration !== state.spatialGeneration
+    || snap.transformVersion !== state.transformVersion
+    || snap.zoom !== state.zoom;
+}
+
+function drawNaked() {
+  clearMarks('red');
+  if (!state.naked) return;
+  place('capture', state.naked, 'red', '裸坐标（截图空间）');
+}
+
+/* ---------------------------------------------------------------- 隐形目标实验室 */
+
+/**
+ * 一个按钮被「做手脚」的方式有很多种，它们让不同的东西失效：
+ *   display:none        布局盒没了 → 坐标通道废；节点还在 → DOM 通道照常
+ *   visibility:hidden   布局盒还在（占位），但不参与命中 → 坐标通道废
+ *   opacity:0           完全隐形，但照常参与命中 → 坐标通道**能打中**
+ *   pointer-events:none 命中测试直接跳过它 → 坐标通道废
+ *   0×0 尺寸            没有可命中的面积 → 坐标通道废
+ *   移出可视区          盒子存在但在视口外 → 坐标通道要先把滚进来
+ *   被遮罩盖住          命中返回的是遮罩 → 点下去打错元素
+ *   disabled            看得见、点得到，但事件不触发 → 两条通道都"到"了却"没用"
+ */
+const labCases = [
+  { id: 'display-none', name: 'display:none', css: 'display:none' },
+  { id: 'visibility', name: 'visibility:hidden', css: 'visibility:hidden' },
+  { id: 'opacity', name: 'opacity:0', css: 'opacity:0' },
+  { id: 'pointer-events', name: 'pointer-events:none', css: 'pointer-events:none' },
+  { id: 'zero-size', name: '0×0 尺寸', css: 'width:0;height:0;padding:0;border:0;overflow:hidden' },
+  { id: 'offscreen', name: '移出可视区', css: 'position:absolute;left:-4000px;top:0' },
+  { id: 'covered', name: '被遮罩盖住', css: '' },
+  { id: 'disabled', name: '可见但 disabled', css: '' },
+  { id: 'aria-hidden', name: 'aria-hidden=true', css: '' },
+];
+
+function buildLab() {
+  const host = $('#lab');
+  host.innerHTML = '';
+  for (const c of labCases) {
+    const cell = document.createElement('div');
+    cell.style.cssText = 'display:inline-block;vertical-align:top;margin:0 10px 10px 0;min-width:158px';
+    const title = document.createElement('div');
+    title.style.cssText = 'font-family:var(--mono);font-size:10.5px;color:#888;margin-bottom:4px';
+    title.textContent = c.name;
+    const box = document.createElement('div');
+    box.style.cssText = 'position:relative;min-height:34px;min-width:150px;border:1px dashed #e2e2e2;border-radius:4px;padding:4px';
+    const btn = document.createElement('button');
+    btn.id = 'lab-' + c.id;
+    btn.textContent = '点我';
+    btn.style.cssText = 'padding:5px 12px;border:1px solid #2b6cb0;background:#3182ce;color:#fff;' +
+      'border-radius:5px;cursor:pointer;font:12px system-ui';
+    if (c.css) btn.style.cssText += ';' + c.css;
+    if (c.id === 'disabled') btn.disabled = true;
+    if (c.id === 'aria-hidden') btn.setAttribute('aria-hidden', 'true');
+    btn.addEventListener('click', (ev) => {
+      const rec = state.labClicks || (state.labClicks = {});
+      rec[c.id] = { isTrusted: ev.isTrusted, t: Date.now() };
+    });
+    box.appendChild(btn);
+    if (c.id === 'covered') {
+      const cover = document.createElement('div');
+      cover.id = 'cover-' + c.id;
+      cover.style.cssText = 'position:absolute;inset:0;background:rgba(220,38,38,.16);' +
+        'border:1px solid #dc2626;border-radius:4px;display:flex;align-items:center;' +
+        'padding-left:8px;font:11px system-ui;color:#b91c1c';
+      cover.textContent = '遮罩（在按钮之上）';
+      box.appendChild(cover);
+    }
+    cell.appendChild(title);
+    cell.appendChild(box);
+    host.appendChild(cell);
+    c.el = btn;
+  }
+}
+
+/**
+ * 跑一遍矩阵。判据都是真实测量：
+ *   hasBox   —— getBoundingClientRect 有面积
+ *   hitTest  —— 从框中心做 elementFromPoint 深钻，返回的是不是它自己
+ *   domClick —— el.click() 后处理函数是否被调用（记录 isTrusted）
+ * 坐标通道能不能打中，由 hitTest + 是否在视口内共同决定（页面内无法发出可信输入，
+ * 真实可信输入由外部探针用鼠标事件验证）。
+ */
+function runOperabilityLab() {
+  state.labClicks = {};
+  const rows = [];
+  for (const c of labCases) {
+    const el = c.el;
+    const r = el.getBoundingClientRect();
+    const hasBox = r.width > 0 && r.height > 0;
+    let hit = null;
+    let hitSelf = false;
+    let inViewport = false;
+    if (hasBox) {
+      const box = vpRectNow();
+      const wx = r.left + r.width / 2;
+      const wy = r.top + r.height / 2;
+      inViewport = wx >= box.left && wx <= box.right && wy >= box.top && wy <= box.bottom;
+      const res = pickDeep((wx - box.left) / state.zoom, (wy - box.top) / state.zoom);
+      hit = res && res.el ? res.el : null;
+      hitSelf = hit === el;
+    }
+    // DOM 通道
+    state.labClicks[c.id] = undefined;
+    try { el.click(); } catch (e) { /* 忽略 */ }
+    const domFired = Boolean(state.labClicks[c.id]);
+    const trusted = domFired ? state.labClicks[c.id].isTrusted : null;
+
+    const coordReach = hasBox && inViewport && hitSelf;
+    rows.push({ name: c.name, hasBox, hitSelf, domFired, trusted, coordReach, inViewport, hitTag: hit ? (hit.id || hit.tagName) : null });
+  }
+  state.operRows = rows;
+  renderOperability();
+  const n = rows.length;
+  const coordOk = rows.filter((r) => r.coordReach).length;
+  const domOk = rows.filter((r) => r.domFired).length;
+  $('#operSummary').textContent = '坐标通道可达 ' + coordOk + '/' + n + '，DOM 通道触发 ' + domOk + '/' + n;
+  log('操作性矩阵', '坐标通道可达 ' + coordOk + '/' + n + '，DOM 通道触发 ' + domOk + '/' + n +
+    ' —— 两个集合不同', 'warn');
+  return rows;
+}
+
+function renderOperability() {
+  const rows = state.operRows;
+  const body = $('#operBody');
+  if (!rows) { body.innerHTML = '<tr><td colspan="4" class="dim">跑一遍</td></tr>'; return; }
+  body.innerHTML = rows.map((r) => {
+    const cell = (tone, text) => '<span class="pill ' + tone + '">' + text + '</span>';
+    let hitCell;
+    if (!r.hasBox) hitCell = cell('bad', '无盒，落不了点');
+    else if (r.hitSelf) hitCell = cell('ok', '命中自己');
+    else if (!r.inViewport) hitCell = cell('warn', '在视口外');
+    else hitCell = cell('bad', '命中 ' + (r.hitTag || '空白'));
+    const domCell = r.domFired
+      ? cell('bad', '触发（不可信）')
+      : cell('warn', '不触发');
+    return '<tr><td>' + r.name + '</td>' +
+      '<td>' + cell(r.hasBox ? 'ok' : 'bad', r.hasBox ? '有' : '无') + '</td>' +
+      '<td>' + hitCell + '</td>' +
+      '<td>' + domCell + '</td></tr>';
+  }).join('');
+}
+
+/** 元素在「它所在帧的文档坐标」里的位置 */
+function elementDocCoords(el, frame) {
+  const local = frameLocalRect(el, frame);
+  const s = scrollOf(frame);
+  return { x: local.x + s.x, y: local.y + s.y };
+}
+
+/**
+ * 从「根视口 CSS 坐标」往下钻，返回最深的命中元素。
+ * 全程在根文档坐标里走：每进一层 iframe，只减去该帧内容原点的绝对位置与该帧滚动。
+ */
+function pickDeep(x, y) {
+  const box = vpRectNow();
+  const R = { x: x + vp.scrollLeft, y: y + vp.scrollTop };   // 点的根文档坐标
+  let frame = rootFrame;
+  for (let guard = 0; guard < 6; guard++) {
+    const o = frameOriginInRootDoc(frame);
+    const s = scrollOf(frame);
+    const vx = R.x - o.x - s.x;          // → 该帧视口坐标
+    const vy = R.y - o.y - s.y;
+    // 根文档的 elementFromPoint 收「窗口客户区」坐标，子帧的收「子帧视口」坐标
+    const callX = frame === rootFrame ? box.left + vx * state.zoom : vx;
+    const callY = frame === rootFrame ? box.top + vy * state.zoom : vy;
+    let el = null;
+    try { el = frame.doc.elementFromPoint(callX, callY); } catch (e) { return { el: null, frame }; }
+    if (!el) return { el: null, frame };
+    // 穿透 shadow root（closed 的钻不进去 —— 这是 A3 必须记录的边界，不是 bug）
+    let host = el;
+    while (host && host.shadowRoot) {
+      const inner = host.shadowRoot.elementFromPoint(callX, callY);
+      if (!inner || inner === host) break;
+      host = inner;
+    }
+    el = host;
+    if (el && el.tagName === 'IFRAME') {
+      const child = frames.find((f) => f.iframe === el);
+      if (!child) return { el, frame };
+      frame = child;                      // R 不变，下一轮换成子帧的原点与滚动
+      continue;
+    }
+    return { el, frame };
+  }
+  return { el: null, frame };
+}
+
+function elementAtCapture(rect) {
+  // rect 是「根视口 CSS 坐标」。取中心点：点击落在框中心，判据也应当问同一个点。
+  return pickDeep(rect.x + rect.w / 2, rect.y + rect.h / 2);
+}
+
+/* ---------------------------------------------------------------- 渲染 */
+
+function fmt(n) { return (Math.round(n * 100) / 100).toFixed(2); }
+
+function renderRef() {
+  const s = state.selection;
+  if (!s) return;
+  const ref = s.ref;
+  $('#refKind').textContent = ref.kind;
+  $('#refKind').className = 'pill ' + (ref.kind === 'visual' ? 'warn' : 'info');
+  $('#refHint').textContent = s.label;
+  const chain = ref.frameChain.length ? ref.frameChain.join(' > ') : '顶层文档';
+  $('#refPath').textContent = chain + '  →  ' + fmtLocator(ref.locator);
+  $('#refJson').innerHTML = highlightJson(JSON.stringify({
+    kind: ref.kind,
+    tabId: ref.tabId,
+    bindingId: ref.bindingId,
+    navigationId: ref.navigationId,
+    frameId: ref.frameId,
+    observationId: ref.observationId,
+    targetId: ref.targetId,
+    producedBy: ref.producedBy,
+    surfaceId: ref.surfaceId,
+    captureId: ref.captureId,
+    transformVersion: ref.transformVersion,
+    spatialGeneration: ref.spatialGeneration,
+    locator: ref.locator,
+  }, null, 2));
+  renderGens();
+}
+
+function renderGens() {
+  $('#gen-bindingId').textContent = state.bindingId;
+  $('#gen-navigationId').textContent = state.navigationId;
+  $('#gen-spatialGeneration').textContent = state.spatialGeneration;
+  $('#gen-captureId').textContent = state.captureId;
+  $('#gen-transformVersion').textContent = state.transformVersion;
+  $('#gen-observationId').textContent = state.observationId;
+  $('#lastChange').textContent = state.lastChange;
+  $$('.g').forEach((g) => g.classList.toggle('bump', state.bumped.has(g.dataset.gen)));
+}
+
+function fmtLocator(l) {
+  if (!l) return '—';
+  if (l.kind === 'shadow-css') return l.host + ' ::shadow ' + l.value;
+  return l.value;
+}
+
+function highlightJson(text) {
+  return text
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/"([^"]+)":/g, '<span class="k">"$1"</span>:')
+    .replace(/: "([^"]*)"/g, ': <span class="s">"$1"</span>')
+    .replace(/: (\d+(?:\.\d+)?)/g, ': <span class="n">$1</span>');
+}
+
+function renderCoord() {
+  const s = state.selection;
+  const tbody = $('#coordTable tbody');
+  if (!s) return;
+  const sn = s.snapshot;
+  const rows = [
+    ['元素自身 CSS（本帧视口）', sn.elementCss, 'frame ' + (s.ref.frameId || 'root') + ' · spatial ' + sn.spatialGeneration],
+    ['frame 文档坐标', sn.frameDoc, '含本帧滚动 ' + fmt(scrollOfFrameId(s.ref.frameId))],
+    ['顶层文档坐标', sn.topDoc, '跨 ' + (sn.hops.length) + ' 层 frame 的换算结果'],
+    ['截图 / 视口坐标（CSS）', sn.capture, '⚠ 视觉与 OCR 输出的就是这个空间'],
+    ['页面视图 DIP', sn.viewDip, 'zoom ' + sn.zoom + ' · 已按整数 DIP 取整'],
+    ['窗口客户区', sn.client, '视图原点 ' + VIEW_ORIGIN.x + ',' + VIEW_ORIGIN.y],
+    ['屏幕', sn.screen, '窗口位置 ' + WINDOW_ORIGIN.x + ',' + WINDOW_ORIGIN.y],
+  ];
+  if (sn.surface) {
+    rows.push(['surface 局部（归一化 0..1）', { x: 0, y: 0, w: 0, h: 0 },
+      'surface ' + sn.surface.surfaceId + ' 的画面内点位需在 surface 内另行定位']);
+  }
+
+  // 缓存几何过期时，把「现在重新测量」的数并列出来 —— 这就是绿框该画的地方
+  const stale = geometryStale(sn);
+  const fresh = state.freshSnapshot;
+  if (stale && fresh) {
+    rows.push(['━━ 重新测量（现在）', { x: 0, y: 0, w: 0, h: 0 }, '上面是选中那一刻的旧值，下面是现在的真值']);
+    rows.push(['元素自身 CSS（现在）', fresh.elementCss, 'zoom ' + fresh.zoom]);
+    rows.push(['顶层文档坐标（现在）', fresh.topDoc, '重新解析 + 重新测量']);
+    rows.push(['截图 / 视口坐标（现在）', fresh.capture, '⚠ 与上面的旧值差 ' +
+      fmt(Math.hypot(fresh.capture.x - sn.capture.x, fresh.capture.y - sn.capture.y)) + ' px']);
+    rows.push(['屏幕（现在）', fresh.screen, '窗口位置 ' + WINDOW_ORIGIN.x + ',' + WINDOW_ORIGIN.y]);
+  }
+
+  tbody.innerHTML = rows.map((r) => {
+    const sep = r[0].startsWith('━━');
+    const style = sep ? ' style="color:var(--amber);border-top:1px solid var(--line)"' : '';
+    return '<tr' + style + '><td>' + r[0] + '</td>' +
+      '<td class="num">' + (sep ? '' : fmt(r[1].x) + ', ' + fmt(r[1].y)) + '</td>' +
+      '<td class="num">' + (sep ? '' : fmt(r[1].w) + ' × ' + fmt(r[1].h)) + '</td>' +
+      '<td class="dim" style="font-size:10.5px">' + r[2] + '</td></tr>';
+  }).join('');
+  renderRoundTrip();
+}
+
+function scrollOfFrameId(frameId) {
+  if (!frameId || frameId === 'root') return vp.scrollTop;
+  const f = frames.find((x) => x.id === frameId);
+  return f ? scrollOf(f).y : 0;
+}
+
+function renderRoundTrip() {
+  const s = state.selection;
+  const box = $('#roundTrip');
+  if (!s) { box.textContent = '尚未选中'; return; }
+  const snap = s.snapshot;
+  const z = snap.zoom;
+  const errTheory = Math.max(
+    Math.abs(snap.viewDipRaw.x / z - snap.capture.x),
+    Math.abs(snap.viewDipRaw.y / z - snap.capture.y)
+  );
+  const rt = (function () {
+    // 屏幕 → 视图（减窗口原点）→ 视口（除 zoom）→ 文档（加「快照当时」的滚动）
+    const view = { x: snap.screen.x - WINDOW_ORIGIN.x, y: snap.screen.y - WINDOW_ORIGIN.y };
+    const cap = { x: view.x / z, y: view.y / z };
+    const top = { x: cap.x + snap.scroll.x, y: cap.y + snap.scroll.y };
+    // 文档 → 元素所在帧视口。hops[0].origin 是「该帧内容原点在根文档里的绝对位置」，
+    // 只需减一次最内层的原点；逐层减会把祖先偏移重复扣掉。
+    // 根帧没有 hop，此时原点就是 (0,0)、滚动就是根文档的滚动 —— 同样要减。
+    const own = snap.hops.length > 0 ? snap.hops[0] : { origin: { x: 0, y: 0 }, scroll: snap.scroll };
+    const cur = { x: top.x - own.origin.x - own.scroll.x, y: top.y - own.origin.y - own.scroll.y };
+    const err = Math.max(Math.abs(cur.x - snap.elementCss.x), Math.abs(cur.y - snap.elementCss.y));
+    return { cur, err };
+  })();
+  const pass = rt.err <= state.tolerance;
+  box.innerHTML =
+    '<table><tbody>' +
+    '<tr><td>理论误差（无取整）</td><td class="num">' + fmt(errTheory) + ' px</td></tr>' +
+    '<tr><td>实测往返误差（屏幕 → 元素）</td><td class="num" style="color:' + (pass ? 'var(--green)' : 'var(--red)') + '">' + fmt(rt.err) + ' px</td></tr>' +
+    '<tr><td>判定</td><td class="num"><span class="pill ' + (pass ? 'ok' : 'bad') + '">' + (pass ? 'PASS' : 'FAIL') + '</span></td></tr>' +
+    '</tbody></table>';
+}
+
+function renderValid() {
+  const s = state.selection;
+  if (!s) return;
+  const v = validate(s.ref);
+  const pill = $('#validPill');
+  pill.textContent = v.ok ? 'VALID' : v.code;
+  pill.className = 'pill ' + (v.ok ? 'ok' : 'bad');
+  $('#validText').textContent = v.why;
+  const geoStale = geometryStale(s.snapshot);
+  $('#geoAddr').innerHTML = v.ok
+    ? '<span class="pill ok">可解析</span>'
+    : '<span class="pill bad">不可用</span>';
+  $('#geoRect').innerHTML = geoStale
+    ? '<span class="pill warn">已过期（spatial ' + s.snapshot.spatialGeneration + ' → ' + state.spatialGeneration +
+      '，zoom ' + s.snapshot.zoom + ' → ' + state.zoom + '）</span>'
+    : '<span class="pill ok">有效（spatial ' + s.snapshot.spatialGeneration + '，zoom ' + s.snapshot.zoom + '）</span>';
+  $('#validNote').textContent = v.ok
+    ? (state.selectionOffscreen
+        ? '地址有效、几何已重测，但目标当前在可视区外（滚出去不算失效）。'
+        : (geoStale
+            ? '地址活着、几何已过期：绿框是「重新解析 + 重新测量」的结果，坐标表下半部分是现在的真值。'
+            : '地址活着、几何也还新鲜 —— 两者必须分开判定。'))
+    : '失效是显式的：有原因码，不是「找不到」。';
+}
+
+function renderMap() {
+  const rows = [];
+  for (const t of state.targets.values()) {
+    rows.push('<tr><td>' + t.targetId + '</td><td class="dim">' +
+      (frameChain(t.frame).join(' > ') || 'root') + '</td><td>' +
+      fmtLocator(t.locator) + '</td><td class="dim">' + t.label + '</td></tr>');
+  }
+  $('#mapBody').innerHTML = rows.length ? rows.join('') : '<tr><td colspan="4" class="dim">空</td></tr>';
+  $('#mapHint').textContent = state.observationId + ' · ' + state.targets.size + ' 个候选';
+}
+
+function log(ev, detail, tone) {
+  state.logSeq += 1;
+  const row = document.createElement('div');
+  row.className = 'row' + (tone ? ' ' + tone : '');
+  row.innerHTML = '<span class="seq">' + state.logSeq + '</span>' +
+    '<span class="ev">' + ev + '</span>' +
+    '<span class="detail">' + detail + '</span>';
+  const box = $('#log');
+  box.appendChild(row);
+  box.scrollTop = box.scrollHeight;
+}
+
+function bump(field, reason) {
+  state[field] += 1;
+  state.lastChange = reason + '（' + field + ' → ' + state[field] + '）';
+  state.bumped.add(field);
+  setTimeout(() => state.bumped.delete(field), 1600);
+}
+
+/* ---------------------------------------------------------------- 页面变化 */
+
+/** 任何几何变化（滚动/缩放/resize）都推进 spatial 代际，并重绘判定 */
+let lastSpatialBump = 0;
+let suppressSpatial = false;
+function noteSpatial(reason, force) {
+  if (suppressSpatial) return;
+  const now = Date.now();
+  if (!force && now - lastSpatialBump < 150) return;
+  lastSpatialBump = now;
+  bump('spatialGeneration', reason);
+  log('spatial +1', reason + ' → 裸坐标与视觉引用过期；DOM 地址不受影响', 'warn');
+  afterChange();
+}
+
+// 滚动是几何变化的唯一来源之一：这里统一接管，避免「滚动不推进代际」的漏洞
+vp.addEventListener('scroll', () => noteSpatial('页面滚动', false));
+frameA.doc.addEventListener('scroll', () => noteSpatial('iframe A 内部滚动', false), true);
+
+function scrollBy(px) {
+  vp.scrollTop = Math.max(0, vp.scrollTop + px);
+  noteSpatial('页面滚动 ' + px + 'px', true);
+}
+
+/** 把任意元素滚进视口。
+ *  不能用 offsetTop：offsetParent 受 .page 的 transform 影响，算出来的不是滚动容器里的位置。
+ *  必须走「窗口坐标 → 文档坐标」这条和测量一致的换算。 */
+function scrollToEl(el, margin) {
+  if (!el) return;
+  const box = vpRectNow();
+  const r = el.getBoundingClientRect();
+  const docY = (r.top - box.top) / state.zoom + vp.scrollTop;
+  const max = Math.max(0, vp.scrollHeight - vp.clientHeight);
+  const target = Math.min(Math.max(0, docY - (margin == null ? 80 : margin)), max);
+  if (Math.abs(vp.scrollTop - target) < 2) return;
+  suppressSpatial = true;
+  vp.scrollTop = target;
+  suppressSpatial = false;
+  noteSpatial('滚动到目标可见处', true);
+}
+
+/** 把目标滚到可见处 —— 这一步本身就会推进 spatial 代际，所以必须发生在「测量之前」 */
+function reveal(target, margin) {
+  if (!target) return;
+  const snap = measure(target);
+  if (!snap) return;
+  const desired = Math.max(0, snap.topDoc.y - (margin == null ? 70 : margin));
+  if (Math.abs(vp.scrollTop - desired) < 2) return;
+  suppressSpatial = true;
+  vp.scrollTop = Math.min(desired, Math.max(0, vp.scrollHeight - vp.clientHeight));
+  suppressSpatial = false;
+  noteSpatial('滚动到目标可见处', true);
+}
+
+/** 应用缩放：布局按 CSS 宽度重排，视觉按 zoom 放大，并把视觉尺寸补回滚动容器 */
+function applyZoom(z) {
+  state.zoom = z;
+  page.style.transform = 'scale(' + z + ')';
+  page.style.width = (vp.clientWidth / z) + 'px';
+  // transform 不影响布局尺寸 → 手动把缩放后的尺寸写进容器，滚动条才对
+  pageScaler.style.width = (page.offsetWidth * z) + 'px';
+  pageScaler.style.height = (page.offsetHeight * z) + 'px';
+}
+
+function setZoom(z) {
+  applyZoom(z);
+  bump('transformVersion', '页面缩放 ' + Math.round(z * 100) + '%');
+  bump('spatialGeneration', '缩放改变了视口几何');
+  $('#chromeBadge').textContent = 'zoom ' + Math.round(z * 100) + '%';
+  log('transform +1', '缩放 ' + Math.round(z * 100) + '% → 同一元素的 CSS 坐标不变，DIP 坐标全变', 'warn');
+  afterChange();
+}
+
+function scrollFrameA(px) {
+  const sc = frameA.doc.scrollingElement;
+  if (!sc) return;
+  sc.scrollTop = Math.max(0, sc.scrollTop + px);
+  noteSpatial('iframe A 祖先滚动 ' + px + 'px', true);
+}
+
+function rebuildSurface() {
+  surfaceSeq += 1;
+  const old = surfaceEl;
+  const next = document.createElement('canvas');
+  next.id = 'flash-surface';
+  next.width = 440; next.height = 150;
+  next.style.cssText = 'border:1px solid #ddd;border-radius:6px;display:block;background:#0b1020';
+  old.replaceWith(next);
+  surfaceEl = next;
+  drawSurface(next, 's' + surfaceSeq);
+  state.surfaces.delete('s' + (surfaceSeq - 1));
+  state.surfaces.set('s' + surfaceSeq, { element: next, captureId: state.captureId + 1 });
+  $('#surfaceNote').textContent = 'surfaceId = s' + surfaceSeq + '（s' + (surfaceSeq - 1) + ' 已重建）';
+  bump('captureId', 'surface 重建产生新截图');
+  bump('bindingId', '引擎切换 → 绑定代际更换');
+  log('surface 重建', 'canvas 换成 s' + surfaceSeq + '；旧 surfaceId 的视觉引用一律失效', 'warn');
+  afterChange();
+  observe();
+}
+
+function takeCapture() {
+  bump('captureId', '重新截图');
+  log('capture +1', '新截图 → 旧视觉引用的 captureId 过期', 'warn');
+  afterChange();
+}
+
+function navigate() {
+  bump('navigationId', '主文档重新导航');
+  log('navigation +1', '导航 → 所有 TargetRef 失效（短引用不得跨导航）', 'warn');
+  afterChange();
+}
+
+function afterChange() {
+  // 先画框（里面会重新解析+重测，产出 freshSnapshot），再渲染表格 ——
+  // 顺序反了，坐标表就会一直显示上一次的「现在」。
+  drawSelectionMark();
+  drawNaked();
+  renderRef();
+  renderCoord();
+  renderValid();
+}
+
+/* ---------------------------------------------------------------- 剧本 */
+
+const scenarios = [
+  {
+    title: '裸坐标：一次测量，永久漂移',
+    expect: '滚动后红框不动 → 命中的是「列表第 N 项」而不是登录按钮',
+    note: '<b>裸坐标</b>是「截图空间」里的一个数。滚动不改变这个数，也不改变它指向的位置 —— 于是它静默地指向了别的内容。',
+    run() {
+      observe();
+      const t = findTarget('#login-btn', 'root');
+      if (!t) return;
+      selectTarget(t);
+      const sn = state.selection.snapshot;
+      state.naked = { x: sn.capture.x, y: sn.capture.y, w: sn.capture.w, h: sn.capture.h };
+      state.prevTargetId = state.selection.ref.targetId;
+      drawNaked();
+      log('记录裸坐标', '(' + fmt(sn.capture.x) + ', ' + fmt(sn.capture.y) + ') 截图空间，无适用域', 'good');
+    },
+  },
+  {
+    title: '滚动 → 裸坐标漂移',
+    expect: '红框仍在屏幕原位，但框里已经不是登录按钮了',
+    note: '注意：没有任何报错。这就是「一组正确的坐标」最坏的失效方式 —— <b>静默成功</b>。',
+    run() {
+      if (!state.naked) scenarios[0].run();   // 单独跳到这一步时先把裸坐标记下来
+      scrollBy(190);
+      const hit = elementAtCapture(state.naked);
+      const name = hit && hit.el ? describeEl(hit.el) : '空白';
+      log('裸坐标落点', '现在命中：' + name + '（原目标：#login-btn）', 'bad');
+      $('#callout').innerHTML =
+        '裸坐标的落点变成了 <b>' + name + '</b> —— 没有异常、没有错误码，只有打错地方。';
+    },
+  },
+  {
+    title: 'DOM 地址：跨观察、跨滚动重新解析',
+    expect: '绿框回到登录按钮；注意 targetId 变了，locator 没变',
+    note: '短 ID 只属于一次 observation，能活下来的是 <b>locator</b>（地址）。滚动后重新解析，仍然命中同一个元素。',
+    run() {
+      observe();
+      const t = findTarget('#login-btn', 'root');
+      selectTarget(t);
+      const v = validate(state.selection.ref);
+      log('地址重解析', '旧短 ID ' + (state.prevTargetId || '—') + ' → 新短 ID ' + state.selection.ref.targetId +
+        '，locator 仍是 ' + fmtLocator(state.selection.ref.locator) + '，判定 ' + (v.ok ? 'VALID' : v.code), v.ok ? 'good' : 'bad');
+      $('#callout').innerHTML = '同一个元素：短 ID 换了（' + (state.prevTargetId || '—') + ' → ' + state.selection.ref.targetId +
+        '），<b>地址没换</b>，所以' + (v.ok ? '<b>仍然有效</b>' : '判定为 ' + v.code) +
+        '；但它的<b>缓存几何已过期</b>（spatial 代际变了），必须重新测量。';
+    },
+  },
+  {
+    title: '视觉引用：变化即失效，并给出原因码',
+    expect: 'spatial-stale —— 不是「找不到」，而是「有原因的失效」',
+    note: '视觉目标必须绑 capture + transform + spatial 代际。滚动一次，它就该失效，而不是继续拿着旧框去点。',
+    run() {
+      observe();
+      const t = findTarget('#flash-surface', 'root');
+      reveal(t, 90);
+      selectTarget(t, { visual: true });
+      log('创建视觉引用', 'kind=visual，surface=' + state.selection.ref.surfaceId + '，capture=' + state.captureId + '，spatial=' + state.spatialGeneration, 'good');
+      scrollBy(45);
+      const v = validate(state.selection.ref);
+      log('滚动后校验', v.code + '：' + v.why, v.ok ? 'good' : 'bad');
+      $('#callout').innerHTML = '校验返回 <b>' + v.code + '</b> —— ' + v.why;
+    },
+  },
+  {
+    title: '两层 frame + Shadow DOM：地址必须携带 frame 链',
+    expect: 'frame-a > frame-b，locator 是 shadow-css；坐标表显示换算链路',
+    note: '坐标跨两层 frame 换算，每层都有宿主偏移与边框。地址里必须记住<b>是哪一层 frame</b>，否则同样的 selector 会解析到别的 frame。',
+    run() {
+      observe();
+      const t = Array.from(state.targets.values()).find((x) => x.locator.kind === 'shadow-css');
+      if (!t) return;
+      reveal(t, 40);
+      scrollFrameA(30);
+      selectTarget(t);
+      log('跨帧地址', 'frame 链 ' + state.selection.ref.frameChain.join(' > ') + '，locator ' + fmtLocator(state.selection.ref.locator), 'good');
+      $('#callout').innerHTML = '这个地址不是 <code>button</code>，而是 <b>' +
+        state.selection.ref.frameChain.join(' > ') + ' ::shadow ' + t.locator.value + '</b>。' +
+        '只记 selector 的实现在这里会解析到顶层按钮。';
+    },
+  },
+  {
+    title: '缩放 125%：同一个元素，七个不同的数',
+    expect: '元素 CSS 坐标不变，DIP / 屏幕坐标全变；往返误差看容差滑块',
+    note: '「给一组正确的坐标」在这里直接失效：<b>哪一组？</b> 不同空间的数不能互相替代，换算误差来自每一次取整。',
+    run() {
+      // 回到顶部只是为了构图好看，不该被算成一次「用户的滚动」
+      suppressSpatial = true;
+      vp.scrollTop = 0;
+      suppressSpatial = false;
+      noteSpatial('回到页面顶部', true);
+      setZoom(1.25);
+      const t = findTarget('#login-btn', 'root');
+      reveal(t, 70);
+      selectTarget(t);
+      log('缩放后测量', 'CSS (' + fmt(state.selection.snapshot.elementCss.x) + ',' + fmt(state.selection.snapshot.elementCss.y) +
+        ') vs 屏幕 (' + fmt(state.selection.snapshot.screen.x) + ',' + fmt(state.selection.snapshot.screen.y) + ')', 'warn');
+      $('#callout').innerHTML = '同一个按钮：元素 CSS 空间 <b>(' + fmt(state.selection.snapshot.elementCss.x) + ', ' +
+        fmt(state.selection.snapshot.elementCss.y) + ')</b>，屏幕空间 <b>(' + fmt(state.selection.snapshot.screen.x) + ', ' +
+        fmt(state.selection.snapshot.screen.y) + ')</b>。没有「一个正确坐标」，只有<b>某个空间里的</b>坐标。';
+    },
+  },
+  {
+    title: 'surface 重建：旧的视觉引用必须死',
+    expect: 'surface-rebuilt；DOM 地址仍能解析到新 canvas',
+    note: '引擎切换（PPAPI ↔ Ruffle）会重建表面。视觉引用绑的是<b>旧那张图</b>，必须失效；而地址只要求「现在能解析到元素」，所以它活着。',
+    run() {
+      observe();
+      const t = findTarget('#flash-surface', 'root');
+      reveal(t, 90);
+      selectTarget(t);                                  // 旧「表面」地址（绑 surfaceId）
+      const oldSurfaceRef = state.selection.ref;
+      selectTarget(t, { visual: true });                // 旧「视觉」引用（绑 capture + transform + spatial）
+      const oldVisualRef = state.selection.ref;
+      log('重建前', '旧表面引用 surface=' + oldSurfaceRef.surfaceId +
+        '，旧视觉引用 capture=' + oldVisualRef.captureId + '（同一块 s1）', 'good');
+
+      rebuildSurface();
+
+      const vSurface = validate(oldSurfaceRef);
+      const vVisual = validate(oldVisualRef);
+      log('旧表面引用', vSurface.code + '：' + vSurface.why, 'bad');
+      log('旧视觉引用', vVisual.code + '：' + vVisual.why, 'bad');
+
+      const t2 = findTarget('#flash-surface', 'root');
+      selectTarget(t2, { domOnly: true });              // 同一块画面的 DOM 地址：只要现在能解析就有效
+      const vNew = validate(state.selection.ref);
+      log('新 DOM 地址', vNew.ok ? 'VALID（重新解析到新 canvas）' : vNew.code, vNew.ok ? 'good' : 'bad');
+
+      $('#callout').innerHTML = '重建后：旧表面引用 <b>' + vSurface.code + '</b>、旧视觉引用 <b>' + vVisual.code +
+        '</b>；而同一块画面的 <b>DOM 地址仍然 ' + (vNew.ok ? 'VALID' : vNew.code) +
+        '</b>。失效有类别，消费方才知道该重绑还是该换目标。';
+    },
+  },
+  {
+    title: '看不见也能点：DOM 通道 ≠ 坐标通道',
+    expect: 'display:none / 0×0 / 移出可视区：坐标到不了但 DOM 能点；opacity:0：坐标也能打中',
+    note: '人看不见就点不到；浏览器不一样——<b>DOM 通道</b>只要节点在文档里就能触发处理函数，' +
+      '<b>坐标通道</b>必须先命中（有布局盒、在视口内、没被挡住、pointer-events 不是 none）。',
+    run() {
+      // 先把实验室整块滚进视口 —— 目标不在视口里，坐标通道当然打不到，那不是结论
+      scrollToEl($('#lab'), 40);
+      const rows = runOperabilityLab();
+      const coord = rows.filter((r) => r.coordReach).map((r) => r.name);
+      const domOnly = rows.filter((r) => r.domFired && !r.coordReach).map((r) => r.name);
+      $('#callout').innerHTML = '坐标通道打得到：<b>' + (coord.join('、') || '无') +
+        '</b>；只有 DOM 通道能点：<b>' + (domOnly.join('、') || '无') +
+        '</b>。同一个「按钮」，两条通道覆盖的集合不一样。';
+    },
+  },
+];
+
+let stepIndex = -1;
+
+function findTarget(selector, frameId) {
+  for (const t of state.targets.values()) {
+    if (t.frameId !== frameId) continue;
+    if (t.locator.kind === 'css' && t.locator.value === selector) return t;
+  }
+  return null;
+}
+
+function runStep(i) {
+  if (i < 0 || i >= scenarios.length) return;
+  stepIndex = i;
+  const s = scenarios[i];
+  $('#stepNo').textContent = '第 ' + (i + 1) + ' / ' + scenarios.length + ' 步';
+  $('#stepTitle').textContent = s.title;
+  $('#stepExpect').innerHTML = '预期：' + s.expect;
+  $('#callout').innerHTML = s.note;
+  try { s.run(); } catch (e) {
+    log('剧本异常', s.title + '：' + e.message, 'bad');
+    console.error(e);
+  }
+}
+
+function resetAll() {
+  stepIndex = -1;
+  state.naked = null;
+  state.selection = null;
+  clearMarks();
+
+  // 先复位几何（不写日志、不推进代际）
+  vp.scrollTop = 0;
+  if (frameA.doc.scrollingElement) frameA.doc.scrollingElement.scrollTop = 0;
+  state.zoom = 1;
+  applyZoom(1);
+  $('#chromeBadge').textContent = 'zoom 100%';
+  const fresh = document.createElement('canvas');
+  fresh.id = 'flash-surface'; fresh.width = 440; fresh.height = 150;
+  fresh.style.cssText = 'border:1px solid #ddd;border-radius:6px;display:block;background:#0b1020';
+  surfaceEl.replaceWith(fresh);
+  surfaceEl = fresh;
+  surfaceSeq = 1;
+  drawSurface(fresh, 's1');
+  state.surfaces.clear();
+  state.surfaces.set('s1', { element: fresh, captureId: 1 });
+  $('#surfaceNote').textContent = 'surfaceId = s1';
+
+  // 再复位代际与日志
+  state.bindingId = 1; state.navigationId = 1; state.spatialGeneration = 0;
+  state.captureId = 1; state.transformVersion = 1;
+  state.lastChange = '重置'; state.bumped.clear();
+  $('#stepNo').textContent = '剧本未开始';
+  $('#stepTitle').textContent = '点右上角「按剧本演示」';
+  $('#stepExpect').textContent = '';
+  $('#callout').textContent = '想先自己玩：直接点页面里的元素 → 看右侧「地址 / 坐标 / 有效性」三个标签页。';
+  $('#log').innerHTML = '';
+  state.logSeq = 0;
+
+  observe();
+  state.freshSnapshot = null;
+  renderGens();
+  renderRef(); renderCoord(); renderValid();
+  log('重置', '几何与代际已复位，observation ' + state.observationId, 'good');
+}
+
+/* ---------------------------------------------------------------- 事件 */
+
+$('#play').addEventListener('click', () => { resetAll(); runStep(0); autoplay(); });
+$('#nextStep').addEventListener('click', () => {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  runStep(stepIndex + 1);
+});
+$('#reset').addEventListener('click', () => {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  resetAll();
+});
+
+let autoTimer = null;
+function autoplay() {
+  if (autoTimer) clearInterval(autoTimer);
+  autoTimer = setInterval(() => {
+    if (stepIndex >= scenarios.length - 1) { clearInterval(autoTimer); autoTimer = null; return; }
+    runStep(stepIndex + 1);
+  }, 2800);
+}
+
+$$('.tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    $$('.tab').forEach((t) => t.classList.toggle('on', t === tab));
+    $$('.pane').forEach((p) => p.classList.toggle('on', p.id === tab.dataset.pane));
+  });
+});
+
+$('#tol').addEventListener('input', (e) => {
+  state.tolerance = parseFloat(e.target.value);
+  $('#tolVal').textContent = state.tolerance.toFixed(2);
+  renderRoundTrip();
+});
+
+/* 手工操作 */
+const controls = document.createElement('div');
+controls.style.cssText =
+  'position:absolute;right:10px;bottom:10px;display:flex;gap:6px;z-index:20;' +
+  'background:rgba(20,22,27,.92);border:1px solid #2e3440;border-radius:8px;padding:6px';
+controls.innerHTML =
+  '<button class="btn" data-act="scroll">滚动 120px</button>' +
+  '<button class="btn" data-act="reveal">滚到目标</button>' +
+  '<button class="btn" data-act="zoom125">缩放 125%</button>' +
+  '<button class="btn" data-act="zoom100">缩放 100%</button>' +
+  '<button class="btn" data-act="frames">滚 iframe A</button>' +
+  '<button class="btn" data-act="capture">截图</button>' +
+  '<button class="btn" data-act="nav">导航</button>' +
+  '<button class="btn" data-act="surface">引擎切换</button>' +
+  '<button class="btn" data-act="observe">重新观察</button>';
+$('.viewport-wrap').appendChild(controls);
+
+controls.addEventListener('click', (e) => {
+  const act = e.target && e.target.dataset ? e.target.dataset.act : null;
+  if (!act) return;
+  if (act === 'scroll') scrollBy(120);
+  if (act === 'reveal') {
+    // 「滚到目标」= 用地址重新解析出元素，再把它滚进可视区
+    const fresh = freshSnapshotForCurrentTarget();
+    if (!fresh) { log('滚到目标', '地址当前解析不到元素', 'bad'); return; }
+    suppressSpatial = true;
+    vp.scrollTop = Math.min(Math.max(0, fresh.topDoc.y - 70), Math.max(0, vp.scrollHeight - vp.clientHeight));
+    suppressSpatial = false;
+    noteSpatial('滚到目标可见处', true);
+  }
+  if (act === 'zoom125') setZoom(1.25);
+  if (act === 'zoom100') setZoom(1);
+  if (act === 'frames') scrollFrameA(40);
+  if (act === 'capture') takeCapture();
+  if (act === 'nav') navigate();
+  if (act === 'surface') rebuildSurface();
+  if (act === 'observe') { observe(); log('重新观察', '新 observation ' + state.observationId + '，短 ID 全部重发', 'good'); }
+});
+
+/* 点页面选目标 */
+$('#viewport').addEventListener('click', (e) => {
+  // 只看真实用户输入。合成点击（实验室里的 el.click()、剧本里的事件）会冒泡到这里，
+  // 那不是"用户在指认"，不能写进日志。
+  if (!e.isTrusted) return;
+  const rect = $('#viewport').getBoundingClientRect();
+  const res = pickDeep((e.clientX - rect.left) / state.zoom, (e.clientY - rect.top) / state.zoom);
+  if (!res || !res.el) return;
+  let t = state.elementIndex.get(res.el);
+  if (!t) { observe(); t = state.elementIndex.get(res.el); }
+  if (!t) { log('点选', '这个元素不在 Page Map 里（只有可交互元素有短 ID）', 'warn'); return; }
+  selectTarget(state.targets.get(t));
+});
+
+/* 启动 */
+applyZoom(state.zoom);
+buildLab();
+$('#runOper').addEventListener('click', () => runOperabilityLab());
+window.addEventListener('resize', () => {
+  applyZoom(state.zoom);
+  afterChange();
+});
+observe();
+log('初始化', '已构建：表单 / 两层 iframe / Shadow DOM / canvas 表面；观察 ' + state.observationId, 'good');
+
+// 调试/验证钩子（只读用途：外部脚本可以读快照，用于自动化验收这份演示）
+window.__demo = {
+  state, validate, measure, frames, pickDeep, runOperabilityLab, labCases,
+  pickDeepFromWindow: (wx, wy) => {
+    const box = vpRectNow();
+    return pickDeep((wx - box.left) / state.zoom, (wy - box.top) / state.zoom);
+  },
+};
+</script>
+</body>
+</html>
