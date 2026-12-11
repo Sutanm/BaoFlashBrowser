@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron'
+import { DomainRegistry } from './cdp-domains'
 import { tabRegistry } from './tab-registry'
 import type { TabIdentitySnapshot } from './tab-registry'
 
@@ -63,12 +64,12 @@ class Connection {
   private readonly transport: WebContents['debugger']
   private readonly consumers = new Set<Consumer>()
   private readonly children = new Map<string, CdpChildTarget>()
-  private readonly pageUsers = new Map<string | undefined, number>()
+  /** 域引用计数。0a 这一步只服务 `Page`，语义与旧的 `pageUsers` 逐条一致。 */
+  private readonly domains = new DomainRegistry()
   private stopped?: CdpHubError
   private unsubscribe?: () => void
   private finishStarting!: () => void
   private readonly ready = new Promise<void>((resolve) => { this.finishStarting = resolve })
-  private pageQueue: Promise<unknown> = Promise.resolve()
   private imeInFlight = false
 
   constructor(private readonly contents: WebContents, private readonly binding: Binding) {
@@ -189,9 +190,7 @@ class Connection {
   }
 
   private serializePage(operation: () => Promise<void>): Promise<void> {
-    const result = this.pageQueue.then(operation)
-    this.pageQueue = result.catch(() => undefined)
-    return result
+    return this.domains.serialize(operation)
   }
 
   private watchPage(consumer: Consumer, listener: PageListener, target?: string): Promise<void> {
@@ -201,17 +200,16 @@ class Connection {
         consumer.pages.set(target, listener)
         return
       }
-      const users = this.pageUsers.get(target) ?? 0
       // Subscribe before enabling: CDP may emit events before replying to Page.enable.
       consumer.pages.set(target, listener)
-      this.pageUsers.set(target, users + 1)
-      if (users > 0) return
+      const first = this.domains.acquire('Page', target)
+      if (!first) return
       try {
         await this.request(consumer, 'Page.enable', target)
       } catch (error) {
         if (!consumer.closed && !this.stopped) {
           consumer.pages.delete(target)
-          this.pageUsers.delete(target)
+          this.domains.release('Page', target)
         }
         throw error
       }
@@ -229,18 +227,13 @@ class Connection {
     }
     return this.serializePage(async () => {
       for (const target of targets) {
-        const users = this.pageUsers.get(target)
-        if (users === undefined) continue
-        if (users > 1) {
-          this.pageUsers.set(target, users - 1)
-        } else {
-          this.pageUsers.delete(target)
-          // An uncertain domain state cannot be handed to another consumer.
-          try {
-            await this.send('Page.disable', {}, target)
-          } catch {
-            if (target === undefined || this.children.has(target)) this.stop('command-failed')
-          }
+        // release() 只在「最后一个持有者释放」时返回 true；未曾持有则返回 false。
+        if (!this.domains.release('Page', target)) continue
+        // An uncertain domain state cannot be handed to another consumer.
+        try {
+          await this.send('Page.disable', {}, target)
+        } catch {
+          if (target === undefined || this.children.has(target)) this.stop('command-failed')
         }
       }
     })
@@ -258,7 +251,7 @@ class Connection {
     for (const child of this.children.values()) {
       if (child.parentSessionId === target) this.dropChild(child.sessionId)
     }
-    this.pageUsers.delete(target)
+    this.domains.dropTarget(target)
     const error = new CdpHubError('target-detached')
     for (const consumer of this.consumers) {
       consumer.pages.delete(target)
@@ -307,7 +300,7 @@ class Connection {
     for (const consumer of this.consumers) this.reject(consumer, this.stopped)
     this.consumers.clear()
     this.children.clear()
-    this.pageUsers.clear()
+    this.domains.clear()
     this.unsubscribe?.()
     this.contents.removeListener('destroyed', this.onDestroyed)
     this.contents.removeListener('render-process-gone', this.onGone)
