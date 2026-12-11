@@ -2,10 +2,20 @@ import type { WebContents } from 'electron'
 import { classifyMethod } from './cdp-commands'
 import { DomainRegistry } from './cdp-domains'
 import type { CdpDomain } from './cdp-domains'
+import { isCurrentHolder, withExclusive as runExclusive } from './cdp-locks'
+import type { LockToken } from './cdp-locks'
 import { tabRegistry } from './tab-registry'
 import type { TabIdentitySnapshot } from './tab-registry'
 
 export type { CdpDomain } from './cdp-domains'
+/** 持锁凭证（契约 H18）。只有 `withExclusive` 的回调参数是有效的。 */
+export type VisualLock = LockToken
+
+/** `send` 的可选参数。用对象而非位置参数，避免 `target` 与 `lock` 串位。 */
+export interface CdpSendOptions {
+  target?: string
+  lock?: VisualLock
+}
 
 type Binding = Pick<TabIdentitySnapshot, 'tabId' | 'bindingId'>
 type Failure = 'binding-stale' | 'navigation-stale' | 'unavailable' | 'busy' | 'detached' | 'closed' |
@@ -37,11 +47,12 @@ export interface CdpSession {
    *
    * 只接受 §3.1 允许集里的方法；禁止类抛 `domain-forbidden`，
    * 未分类抛 `unknown-method`。**params 透传**（H1）。
+   * 视觉类方法必须带 `lock`，否则 `lock-not-held`（H18）。
    *
-   * 过渡期说明：`target` 暂时仍收裸 `sessionId`，与既有四个方法保持一致；
+   * 过渡期说明：`options.target` 暂时仍收裸 `sessionId`，与既有四个方法保持一致；
    * 契约 H10 落地后改为 `CdpChildTarget` 句柄。
    */
-  send<T = unknown>(method: string, params?: Record<string, unknown>, target?: string): Promise<T>
+  send<T = unknown>(method: string, params?: Record<string, unknown>, options?: CdpSendOptions): Promise<T>
   /**
    * 取得域。幂等：同一消费者重复取得只记一次，最后 `close()` 统一释放（H14）。
    * 第一个持有者才发 `X.enable`。
@@ -55,6 +66,18 @@ export interface CdpSession {
    * `Accessibility`（H16 要求短持有），而单加 `releaseDomain` 又没定义重叠读取如何互不影响。
    */
   withDomain<T>(domain: CdpDomain, run: () => Promise<T>, target?: string): Promise<T>
+  /**
+   * 资源互斥（H12）。**排队不拒绝**；回调拿到凭证，视觉类命令必须把它交给 `send`。
+   *
+   * ```ts
+   * await session.withExclusive('visual', async (lock) => {
+   *   await session.send('Overlay.highlightQuad', { quad }, { lock })
+   *   const shot = await capturePage(...)   // 注意：走公开入口的普通截图会再取锁 → 自锁
+   *   await session.send('Overlay.hideHighlight', {}, { lock })
+   * })
+   * ```
+   */
+  withExclusive<T>(resource: string, run: (lock: VisualLock) => Promise<T>): Promise<T>
   close(): Promise<void>
 }
 
@@ -159,12 +182,14 @@ class Connection {
       getFrameTree: (target) => this.request(consumer, 'Page.getFrameTree', { target }),
       watchPage: (listener, target) => this.watchPage(consumer, listener, target),
       commitIme: (composition, text) => this.commitIme(consumer, composition, text),
-      send: <T = unknown>(method: string, params?: Record<string, unknown>, target?: string) =>
-        this.command(consumer, method, params, target) as Promise<T>,
+      send: <T = unknown>(method: string, params?: Record<string, unknown>, options?: CdpSendOptions) =>
+        this.command(consumer, method, params, options) as Promise<T>,
       acquireDomain: (domain, target) => this.acquireDomain(consumer, domain, target),
       releaseDomain: (domain, target) => this.releaseDomain(consumer, domain, target),
       withDomain: <T>(domain: CdpDomain, run: () => Promise<T>, target?: string) =>
         this.withDomain(consumer, domain, run, target),
+      withExclusive: <T>(resource: string, run: (lock: VisualLock) => Promise<T>) =>
+        this.withExclusive(resource, run),
       close: () => this.close(consumer)
     }
   }
@@ -203,7 +228,7 @@ class Connection {
   }
 
   /**
-   * 受控命令入口：先分类，再转发（契约 H11）。
+   * 受控命令入口：先分类，再校验临界区，最后转发（契约 H11 / H18）。
    *
    * 分类是**架构边界**而不是安全边界——放开任意方法会让 A3 多出第四条执行通道
    * （`Runtime.evaluate` 绕过 A1 能力层、`Input.*` 与既有选路重复等）。
@@ -213,16 +238,30 @@ class Connection {
     consumer: Consumer,
     method: string,
     params?: Record<string, unknown>,
-    target?: string
+    options: CdpSendOptions = {}
   ): Promise<unknown> {
+    const { target, lock } = options
     this.assertLive(consumer, target)
     const classification = classifyMethod(method)
     if (classification.kind === 'forbidden') throw new CdpHubError('domain-forbidden')
     if (classification.kind === 'unknown') throw new CdpHubError('unknown-method')
+    // 视觉类必须在临界区内发出，且凭证得是**当前**持锁者——
+    // 只查"有没有人持锁"会把别人的锁当成自己的（H18）。
+    if (classification.methodClass === 'visual') {
+      if (!lock || !isCurrentHolder(this.contents, lock)) throw new CdpHubError('lock-not-held')
+    }
     return this.request(consumer, method, {
       ...(params === undefined ? {} : { params }),
       ...(target === undefined ? {} : { target })
     })
+  }
+
+  /**
+   * 资源互斥。锁挂在 **`WebContents`** 而非 `Connection` 上：
+   * 连接会 `stop()` 后重建，锁若随连接消失，重连后的临界区与断开期间的截图互不知情。
+   */
+  private withExclusive<T>(resource: string, run: (lock: VisualLock) => Promise<T>): Promise<T> {
+    return runExclusive(this.contents, resource, run)
   }
 
   private track<T>(consumer: Consumer, run: () => Promise<T>, target?: string): Promise<T> {

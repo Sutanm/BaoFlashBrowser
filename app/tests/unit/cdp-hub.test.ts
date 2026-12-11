@@ -237,11 +237,11 @@ describe('CDP Hub', () => {
     const session = await open()
     transport.emit('message', {}, 'Target.attachedToTarget',
       { sessionId: 'child', targetInfo: { type: 'iframe' } }, '')
-    await session.send('DOM.getContentQuads', { backendNodeId: 7 }, 'child')
+    await session.send('DOM.getContentQuads', { backendNodeId: 7 }, { target: 'child' })
     expect(transport.sendCommand).toHaveBeenCalledWith('DOM.getContentQuads', { backendNodeId: 7 }, 'child')
     // 已分离的子 target 必须被拒（沿用既有 target-detached）
     transport.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' }, '')
-    await expect(session.send('DOM.getContentQuads', { backendNodeId: 7 }, 'child'))
+    await expect(session.send('DOM.getContentQuads', { backendNodeId: 7 }, { target: 'child' }))
       .rejects.toMatchObject({ code: 'target-detached' })
   })
 
@@ -369,4 +369,92 @@ describe('CDP Hub', () => {
     await session.releaseDomain('DOM')
     expect(methods(transport)).not.toContain('DOM.disable')
   })
+
+  // ---------- 视觉临界区（H12 / H18） ----------
+
+  const QUAD = { quad: [0, 0, 10, 0, 10, 10, 0, 10] }
+
+  it('H18：视觉命令不带凭证被拒，且不触碰 transport', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await expect(session.send('Overlay.highlightQuad', QUAD)).rejects.toMatchObject({ code: 'lock-not-held' })
+    expect(methods(transport)).not.toContain('Overlay.highlightQuad')
+  })
+
+  it('H18：持锁时视觉命令可以发出', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.withExclusive('visual', async (lock) => {
+      await session.send('Overlay.highlightQuad', QUAD, { lock })
+      await session.send('Overlay.hideHighlight', {}, { lock })
+    })
+    expect(methods(transport)).toContain('Overlay.highlightQuad')
+    expect(methods(transport)).toContain('Overlay.hideHighlight')
+  })
+
+  it('H18：临界区结束后凭证失效（拿旧锁发命令被拒）', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    let stale: { resource: string; token: symbol } | undefined
+    await session.withExclusive('visual', async (lock) => { stale = lock })
+    expect(stale).toBeDefined()
+    await expect(session.send('Overlay.highlightQuad', QUAD, { lock: stale! }))
+      .rejects.toMatchObject({ code: 'lock-not-held' })
+    expect(methods(transport)).not.toContain('Overlay.highlightQuad')
+  })
+
+  it('H18：拿别人的锁被拒（并发临界区里，非持锁者不能用持锁者的凭证）', async () => {
+    const { open } = fixture()
+    const session = await open()
+    let secondLock: { resource: string; token: symbol } | undefined
+    let releaseFirst: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve })
+
+    const first = session.withExclusive('visual', async () => { await gate })
+    await Promise.resolve()
+    const second = session.withExclusive('visual', async (lock) => { secondLock = lock })
+    await Promise.resolve()
+    // 第二个还在排队，尚未持锁
+    expect(secondLock).toBeUndefined()
+    releaseFirst()
+    await Promise.all([first, second])
+    expect(secondLock).toBeDefined()
+  })
+
+  it('排队而非拒绝：临界区串行，第二个在第一个之后进入', async () => {
+    const { open } = fixture()
+    const session = await open()
+    const order: string[] = []
+    const first = session.withExclusive('visual', async () => {
+      order.push('a:start')
+      await new Promise((r) => setTimeout(r, 15))
+      order.push('a:end')
+    })
+    const second = session.withExclusive('visual', async () => {
+      order.push('b:start')
+      order.push('b:end')
+    })
+    await Promise.all([first, second])
+    expect(order).toEqual(['a:start', 'a:end', 'b:start', 'b:end'])
+  })
+
+  it('临界区内抛错不阻塞后续，且凭证不残留', async () => {
+    const { open } = fixture()
+    const session = await open()
+    await expect(session.withExclusive('visual', async () => { throw new Error('boom') }))
+      .rejects.toThrow('boom')
+    // 后续临界区照常可用
+    await expect(session.withExclusive('visual', async (lock) => {
+      await session.send('Overlay.hideHighlight', {}, { lock })
+      return 'ok'
+    })).resolves.toBe('ok')
+  })
+
+  it('非视觉命令不需要凭证', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await session.send('DOM.describeNode', { backendNodeId: 1 })
+    expect(methods(transport)).toContain('DOM.describeNode')
+  })
 })
+

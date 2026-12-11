@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isLocked, withExclusive } from '../../src/main/cdp-locks'
+import { isCurrentHolder, isLocked, withExclusive } from '../../src/main/cdp-locks'
 
 /**
  * 资源互斥（契约 H12）。纯逻辑，宿主用一个普通对象代替 WebContents。
@@ -86,3 +86,68 @@ describe('ExclusiveLocks', () => {
     expect(value).toEqual({ n: 42 })
   })
 })
+
+/**
+ * 凭证（H18）。这一组存在的理由：只查"有没有人持锁"会把**别人的锁**当成自己的。
+ */
+describe('LockToken 凭证', () => {
+  it('临界区内凭证是当前持有者', async () => {
+    const host = {}
+    await withExclusive(host, 'visual', async (lock) => {
+      expect(lock.resource).toBe('visual')
+      expect(isCurrentHolder(host, lock)).toBe(true)
+    })
+  })
+
+  it('临界区结束后凭证失效', async () => {
+    const host = {}
+    let captured: { resource: string; token: symbol } | undefined
+    await withExclusive(host, 'visual', async (lock) => { captured = lock })
+    expect(isCurrentHolder(host, captured!)).toBe(false)
+  })
+
+  it('不同宿主的凭证互不通用', async () => {
+    const hostA = {}
+    const hostB = {}
+    let lockA: { resource: string; token: symbol } | undefined
+    await withExclusive(hostA, 'visual', async (lock) => {
+      lockA = lock
+      // 在 A 的临界区内，把 A 的凭证拿去问 B —— 必须不认
+      expect(isCurrentHolder(hostB, lock)).toBe(false)
+    })
+    expect(lockA).toBeDefined()
+  })
+
+  it('同宿主不同资源的凭证互不通用', async () => {
+    const host = {}
+    let captured: { resource: string; token: symbol } | undefined
+    await withExclusive(host, 'visual', async (lock) => { captured = lock })
+    // 用 visual 的（已失效）凭证问 input 资源
+    expect(isCurrentHolder(host, { resource: 'input', token: captured!.token })).toBe(false)
+  })
+
+  it('并发时后进入者的凭证才是当前持有者', async () => {
+    const host = {}
+    const seen: { token: symbol; current: boolean }[] = []
+    let releaseFirst: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve })
+
+    const first = withExclusive(host, 'visual', async (lock) => {
+      await gate
+      // 自己结束时检查：此时仍是自己
+      seen.push({ token: lock.token, current: isCurrentHolder(host, lock) })
+    })
+    const second = withExclusive(host, 'visual', async (lock) => {
+      seen.push({ token: lock.token, current: isCurrentHolder(host, lock) })
+    })
+    await Promise.resolve()
+    releaseFirst()
+    await Promise.all([first, second])
+    // 两者在自己的临界区内都被认作当前持有者，但 token 不同
+    expect(seen).toHaveLength(2)
+    expect(seen[0].current).toBe(true)
+    expect(seen[1].current).toBe(true)
+    expect(seen[0].token).not.toBe(seen[1].token)
+  })
+})
+

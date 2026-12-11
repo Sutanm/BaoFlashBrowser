@@ -350,8 +350,8 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | ~~2~~ | ~~`pageUsers` → `domainUsers` 折叠~~ | **已被 0a 吸收，删除** |
 | **3** | `acquireDomain` + `close()` 释放全部域（H14）+ **H23** | ✅ 已完成（`fe0bd61` 之后①）；H2/H14/H16/H23/H13 用例 |
 | **4** | 分类表 + 三个新错误码（H11） | H11 两组用例 |
-| **5** | `CdpChildTarget` 加 `targetId`/`generation`，`send` 收句柄（H10） | H10 用例 + 现有子 target 用例 |
-| **6** | `withExclusive`（H12） | 并发与异常用例 |
+| **5** | `CdpChildTarget` 加 `targetId`/`generation`/`attachmentId`，`send` 收句柄（H10/H17） | 待做——**唯一有破坏性的一步**（改 `children()` 返回类型） |
+| **6** | `withExclusive`（H12/H18） | ✅ 已完成；凭证校验 + 并发/异常/过期/跨宿主用例。**截图入口尚未接入**（见下） |
 | **7** | `dropChild` 清理域计数（H13）、H8/H15 禁止项 | H13 用例 |
 
 > 原第 2 步"折叠 `pageUsers`"的风险（漏改会让 `Page.disable` 漏发或发两次）**被 0a 消掉了**——
@@ -624,3 +624,36 @@ domains: Map<string, { domain: CdpDomain; target?: string; count: number }>
 
 > 这条值得记下来的原因：**契约里"幂等"和"可叠加"是两个词，落到同一个数据结构上就是矛盾的**。
 > 只靠读文档发现不了，是一个断言把它逼出来的。
+
+
+### 16.6 视觉锁落地与仍未闭合的一处（2026-12-11）
+
+**已落地（H12 / H18）：**
+
+| 能力 | 实现 |
+| --- | --- |
+| `withExclusive(resource, run)` | 挂在 `WebContents` 上的队列，**排队不拒绝**；回调拿到 `LockToken` |
+| 凭证校验 | 视觉类 `send` 必须带 `lock`，且 `isCurrentHolder(contents, lock)` 为真，否则 `lock-not-held` |
+| `send` 签名 | 改为 `send(method, params?, { target?, lock? })`——`target` 与 `lock` 都是可选，位置参数必串位 |
+| 过期凭证 | 临界区结束即失效：`holders` 里只保留**当前**持锁者，`finally` 只清自己那一份 |
+
+**测试**：17 条（hub 8 + lock 9），覆盖不带凭证 / 带正确凭证 / 过期凭证 / 跨宿主 / 跨资源 /
+并发排队 / 异常不阻塞。**反向验证**：删掉 `command()` 里的校验，2 条立即变红。
+
+**仍未闭合 —— 截图入口没有接入这把锁（审计 P1-2 的剩余部分）：**
+
+契约要求"`highlight → capture → hide` 同段"，但 `capturePage` 是 **Electron API**，
+入口在 `app/src/main/browser-window/controllers.ts`，目前**完全不知道这把锁存在**。后果：
+
+- 临界区外的普通截图，可能与另一处的 `Overlay.highlight*` 重叠 → 截图被高亮污染（实测有此现象）；
+- 若把截图入口直接套同一把锁，**临界区内的截图会自锁**（A 等 A）。
+
+正确的形态（尚未实现，需改 `controllers.ts`，属 A2 的代码边界）：
+
+```
+普通截图：取锁 → 截图 → 释放（公开入口）
+高亮截图：临界区内 → assertHeld(lock) 的非重入路径 → 截图
+```
+
+> 这一步涉及改动已验收的 `browser-window` 模块，**建议单独一次改动 + 单独一次全量 smoke**，
+> 不要和 hub 的增量混在一起。
