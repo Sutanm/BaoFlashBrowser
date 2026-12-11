@@ -1845,3 +1845,65 @@ probeMs: 593 → 564 → 1060.8 → 580.5 → 1086.3
 
 因此"等静止能压波动"这条**只作为观察记录**，不写成规则；
 要写成规则需要更多样本与更细的归因（比如同时记录 GC 事件与网络完成时刻）。
+
+## 34. 业界怎么处理多帧候选（2026-12-11）
+
+起因：A1 修掉了"只读 `documents[0]`"，但那只是**停止静默丢弃**；
+真正把 iframe 里的元素纳入 Page Map 还没做（H29）。查了四家怎么做的。
+
+### 34.1 Chromium 自己的口径
+
+协议文档写得很明确：
+
+> `DOMSnapshot.captureSnapshot` 返回"包括 **iframes**、template contents 与 imported documents
+> 在内的完整 DOM 树，**扁平化**成数组"，且 **index 0 是根文档**。
+
+而 `DocumentSnapshot.frameId` 是 2017 年专门为"**知道一份 document 属于哪个帧**"加进去的
+（[Chromium commit 6952677](https://chromium.googlesource.com/chromium/src.git/+/69526771be1f0c2be29df07bd926737e77012e54%5E%21/)）。
+所以我们方向是对的，只是之前没按它的设计用。
+
+### 34.2 四家做法
+
+| 实现 | 帧的处理 | 坐标 |
+| --- | --- | --- |
+| **Playwright MCP** | 每帧**独立一块**（`- frame <url>`），ref 用 `fN:` 前缀区分帧；同源帧也一样 | 未强调 |
+| **automatebrowser** | 同上：iframe 在页面树里只是 `- iframe` 标记，内容在单独的帧块里 | **同时给两个**：`at`（换算到顶层视口）与 `frame_at`（帧内视口），外加 `frame` 选择器链与 `frame_origin` |
+| **browser-use** | 跨源 iframe 按 **target 递归**（`cross_origin_iframes` 开关 + `max_iframe_depth` 防无限递归）；**只处理可见 iframe**；**小于 10px 的帧直接跳过** | 用 `bounds`（文档坐标） |
+| **openclaw** | 支持 `--frame "<iframe>"` 把快照限定到某个帧 | 未强调 |
+
+### 34.3 对我们的四条直接影响
+
+**① 每帧一块 + 帧前缀，而不是混在一张表里**
+
+我们现在的候选是一条扁平列表。多家都选择"按帧分块、ref 带帧前缀"——
+因为混在一起时，消费方无法判断"这个元素在哪个坐标系里"。
+
+**② 一个元素必须同时给两个坐标空间**
+
+automatebrowser 的做法直接印证了 **R1**：`at`（顶层视口）与 `frame_at`（帧内视口）并列给。
+**这正是 A3 的 R1/R2 要表达的东西**——几何字段必须带适用域。
+
+**③ 跨源帧必须按 target 递归，并且要有深度上限**
+
+browser-use 的 `max_iframe_depth` 与"<10px 跳过"是两条便宜的护栏。
+我们 H29 落地时应当一并带上，否则嵌套 iframe 会把观察时间炸开。
+
+**④ 只处理可见帧**
+
+不可见的 iframe 不必观察——这与我们的"视口∩可交互"口径一致。
+
+### 34.4 落到 H29 的形态（待实现）
+
+```
+snapshot（含所有 document，各自带 frameId）
+  → 按 frameId 分组候选
+  → 主帧：现有路径
+  → 子帧：把 frameId 映射到 CDP session（OOPIF 用 Target 的 session），
+          用**该帧的视口**做探测与几何记录
+  → Page Map 每条带 { framePath, topRect, frameRect }
+```
+
+**关键约束**：子帧的 `topRect` 需要把帧内坐标经过每一层 `<iframe>` 元素的位置累加——
+而 R2 明确禁止"累加偏移"，要求用权威来源。可行做法是用该帧的
+`Page.getLayoutMetrics` 拿帧的视口在页面中的位置，或直接用 `DOM.getContentQuads`
+取每层 iframe 元素的 quad 逐层换算（**每层都取权威值，不是自己算**）。
