@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openCdpSession } from '../../src/main/cdp-hub'
+import type { CdpSession } from '../../src/main/cdp-hub'
 import { controllers, readTabFrameTree } from '../../src/main/browser-window/controllers'
 import type { WindowController } from '../../src/main/browser-window/types'
 import { tabRegistry } from '../../src/main/tab-registry'
@@ -33,6 +34,13 @@ afterEach(() => {
 })
 
 describe('CDP Hub', () => {
+  /** 取子 target 的句柄（H10 之后新接口只收句柄）。 */
+  const childHandle = (session: CdpSession, sessionId = 'child') => {
+    const found = session.children().find((child) => child.sessionId === sessionId)
+    if (!found) throw new Error('missing child ' + sessionId)
+    return found
+  }
+
   it('shares a connection and Page.enable, then disables Page for the last subscriber', async () => {
     const { transport, open } = fixture()
     const [first, second, reader] = await Promise.all([open(), open(), open()])
@@ -237,11 +245,12 @@ describe('CDP Hub', () => {
     const session = await open()
     transport.emit('message', {}, 'Target.attachedToTarget',
       { sessionId: 'child', targetInfo: { type: 'iframe' } }, '')
-    await session.send('DOM.getContentQuads', { backendNodeId: 7 }, { target: 'child' })
+    const handle = childHandle(session)
+    await session.send('DOM.getContentQuads', { backendNodeId: 7 }, { target: handle })
     expect(transport.sendCommand).toHaveBeenCalledWith('DOM.getContentQuads', { backendNodeId: 7 }, 'child')
     // 已分离的子 target 必须被拒（沿用既有 target-detached）
     transport.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' }, '')
-    await expect(session.send('DOM.getContentQuads', { backendNodeId: 7 }, { target: 'child' }))
+    await expect(session.send('DOM.getContentQuads', { backendNodeId: 7 }, { target: handle }))
       .rejects.toMatchObject({ code: 'target-detached' })
   })
 
@@ -330,13 +339,13 @@ describe('CDP Hub', () => {
     const session = await open()
     transport.emit('message', {}, 'Target.attachedToTarget',
       { sessionId: 'child', targetInfo: { type: 'iframe' } }, '')
-    await session.acquireDomain('DOM', 'child')
+    await session.acquireDomain('DOM', childHandle(session))
     expect(methods(transport).filter((m) => m === 'DOM.enable')).toHaveLength(1)
 
     transport.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child' }, '')
     transport.emit('message', {}, 'Target.attachedToTarget',
       { sessionId: 'child', targetInfo: { type: 'iframe' } }, '')
-    await session.acquireDomain('DOM', 'child')
+    await session.acquireDomain('DOM', childHandle(session))
     // 若记账没清，这里会因计数残留而跳过 enable —— 新帧就静默拿不到 DOM 域
     expect(methods(transport).filter((m) => m === 'DOM.enable')).toHaveLength(2)
   })
@@ -456,5 +465,133 @@ describe('CDP Hub', () => {
     await session.send('DOM.describeNode', { backendNodeId: 1 })
     expect(methods(transport)).toContain('DOM.describeNode')
   })
+
+  // ---------- 句柄与身份（H10 / H17） ----------
+
+  const attach = (transport: ReturnType<typeof fixture>['transport'], sessionId: string, targetId?: string) =>
+    transport.emit('message', {}, 'Target.attachedToTarget',
+      { sessionId, targetInfo: targetId === undefined ? { type: 'iframe' } : { type: 'iframe', targetId } }, '')
+  const detach = (transport: ReturnType<typeof fixture>['transport'], sessionId: string) =>
+    transport.emit('message', {}, 'Target.detachedFromTarget', { sessionId }, '')
+
+  it('H10：children() 返回句柄，带 targetId / generation / attachmentId', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    attach(transport, 'child', 'T-abc')
+    const [handle] = session.children()
+    expect(handle).toMatchObject({ sessionId: 'child', targetId: 'T-abc', generation: 1 })
+    expect(handle.attachmentId).toBe('T-abc#1')
+  })
+
+  it('H10：generation 每次 attach 递增（同 targetId 重新 attach 也变）', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    attach(transport, 'child', 'T-abc')
+    const first = session.children()[0]
+    detach(transport, 'child')
+    attach(transport, 'child', 'T-abc')
+    const second = session.children()[0]
+    expect(second.generation).toBeGreaterThan(first.generation)
+    expect(second.attachmentId).not.toBe(first.attachmentId)
+  })
+
+  it('H10：同 sessionId 被新帧复用后，旧句柄被拒为 target-detached', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    attach(transport, 'child', 'T-old')
+    const stale = session.children()[0]
+    detach(transport, 'child')
+    attach(transport, 'child', 'T-new')
+
+    // 裸 sessionId 相同，但身份不同 ⇒ 必须拒绝，不能打到新帧上
+    await expect(session.send('DOM.describeNode', { backendNodeId: 1 }, { target: stale }))
+      .rejects.toMatchObject({ code: 'target-detached' })
+    expect(transport.sendCommand.mock.calls.filter((call) => call[0] === 'DOM.describeNode')).toHaveLength(0)
+  })
+
+  it('H17：旧帧分离后同 ID 复用，close 不得把 disable 打到新帧上', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    attach(transport, 'child', 'T-old')
+    await session.acquireDomain('DOM', childHandle(session))
+    expect(methods(transport).filter((m) => m === 'DOM.enable')).toHaveLength(1)
+
+    // 旧帧消失、同 ID 被新帧接管：旧帧的记账必须随之清掉
+    detach(transport, 'child')
+    attach(transport, 'child', 'T-new')
+    transport.sendCommand.mockClear()
+    await session.close()
+
+    // 若记账残留，close 会向新帧发 DOM.disable —— 那是**错误的作用对象**
+    expect(transport.sendCommand.mock.calls.filter((call) => call[0] === 'DOM.disable')).toHaveLength(0)
+  })
+
+  it('H17：子帧 pending 按身份匹配——旧帧的挂起请求被拒，新帧不受影响', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    attach(transport, 'child', 'T-old')
+    const oldHandle = session.children()[0]
+
+    // 让旧帧的命令一直挂着
+    let releaseOld: (value: unknown) => void = () => undefined
+    transport.sendCommand.mockImplementationOnce(
+      () => new Promise((resolve) => { releaseOld = resolve })
+    )
+    const pending = session.send('DOM.describeNode', { backendNodeId: 1 }, { target: oldHandle })
+
+    detach(transport, 'child')
+    attach(transport, 'child', 'T-new')
+    const newHandle = session.children()[0]
+
+    // 旧帧的挂起请求被拒
+    await expect(pending).rejects.toMatchObject({ code: 'target-detached' })
+    // 新帧照常可用
+    await expect(session.send('DOM.describeNode', { backendNodeId: 2 }, { target: newHandle }))
+      .resolves.toBeDefined()
+    releaseOld({})
+  })
+
+  it('既有方法仍收裸 sessionId（兼容 A2 调用方）', async () => {
+    const { open } = fixture()
+    const session = await open()
+    // 主帧
+    await expect(session.getFrameTree()).resolves.toBeDefined()
+    await expect(session.watchPage(() => undefined)).resolves.toBeUndefined()
+    // 不存在的子帧仍按既有语义拒绝
+    await expect(session.getFrameTree('nope')).rejects.toMatchObject({ code: 'target-detached' })
+  })
+
+  /**
+   * H17 的**可达路径**。
+   *
+   * 有 `detachedFromTarget` 时，`dropChild` 会清掉记账，`disable` 根本不会被调用。
+   * 所以真正能打到"被复用的 sessionId"上的，只有**没收到 detach 事件、同一 ID 直接再次 attach**
+   * 这一种情形：`children` 被覆盖，旧记账残留，close 时就会朝新帧发 disable。
+   *
+   * 此时若 disable 失败，旧判据 `this.children.has(sessionId)` 为真 ⇒ **误停新帧所在连接**。
+   */
+  it('H17：未收到 detach 的同 ID 重挂，disable 失败不得误停连接', async () => {
+    const { transport, open } = fixture()
+    // 留一个消费者，这样 close 不会因为"最后一名"而正常 detach——
+    // 连接若死，只可能死于误判的 command-failed
+    const [closer, survivor] = await Promise.all([open(), open()])
+    attach(transport, 'child', 'T-old')
+    await closer.acquireDomain('DOM', childHandle(closer))
+
+    // 注意：这里**不发 detach**，直接用同一个 sessionId 再挂一次 ⇒ children 被覆盖
+    attach(transport, 'child', 'T-new')
+
+    // 让 disable 失败
+    transport.sendCommand.mockImplementation((method: string) =>
+      method.endsWith('.disable') ? Promise.reject(new Error('nope')) : Promise.resolve({})
+    )
+    await closer.close()
+
+    // 旧判据 `children.has(sessionId)` 为真 ⇒ stop('command-failed') ⇒ 幸存者被波及
+    expect(transport.detach).not.toHaveBeenCalled()
+    await expect(survivor.send('DOM.describeNode', { backendNodeId: 1 })).resolves.toBeDefined()
+  })
 })
+
+
 

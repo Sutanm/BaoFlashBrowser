@@ -13,9 +13,23 @@ export type VisualLock = LockToken
 
 /** `send` 的可选参数。用对象而非位置参数，避免 `target` 与 `lock` 串位。 */
 export interface CdpSendOptions {
-  target?: string
+  /** 只收 `children()` 返回的句柄（H10）；裸 `sessionId` 不接受。 */
+  target?: CdpChildTarget
   lock?: VisualLock
 }
+
+/**
+ * 会话内某个 target 的作用域。
+ *
+ * `key` 是**身份**（主帧 `''`，子帧 `attachmentId`），`sessionId` 只是 transport 需要的线缆标识。
+ * 域记账、排队项、回包匹配一律按 `key`——裸 `sessionId` 会被"同 ID 新帧"污染（H17）。
+ */
+interface Scope {
+  key: string
+  sessionId?: string
+}
+
+const ROOT_SCOPE: Scope = { key: '' }
 
 type Binding = Pick<TabIdentitySnapshot, 'tabId' | 'bindingId'>
 type Failure = 'binding-stale' | 'navigation-stale' | 'unavailable' | 'busy' | 'detached' | 'closed' |
@@ -31,14 +45,28 @@ export class CdpHubError extends Error {
   }
 }
 
+/**
+ * 子 target 句柄（契约 H10）。
+ *
+ * **新接口只收句柄，不收裸 `sessionId`**：裸 ID 无法区分"同一个 ID 被新帧复用"，
+ * 而 CDP 没有承诺 sessionId 不复用。`attachmentId` 是 `targetId#generation`，
+ * 域记账、排队项与回包匹配全部按它建键（H17）。
+ */
 export interface CdpChildTarget {
   sessionId: string
+  /** CDP 的 `targetInfo.targetId`。 */
+  targetId: string
+  /** 本连接内每次 attach 单调递增。 */
+  generation: number
+  /** `${targetId}#${generation}`——身份，不是 ID。 */
+  attachmentId: string
   parentSessionId?: string
   type: string
 }
 
 export interface CdpSession {
   children(): CdpChildTarget[]
+  /** 既有方法：过渡期仍收裸 `sessionId`（保住 A2 既有调用方），不得再扩展。 */
   getFrameTree(target?: string): Promise<unknown>
   watchPage(listener: PageListener, target?: string): Promise<void>
   commitIme(composition: string, text: string): Promise<void>
@@ -49,23 +77,23 @@ export interface CdpSession {
    * 未分类抛 `unknown-method`。**params 透传**（H1）。
    * 视觉类方法必须带 `lock`，否则 `lock-not-held`（H18）。
    *
-   * 过渡期说明：`options.target` 暂时仍收裸 `sessionId`，与既有四个方法保持一致；
-   * 契约 H10 落地后改为 `CdpChildTarget` 句柄。
+   * `options.target` 只收 `children()` 返回的**句柄**（H10）：
+   * 裸 `sessionId` 无法区分"同一个 ID 被新帧复用"，过期句柄一律 `target-detached`。
    */
   send<T = unknown>(method: string, params?: Record<string, unknown>, options?: CdpSendOptions): Promise<T>
   /**
    * 取得域。幂等：同一消费者重复取得只记一次，最后 `close()` 统一释放（H14）。
    * 第一个持有者才发 `X.enable`。
    */
-  acquireDomain(domain: CdpDomain, target?: string): Promise<void>
+  acquireDomain(domain: CdpDomain, target?: CdpChildTarget): Promise<void>
   /** 释放域。最后一个持有者释放时才 `X.disable`。 */
-  releaseDomain(domain: CdpDomain, target?: string): Promise<void>
+  releaseDomain(domain: CdpDomain, target?: CdpChildTarget): Promise<void>
   /**
    * **推荐形态**：作用域持有，退出（含异常）自动释放。
    * 之所以必须有它：只有 `acquireDomain` + `close` 时，长会话无法在读完之后释放
    * `Accessibility`（H16 要求短持有），而单加 `releaseDomain` 又没定义重叠读取如何互不影响。
    */
-  withDomain<T>(domain: CdpDomain, run: () => Promise<T>, target?: string): Promise<T>
+  withDomain<T>(domain: CdpDomain, run: () => Promise<T>, target?: CdpChildTarget): Promise<T>
   /**
    * 资源互斥（H12）。**排队不拒绝**；回调拿到凭证，视觉类命令必须把它交给 `send`。
    *
@@ -82,7 +110,13 @@ export interface CdpSession {
 }
 
 interface Pending {
-  target?: string
+  /**
+   * 域记账键（H17）：主帧为 `''`，子帧为 `attachmentId`。
+   *
+   * 用 `attachmentId` 而不是 `sessionId`：同 ID 被新帧复用时，旧命令的晚到回包
+   * 若按裸 ID 匹配，会作用到新帧身上。
+   */
+  key: string
   reject(error: CdpHubError): void
 }
 
@@ -100,11 +134,11 @@ interface Consumer {
    * `close()` 必须按这里**全部释放**（H14）：旧实现在最后一个消费者关闭时
    * 直接 `stop()`，连 `disable` 都不发（H23）。
    */
-  domains: Map<string, { domain: CdpDomain; target?: string; count: number }>
+  domains: Map<string, { domain: CdpDomain; key: string; sessionId?: string; count: number }>
 }
 
-/** 域在消费者侧的键：`${domain}:${target ?? ''}`，与 `DomainRegistry` 的键一致。 */
-const domainKey = (domain: string, target?: string): string => `${domain}:${target ?? ''}`
+/** 域记账键：主帧为 `''`，子帧为 `attachmentId`（H17）。 */
+const domainKey = (domain: string, key: string): string => `${domain}:${key}`
 
 const autoAttach = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }
 const connections = new WeakMap<WebContents, Connection>()
@@ -129,14 +163,17 @@ export async function openCdpSession(contents: WebContents, binding: Binding): P
 class Connection {
   private readonly transport: WebContents['debugger']
   private readonly consumers = new Set<Consumer>()
+  /** 键是 `sessionId`（transport 需要它），值里带身份 `attachmentId`。 */
   private readonly children = new Map<string, CdpChildTarget>()
-  /** 域引用计数。0a 这一步只服务 `Page`，语义与旧的 `pageUsers` 逐条一致。 */
+  /** 域引用计数。语义与旧的 `pageUsers` 逐条一致。 */
   private readonly domains = new DomainRegistry()
   private stopped?: CdpHubError
   private unsubscribe?: () => void
   private finishStarting!: () => void
   private readonly ready = new Promise<void>((resolve) => { this.finishStarting = resolve })
   private imeInFlight = false
+  /** 本连接内每次 attach 单调递增（H10）。 */
+  private generation = 0
 
   constructor(private readonly contents: WebContents, private readonly binding: Binding) {
     this.transport = contents.debugger
@@ -179,14 +216,14 @@ class Connection {
         this.assertLive(consumer)
         return [...this.children.values()].map((child) => ({ ...child }))
       },
-      getFrameTree: (target) => this.request(consumer, 'Page.getFrameTree', { target }),
+      getFrameTree: (target) => this.frameTree(consumer, target),
       watchPage: (listener, target) => this.watchPage(consumer, listener, target),
       commitIme: (composition, text) => this.commitIme(consumer, composition, text),
       send: <T = unknown>(method: string, params?: Record<string, unknown>, options?: CdpSendOptions) =>
         this.command(consumer, method, params, options) as Promise<T>,
       acquireDomain: (domain, target) => this.acquireDomain(consumer, domain, target),
       releaseDomain: (domain, target) => this.releaseDomain(consumer, domain, target),
-      withDomain: <T>(domain: CdpDomain, run: () => Promise<T>, target?: string) =>
+      withDomain: <T>(domain: CdpDomain, run: () => Promise<T>, target?: CdpChildTarget) =>
         this.withDomain(consumer, domain, run, target),
       withExclusive: <T>(resource: string, run: (lock: VisualLock) => Promise<T>) =>
         this.withExclusive(resource, run),
@@ -194,10 +231,34 @@ class Connection {
     }
   }
 
-  private assertLive(consumer: Consumer, target?: string): void {
+  /**
+   * 会话内某个 target 的作用域。
+   *
+   * `key` 是**身份**（主帧 `''`，子帧 `attachmentId`），`sessionId` 只是 transport 需要的线缆标识。
+   * 域记账、排队项、回包匹配一律按 `key`（H17）。
+   */
+  private scopeOf(handle?: CdpChildTarget): Scope {
+    if (handle === undefined) return ROOT_SCOPE
+    const current = this.children.get(handle.sessionId)
+    // 同 ID 被新帧复用 ⇒ attachmentId 对不上 ⇒ 过期句柄（H10）
+    if (!current || current.attachmentId !== handle.attachmentId) throw new CdpHubError('target-detached')
+    return { key: current.attachmentId, sessionId: current.sessionId }
+  }
+
+  /** 既有方法仍收裸 `sessionId`（兼容 A2 调用方）；按当前 children 解析，解析不到即分离。 */
+  private legacyScope(sessionId?: string): Scope {
+    if (sessionId === undefined) return ROOT_SCOPE
+    const current = this.children.get(sessionId)
+    if (!current) throw new CdpHubError('target-detached')
+    return { key: current.attachmentId, sessionId }
+  }
+
+  private assertLive(consumer: Consumer, scope?: Scope): void {
     if (consumer.closed) throw consumer.closed
     if (this.stopped) throw this.stopped
-    if (target !== undefined && !this.children.has(target)) throw new CdpHubError('target-detached')
+    if (scope && scope.sessionId !== undefined && !this.children.has(scope.sessionId)) {
+      throw new CdpHubError('target-detached')
+    }
   }
 
   private async send(method: string, params = {}, target?: string): Promise<unknown> {
@@ -217,14 +278,19 @@ class Connection {
    * 用 options 对象而不是位置参数：`(method, params, target)` 三个参数里
    * `params` 与 `target` 都是可选，位置调用极容易串位（把 target 当 params 传）。
    */
+  /** 既有方法：legacyScope 可能同步抛错，包在 async 里才能变成 rejection。 */
+  private async frameTree(consumer: Consumer, sessionId?: string): Promise<unknown> {
+    return this.request(consumer, 'Page.getFrameTree', { scope: this.legacyScope(sessionId) })
+  }
+
   private async request(
     consumer: Consumer,
     method: string,
-    options: { params?: Record<string, unknown>; target?: string } = {}
+    options: { params?: Record<string, unknown>; scope?: Scope } = {}
   ): Promise<unknown> {
-    const { params = {}, target } = options
-    this.assertLive(consumer, target)
-    return this.track(consumer, () => this.send(method, params, target), target)
+    const { params = {}, scope = ROOT_SCOPE } = options
+    this.assertLive(consumer, scope)
+    return this.track(consumer, () => this.send(method, params, scope.sessionId), scope.key)
   }
 
   /**
@@ -240,8 +306,9 @@ class Connection {
     params?: Record<string, unknown>,
     options: CdpSendOptions = {}
   ): Promise<unknown> {
-    const { target, lock } = options
-    this.assertLive(consumer, target)
+    const { lock } = options
+    const scope = this.scopeOf(options.target)
+    this.assertLive(consumer, scope)
     const classification = classifyMethod(method)
     if (classification.kind === 'forbidden') throw new CdpHubError('domain-forbidden')
     if (classification.kind === 'unknown') throw new CdpHubError('unknown-method')
@@ -250,10 +317,7 @@ class Connection {
     if (classification.methodClass === 'visual') {
       if (!lock || !isCurrentHolder(this.contents, lock)) throw new CdpHubError('lock-not-held')
     }
-    return this.request(consumer, method, {
-      ...(params === undefined ? {} : { params }),
-      ...(target === undefined ? {} : { target })
-    })
+    return this.request(consumer, method, { params: params ?? {}, scope })
   }
 
   /**
@@ -264,9 +328,9 @@ class Connection {
     return runExclusive(this.contents, resource, run)
   }
 
-  private track<T>(consumer: Consumer, run: () => Promise<T>, target?: string): Promise<T> {
+  private track<T>(consumer: Consumer, run: () => Promise<T>, key: string = ''): Promise<T> {
     return new Promise((resolve, reject) => {
-      const pending: Pending = { target, reject }
+      const pending: Pending = { key, reject }
       consumer.pending.add(pending)
       void run().then(
         (value) => { if (consumer.pending.delete(pending)) resolve(value) },
@@ -324,16 +388,21 @@ class Connection {
    * @param stacked `true` 表示可叠加（`withDomain` 的重叠作用域用）；
    *                `false` 表示幂等（`acquireDomain` 重复取得只算一次）。
    */
-  private hold(consumer: Consumer, domain: CdpDomain, target: string | undefined, stacked: boolean): boolean {
-    const key = domainKey(domain, target)
+  private hold(consumer: Consumer, domain: CdpDomain, scope: Scope, stacked: boolean): boolean {
+    const key = domainKey(domain, scope.key)
     const existing = consumer.domains.get(key)
     if (existing) {
       if (!stacked) return false
       existing.count++
       return false
     }
-    const first = this.domains.acquire(domain, target)
-    consumer.domains.set(key, target === undefined ? { domain, count: 1 } : { domain, target, count: 1 })
+    const first = this.domains.acquire(domain, scope.key)
+    consumer.domains.set(key, {
+      domain,
+      key: scope.key,
+      ...(scope.sessionId === undefined ? {} : { sessionId: scope.sessionId }),
+      count: 1
+    })
     return first
   }
 
@@ -343,8 +412,8 @@ class Connection {
    * @param all `true` 表示整条记账一次性释放（`releaseDomain` / `close`）；
    *            `false` 表示只减一层（`withDomain` 退出）。
    */
-  private unhold(consumer: Consumer, domain: CdpDomain, target: string | undefined, all: boolean): boolean {
-    const key = domainKey(domain, target)
+  private unhold(consumer: Consumer, domain: CdpDomain, scope: Scope, all: boolean): boolean {
+    const key = domainKey(domain, scope.key)
     const existing = consumer.domains.get(key)
     if (!existing) return false
     if (!all) {
@@ -352,30 +421,32 @@ class Connection {
       if (existing.count > 0) return false
     }
     consumer.domains.delete(key)
-    return this.domains.release(domain, target)
+    return this.domains.release(domain, scope.key)
   }
 
-  private acquireDomain(consumer: Consumer, domain: CdpDomain, target?: string): Promise<void> {
-    this.assertLive(consumer, target)
-    if (consumer.domains.has(domainKey(domain, target))) return Promise.resolve()
+  private async acquireDomain(consumer: Consumer, domain: CdpDomain, target?: CdpChildTarget): Promise<void> {
+    const scope = this.scopeOf(target)
+    this.assertLive(consumer, scope)
+    if (consumer.domains.has(domainKey(domain, scope.key))) return Promise.resolve()
     return this.serializePage(async () => {
-      this.assertLive(consumer, target)
-      if (!this.hold(consumer, domain, target, false)) return
+      this.assertLive(consumer, scope)
+      if (!this.hold(consumer, domain, scope, false)) return
       try {
-        await this.request(consumer, `${domain}.enable`, { target })
+        await this.request(consumer, `${domain}.enable`, { scope })
       } catch (error) {
         // enable 没开成：回滚记账，别把"实际没开的域"留给下一个消费者
-        if (!consumer.closed && !this.stopped) this.unhold(consumer, domain, target, true)
+        if (!consumer.closed && !this.stopped) this.unhold(consumer, domain, scope, true)
         throw error
       }
     })
   }
 
-  private releaseDomain(consumer: Consumer, domain: CdpDomain, target?: string): Promise<void> {
-    if (!consumer.domains.has(domainKey(domain, target))) return Promise.resolve()
+  private async releaseDomain(consumer: Consumer, domain: CdpDomain, target?: CdpChildTarget): Promise<void> {
+    const scope = this.scopeOf(target)
+    if (!consumer.domains.has(domainKey(domain, scope.key))) return Promise.resolve()
     return this.serializePage(async () => {
-      if (!this.unhold(consumer, domain, target, true)) return
-      await this.disableDomain(domain, target)
+      if (!this.unhold(consumer, domain, scope, true)) return
+      await this.disableDomain(domain, scope)
     })
   }
 
@@ -383,64 +454,75 @@ class Connection {
     consumer: Consumer,
     domain: CdpDomain,
     run: () => Promise<T>,
-    target?: string
+    target?: CdpChildTarget
   ): Promise<T> {
-    await this.acquireStacked(consumer, domain, target)
+    const scope = this.scopeOf(target)
+    await this.acquireStacked(consumer, domain, scope)
     try {
       return await run()
     } finally {
       // 释放失败不能吞掉业务结果，也不能让记账悬空
-      await this.releaseStacked(consumer, domain, target).catch(() => undefined)
+      await this.releaseStacked(consumer, domain, scope).catch(() => undefined)
     }
   }
 
   /** `withDomain` 的取得：与 `acquireDomain` 的唯一差别是**可叠加**。 */
-  private acquireStacked(consumer: Consumer, domain: CdpDomain, target?: string): Promise<void> {
-    this.assertLive(consumer, target)
+  private acquireStacked(consumer: Consumer, domain: CdpDomain, scope: Scope): Promise<void> {
+    this.assertLive(consumer, scope)
     return this.serializePage(async () => {
-      this.assertLive(consumer, target)
-      if (!this.hold(consumer, domain, target, true)) return
+      this.assertLive(consumer, scope)
+      if (!this.hold(consumer, domain, scope, true)) return
       try {
-        await this.request(consumer, `${domain}.enable`, { target })
+        await this.request(consumer, `${domain}.enable`, { scope })
       } catch (error) {
-        if (!consumer.closed && !this.stopped) this.unhold(consumer, domain, target, false)
+        if (!consumer.closed && !this.stopped) this.unhold(consumer, domain, scope, false)
         throw error
       }
     })
   }
 
-  private releaseStacked(consumer: Consumer, domain: CdpDomain, target?: string): Promise<void> {
+  private releaseStacked(consumer: Consumer, domain: CdpDomain, scope: Scope): Promise<void> {
     return this.serializePage(async () => {
-      if (!this.unhold(consumer, domain, target, false)) return
-      await this.disableDomain(domain, target)
+      if (!this.unhold(consumer, domain, scope, false)) return
+      await this.disableDomain(domain, scope)
     })
   }
 
-  /** 发 `X.disable`。失败意味着域状态不确定，不能移交给下一个消费者。 */
-  private async disableDomain(domain: CdpDomain, target?: string): Promise<void> {
+  /**
+   * 发 `X.disable`。失败意味着域状态不确定，不能移交给下一个消费者。
+   *
+   * **H17**：只有该 attachment **仍是当前帧**时，失败才值得停连接。
+   * 旧实现是 `if (target === undefined || this.children.has(target))`——
+   * 若旧帧的 disable 在飞行中分离、同 `sessionId` 被新帧复用，`has()` 为真，
+   * **会把新帧所在的连接停掉**。
+   */
+  private async disableDomain(domain: CdpDomain, scope: Scope): Promise<void> {
     try {
-      await this.send(`${domain}.disable`, {}, target)
+      await this.send(`${domain}.disable`, {}, scope.sessionId)
     } catch {
-      if (target === undefined || this.children.has(target)) this.stop('command-failed')
+      const current = scope.sessionId === undefined ? undefined : this.children.get(scope.sessionId)
+      const stillCurrent = scope.sessionId === undefined || current?.attachmentId === scope.key
+      if (stillCurrent) this.stop('command-failed')
     }
   }
 
-  private watchPage(consumer: Consumer, listener: PageListener, target?: string): Promise<void> {
+  private watchPage(consumer: Consumer, listener: PageListener, sessionId?: string): Promise<void> {
     return this.serializePage(async () => {
-      this.assertLive(consumer, target)
-      if (consumer.pages.has(target)) {
-        consumer.pages.set(target, listener)
+      const scope = this.legacyScope(sessionId)
+      this.assertLive(consumer, scope)
+      if (consumer.pages.has(sessionId)) {
+        consumer.pages.set(sessionId, listener)
         return
       }
       // Subscribe before enabling: CDP may emit events before replying to Page.enable.
-      consumer.pages.set(target, listener)
-      if (!this.hold(consumer, 'Page', target, false)) return
+      consumer.pages.set(sessionId, listener)
+      if (!this.hold(consumer, 'Page', scope, false)) return
       try {
-        await this.request(consumer, 'Page.enable', { target })
+        await this.request(consumer, 'Page.enable', { scope })
       } catch (error) {
         if (!consumer.closed && !this.stopped) {
-          consumer.pages.delete(target)
-          this.unhold(consumer, 'Page', target, true)
+          consumer.pages.delete(sessionId)
+          this.unhold(consumer, 'Page', scope, true)
         }
         throw error
       }
@@ -454,10 +536,11 @@ class Connection {
     this.reject(consumer, new CdpHubError('closed'))
     this.consumers.delete(consumer)
     return this.serializePage(async () => {
-      for (const { domain, target } of held) {
-        if (!this.unhold(consumer, domain, target, true)) continue
+      for (const { domain, key, sessionId } of held) {
+        const scope: Scope = sessionId === undefined ? { key } : { key, sessionId }
+        if (!this.unhold(consumer, domain, scope, true)) continue
         // An uncertain domain state cannot be handed to another consumer.
-        await this.disableDomain(domain, target)
+        await this.disableDomain(domain, scope)
       }
       // H23：**释放完再决定是否 detach**。旧实现在这里直接 stop('closed')，
       // 连 disable 都不发——若此时 IME 还在飞行、连接要留给下一个消费者，域状态就是不确定的。
@@ -472,22 +555,25 @@ class Connection {
     consumer.pending.clear()
   }
 
-  private dropChild(target: string): void {
-    if (!this.children.delete(target)) return
-    for (const child of this.children.values()) {
-      if (child.parentSessionId === target) this.dropChild(child.sessionId)
+  private dropChild(sessionId: string): void {
+    const child = this.children.get(sessionId)
+    if (!child) return
+    this.children.delete(sessionId)
+    for (const other of this.children.values()) {
+      if (other.parentSessionId === sessionId) this.dropChild(other.sessionId)
     }
-    this.domains.dropTarget(target)
+    // H13：按**身份**清理，且消费者侧记账一起清。
+    // 只清 DomainRegistry 会让记账悬空；同 ID 被复用时新帧计数不为 0 会**跳过 enable**，静默失败。
+    const { attachmentId } = child
+    this.domains.dropTarget(attachmentId)
     const error = new CdpHubError('target-detached')
     for (const consumer of this.consumers) {
-      consumer.pages.delete(target)
-      // H13：消费者侧的持有记账也要一起清。只清 DomainRegistry 会让记账悬空，
-      // 而 sessionId 若被复用，新帧的计数不为 0 会**跳过 enable**，表现为静默失败。
+      consumer.pages.delete(sessionId)
       for (const [key, held] of consumer.domains) {
-        if (held.target === target) consumer.domains.delete(key)
+        if (held.key === attachmentId) consumer.domains.delete(key)
       }
       for (const pending of consumer.pending) {
-        if (pending.target === target) {
+        if (pending.key === attachmentId) {
           consumer.pending.delete(pending)
           pending.reject(error)
         }
@@ -500,8 +586,21 @@ class Connection {
     const target = parent || undefined
     if (target !== undefined && !this.children.has(target)) return
     if (method === 'Target.attachedToTarget') {
-      const { sessionId, targetInfo } = params as { sessionId: string; targetInfo: { type: string } }
-      this.children.set(sessionId, { sessionId, parentSessionId: target, type: targetInfo.type })
+      const { sessionId, targetInfo } = params as {
+        sessionId: string
+        targetInfo: { type: string; targetId?: string }
+      }
+      // 身份 = targetId#generation。sessionId 可能被复用，attachmentId 不会（H10/H17）。
+      const generation = ++this.generation
+      const targetId = targetInfo.targetId ?? sessionId
+      this.children.set(sessionId, {
+        sessionId,
+        targetId,
+        generation,
+        attachmentId: `${targetId}#${generation}`,
+        ...(target === undefined ? {} : { parentSessionId: target }),
+        type: targetInfo.type
+      })
       if (targetInfo.type === 'iframe') {
         void this.send('Target.setAutoAttach', autoAttach, sessionId).catch(() => {
           if (this.children.has(sessionId)) this.stop('command-failed')
@@ -548,4 +647,5 @@ class Connection {
     connections.delete(this.contents)
   }
 }
+
 

@@ -350,7 +350,7 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | ~~2~~ | ~~`pageUsers` → `domainUsers` 折叠~~ | **已被 0a 吸收，删除** |
 | **3** | `acquireDomain` + `close()` 释放全部域（H14）+ **H23** | ✅ 已完成（`fe0bd61` 之后①）；H2/H14/H16/H23/H13 用例 |
 | **4** | 分类表 + 三个新错误码（H11） | H11 两组用例 |
-| **5** | `CdpChildTarget` 加 `targetId`/`generation`/`attachmentId`，`send` 收句柄（H10/H17） | 待做——**唯一有破坏性的一步**（改 `children()` 返回类型） |
+| **5** | `CdpChildTarget` 加 `targetId`/`generation`/`attachmentId`，`send` 收句柄（H10/H17） | ✅ 已完成；7 条新用例 + 反向验证（见 §16.7） |
 | **6** | `withExclusive`（H12/H18） | ✅ 接口与凭证校验完成、17 条自测；**当前无真实调用方**，端到端验证等 A6（§16.6） |
 | **7** | `dropChild` 清理域计数（H13）、H8/H15 禁止项 | H13 用例 |
 
@@ -678,3 +678,56 @@ domains: Map<string, { domain: CdpDomain; target?: string; count: number }>
 | 截图入口接入视觉锁 | **A6** |
 
 
+
+
+### 16.7 句柄与身份落地（H10 / H17，2026-12-11）
+
+**`CdpChildTarget` 现在是身份，不只是 ID：**
+
+```ts
+interface CdpChildTarget {
+  sessionId: string          // transport 需要的线缆标识，**会复用**
+  targetId: string           // CDP 的 targetInfo.targetId
+  generation: number         // 本连接内每次 attach 递增
+  attachmentId: string       // `${targetId}#${generation}` —— 身份
+  parentSessionId?: string
+  type: string
+}
+```
+
+**内部引入 `Scope`**：`{ key, sessionId? }`。
+`key` 是身份（主帧 `''`，子帧 `attachmentId`），域记账 / 排队项 / 回包匹配**一律按 `key`**；
+`sessionId` 只用于发给 transport。
+
+**公开接口的不对称迁移（按审计 P2 的要求）：**
+
+| 接口 | `target` 参数 |
+| --- | --- |
+| 既有四个（`getFrameTree` / `watchPage`） | 仍收裸 `sessionId`，**不得再扩展** |
+| 新增（`send` / `acquireDomain` / `releaseDomain` / `withDomain`） | **只收句柄**；过期或跨连接句柄 → `target-detached` |
+
+**H17 的修复是结构性的，不是加个 if：**
+
+| 旧 | 新 |
+| --- | --- |
+| 域记账键 = 裸 `sessionId` | 键 = `attachmentId` |
+| `pending.target` = 裸 `sessionId` | `pending.key` = `attachmentId` |
+| `disable` 失败判据 `children.has(sessionId)` | 判据 `children.get(sessionId)?.attachmentId === scope.key` |
+
+**一个诚实的发现：第一版 H17 测试是假通过。**
+
+我先按"detach → 同 ID 重挂"写用例，反向验证（把旧判据装回去）时**测试依然全绿**——
+说明那条用例根本没走到这个判据。原因：有 `detachedFromTarget` 时 `dropChild` 会清掉记账，
+`disable` 根本不会被调用。
+
+真正能打到"被复用的 sessionId"上的只有一条路径：
+**没收到 detach 事件、同一 `sessionId` 直接再次 attach**（`children` 被覆盖、旧记账残留）。
+按这个场景重写后，反向验证才真的变红。
+
+> 教训：**反向验证不通过，说明测试测的不是你以为的东西**——这和测试通过同样重要。
+> 另外第一版还错在断言 `detach` 未被调用：最后一名消费者正常 close 时本来就会 detach，
+> 所以改成"留一个幸存消费者，看连接是否被误伤"。
+
+**测试**：新增 7 条（共 42 条 hub 用例）——
+`children()` 返回三元组 / generation 递增 / 同 ID 新帧拒旧句柄 / close 不误发 disable 给新帧 /
+pending 按身份匹配 / 既有方法仍收裸 ID / H17 可达路径。
