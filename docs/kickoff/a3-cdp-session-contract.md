@@ -349,7 +349,7 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | **1** | H1：`request()` 加 params，`send` 透传 | ✅ 已完成（`fe0bd61`）；新增 6 条单测，含反向验证 |
 | ~~2~~ | ~~`pageUsers` → `domainUsers` 折叠~~ | **已被 0a 吸收，删除** |
 | **3** | `acquireDomain` + `close()` 释放全部域（H14）+ **H23** | ✅ 已完成（`fe0bd61` 之后①）；H2/H14/H16/H23/H13 用例 |
-| **4** | 分类表 + 三个新错误码（H11） | H11 两组用例 |
+| **4** | 分类表 + 新错误码（H11/H19） | ✅ 已完成；含**参数约束在路由层强制执行**（`invalid-params`） |
 | **5** | `CdpChildTarget` 加 `targetId`/`generation`/`attachmentId`，`send` 收句柄（H10/H17） | ✅ 已完成；7 条新用例 + 反向验证（见 §16.7） |
 | **6** | `withExclusive`（H12/H18） | ✅ 接口与凭证校验完成、17 条自测；**当前无真实调用方**，端到端验证等 A6（§16.6） |
 | **7** | `dropChild` 清理域计数（H13）、H8/H15 禁止项 | H13 用例 |
@@ -801,3 +801,75 @@ B 只在确实需要抗页面篡改时启用。**C 不做**。
 > 第一次测量时我把「分片（isolated world）」和「一次扫完（main world）」对比，
 > 得出"分片更慢"的结论却归因错了。**公平对照必须同 world**——这是本轮第二个
 > "测量装置影响结论"的例子（第一次是 AX 的 `fetchRelatives` 默认值）。
+
+
+## 18. Page Map 组装落地（2026-12-11）
+
+### 18.1 三个新模块，各有分工
+
+| 模块 | 职责 | 能否脱离 Electron 单测 |
+| --- | --- | --- |
+| `cdp-observation-scripts.ts` | 页面内脚本：单一模板 + 闭集查询 + JSON 原语校验 | ✅（含沙箱内真执行生成的源码） |
+| `cdp-page-map.ts` | 纯计算：探测点规划（H26）、去重（H28）、确定性排序、紧凑 DSL | ✅ |
+| `cdp-observe.ts` | 编排：脚本 → 探测 → CDP → 回退 AX | ✅（注入假的 `runScript` + 假 `port`） |
+
+三层都不 import electron，所以整条观察链路可以在 0.3–0.5 s 内验完，不必起内核。
+
+### 18.2 分工的关键：候选 ≠ 目标
+
+这是 Page Map 最容易被写错的地方，也是 H28 的来源：
+
+```
+脚本产出 7 个候选（按钮内的 span/b/i）
+  → 逐个探测点做命中测试 → 命中项各不相同
+  → 每个命中项沿 AX 祖先链回到**同一个** button
+  → 去重后只有 1 条目标，collapsedFrom = 7
+```
+
+实测折叠比 **0.143**（7 → 1）。不去重的话，地图会被"同一个按钮的 7 条记录"灌满。
+
+### 18.3 探测点的三个细节
+
+| 细节 | 为什么 |
+| --- | --- |
+| 取 `intersection(候选, 可见区)` 的**中心** | 元素部分出视口时，自己的中心可能已在视口外——实测那样 `getNodeForLocation` 返回 `No node found` |
+| 按 `visualViewport` 偏移校正 | pinch 缩放/视觉视口偏移时不可省，否则整批探测点整体偏移 |
+| 坐标取整 | `getNodeForLocation` 只吃整数（±0.5 px 量化） |
+
+### 18.4 四类丢弃分开计数（不得合并）
+
+| 计数 | 含义 | 消费方该做什么 |
+| --- | --- | --- |
+| `notRendered` | rect 零面积（`display:none` / 0×0） | 无可操作对象 |
+| `outOfViewport` | 交集为空 | 先滚动 |
+| `probeFailed` | 交集非空但命中不到 | 重观察 |
+| `axTruncated` | AX 链未到根，**不可判** | 重观察（不得当成 non-interactive） |
+
+把它们合并成 `not-found` 会让上层无法决定"该重观察还是该滚动"——这正是 H26 要分三份的理由。
+
+### 18.5 顺带补上的一个漏洞
+
+审计要求的 H19「方法参数由路由强制」之前只写了函数、**没接进路由**。
+本次接上：`command()` 在分类之后调用 `checkParams`，不通过抛 **`invalid-params`**
+（`Failure` 联合新增该码）。当前强制项：
+
+- `Accessibility.getPartialAXTree` 必须 `fetchRelatives: true`（H25）
+- `DOM.describeNode.depth ≤ 1`
+- `DOM.getDocument.depth ≤ 2`
+- `DOM.pushNodesByBackendIdsToFrontend` 单次 ≤ 64 个
+
+> 这条接上之前，调用方完全可以"忘了传 fetchRelatives"，于是拿到一条没有祖先的链，
+> 再把**文本节点当成目标**——不会报错，只会静默取错目标。
+
+### 18.6 测试
+
+| 层 | 条数 |
+| --- | --- |
+| `cdp-observation-scripts` | 14 |
+| `cdp-page-map` | 18 |
+| `cdp-observe` | 10 |
+| `cdp-ax-target` | 13 |
+| 合计（A3 观察链路） | **55**，全部脱离 Electron |
+
+`cdp-observe` 的用例盯的是**接线**而不是算法：`fetchRelatives:true` 有没有传、
+子帧的 `target` 有没有透传到每一次 CDP 调用、命中测试抛错会不会把整轮观察带崩。

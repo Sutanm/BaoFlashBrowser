@@ -1,0 +1,220 @@
+/**
+ * Page Map 的组装（契约 §5.1 / H26 / H27 / H28 / H30）。
+ *
+ * 输入是观察脚本产出的**几何候选**，输出是**目标**——两者不是一回事：
+ * 一个按钮里的 7 个内联子元素会产出 7 个候选，但只有 1 个目标（实测折叠比 0.143）。
+ *
+ * 本模块只做纯计算，不碰 CDP：命中测试与 AX 取语义由调用方完成，
+ * 让"探测点怎么算""怎么去重""怎么排序"这些最容易写错的判定能脱离运行时单测。
+ */
+
+import type { ViewportInfo } from './cdp-observation-scripts'
+
+export type Rect = [number, number, number, number]
+
+/** 观察脚本产出的候选（几何提示，不是身份）。 */
+export interface MapCandidate {
+  index: number
+  tag: string
+  rect: Rect
+}
+
+/**
+ * 探测点规划结果。
+ *
+ * 三分是刻意的（H26）：`not-rendered` 与 `out-of-viewport` 与 `probe-failed`
+ * 是**三种不同的失效**，合并成 `not-found` 会让消费方无法判断该重观察还是该滚动。
+ */
+export type ProbePlan =
+  | { index: number; outcome: 'planned'; point: { x: number; y: number }; rect: Rect }
+  | { index: number; outcome: 'not-rendered' }
+  | { index: number; outcome: 'out-of-viewport' }
+
+/** 调用方对每个 planned 探测点跑完命中测试 + AX 之后回填的结果。 */
+export type ProbeResolution =
+  | {
+      index: number
+      /** 命中测试失败（探测点位置没有节点）。 */
+      hit: false
+    }
+  | {
+      index: number
+      hit: true
+      /** 目标的 CDP backendNodeId——**身份**。 */
+      target: number
+      role: string
+      name: string
+      /** 链路里没有交互型祖先，回退成了命中项本身（H27）。 */
+      fallback?: 'non-interactive'
+      /** AX 链被截断，该候选不可判（H32）。 */
+      truncated?: boolean
+    }
+
+/** Page Map 的一条。 */
+export interface PageMapEntry {
+  /** 目标身份（CDP backendNodeId）。 */
+  target: number
+  role: string
+  name: string
+  rect: Rect
+  /** 被折叠到这个目标的候选数（含自己）。1 表示没有折叠。 */
+  collapsedFrom: number
+  /** 回退说明（H27）；正常解析为空。 */
+  fallback?: 'non-interactive'
+}
+
+export interface PageMap {
+  entries: PageMapEntry[]
+  /** 被丢弃的候选：`probe-failed` 与 `ax-truncated` 分开计数（H26 / H32）。 */
+  dropped: {
+    notRendered: number
+    outOfViewport: number
+    probeFailed: number
+    axTruncated: number
+  }
+  /** 折叠掉的总候选数（H28）。 */
+  collapsed: number
+  warnings: string[]
+}
+
+/**
+ * 规划探测点（H26）。
+ *
+ * - 候选 rect 是**布局视口坐标**（`getBoundingClientRect` 语义）；
+ * - 取 `intersection(候选, 可见区)` 的**中心**，不是候选自己的中心——
+ *   元素部分出视口时，自己的中心可能已经在视口外（实测那样会 `No node found`）；
+ * - 可见区要按 `visualViewport` 偏移校正（pinch / 视觉视口偏移时会有值）。
+ */
+export function planProbes(candidates: MapCandidate[], viewport: ViewportInfo): ProbePlan[] {
+  const visible = {
+    x: viewport.visualOffsetLeft,
+    y: viewport.visualOffsetTop,
+    width: viewport.width,
+    height: viewport.height
+  }
+
+  return candidates.map((candidate) => {
+    const [left, top, width, height] = candidate.rect
+    if (width <= 0 || height <= 0) return { index: candidate.index, outcome: 'not-rendered' }
+
+    const x1 = Math.max(left, visible.x)
+    const y1 = Math.max(top, visible.y)
+    const x2 = Math.min(left + width, visible.x + visible.width)
+    const y2 = Math.min(top + height, visible.y + visible.height)
+    if (x2 <= x1 || y2 <= y1) return { index: candidate.index, outcome: 'out-of-viewport' }
+
+    // getNodeForLocation 只吃整数（±0.5 px 量化），所以这里必须取整
+    const point = { x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2) }
+    return { index: candidate.index, outcome: 'planned', point, rect: candidate.rect }
+  })
+}
+
+/** 排序用：先上后下、再左后右，最后按身份兜底——保证同样输入产出同样顺序。 */
+function compareEntries(a: PageMapEntry, b: PageMapEntry): number {
+  if (a.rect[1] !== b.rect[1]) return a.rect[1] - b.rect[1]
+  if (a.rect[0] !== b.rect[0]) return a.rect[0] - b.rect[0]
+  if (a.target !== b.target) return a.target - b.target
+  return a.role < b.role ? -1 : a.role > b.role ? 1 : 0
+}
+
+/**
+ * 组装。
+ *
+ * @param limit 目标数上限（H30 的 300 与 D5 对齐）。超限截断并进 `warnings`。
+ */
+export function assemblePageMap(
+  plans: ProbePlan[],
+  resolutions: ProbeResolution[],
+  options: { limit?: number } = {}
+): PageMap {
+  const limit = options.limit ?? 300
+  const dropped = { notRendered: 0, outOfViewport: 0, probeFailed: 0, axTruncated: 0 }
+
+  for (const plan of plans) {
+    if (plan.outcome === 'not-rendered') dropped.notRendered++
+    else if (plan.outcome === 'out-of-viewport') dropped.outOfViewport++
+  }
+
+  const byIndex = new Map<number, ProbeResolution>()
+  for (const resolution of resolutions) byIndex.set(resolution.index, resolution)
+
+  // H28：按**目标身份**去重。同一个按钮里的多个候选会折叠成一条。
+  const merged = new Map<number, PageMapEntry>()
+  let collapsed = 0
+
+  for (const plan of plans) {
+    if (plan.outcome !== 'planned') continue
+    const resolution = byIndex.get(plan.index)
+    if (!resolution) {
+      dropped.probeFailed++
+      continue
+    }
+    if (!resolution.hit) {
+      dropped.probeFailed++
+      continue
+    }
+    if (resolution.truncated) {
+      dropped.axTruncated++
+      continue
+    }
+
+    const existing = merged.get(resolution.target)
+    if (existing) {
+      existing.collapsedFrom++
+      collapsed++
+      continue
+    }
+    merged.set(resolution.target, {
+      target: resolution.target,
+      role: resolution.role,
+      name: resolution.name,
+      rect: plan.rect,
+      collapsedFrom: 1,
+      ...(resolution.fallback === undefined ? {} : { fallback: resolution.fallback })
+    })
+  }
+
+  const ordered = [...merged.values()].sort(compareEntries)
+  const warnings: string[] = []
+  let entries = ordered
+  if (ordered.length > limit) {
+    entries = ordered.slice(0, limit)
+    warnings.push(`targets-truncated: ${ordered.length} > ${limit}`)
+  }
+  if (collapsed > 0) warnings.push(`collapsed: ${collapsed} candidates into ${merged.size} targets`)
+  if (dropped.probeFailed > 0) warnings.push(`probe-failed: ${dropped.probeFailed}`)
+  if (dropped.axTruncated > 0) warnings.push(`ax-truncated: ${dropped.axTruncated}`)
+
+  return { entries, dropped, collapsed, warnings }
+}
+
+/** 名字截断：紧凑 DSL 用，超长会让地图失去"能读"的价值。 */
+const NAME_LIMIT = 48
+
+function clipName(name: string): string {
+  const flat = name.replace(/\s+/g, ' ').trim()
+  return flat.length <= NAME_LIMIT ? flat : flat.slice(0, NAME_LIMIT - 1) + '…'
+}
+
+/**
+ * 紧凑 DSL（§5.1 第 3 条）。
+ *
+ * 每行：`#序号 角色 "名字" x,y 宽x高 [+折叠数] [~回退]`
+ *
+ * 用 backendNodeId 的后四位作序号：既能回指身份，又不会让每行变长。
+ * 实测口径：4399 的 345 个目标 → 约 11 KB（原始 `AXNode` JSON 是 173 KB）。
+ */
+export function toDsl(map: PageMap): string {
+  return map.entries.map((entry) => {
+    const parts = [
+      `#${entry.target}`,
+      entry.role || 'unknown',
+      JSON.stringify(clipName(entry.name)),
+      `${entry.rect[0]},${entry.rect[1]}`,
+      `${entry.rect[2]}x${entry.rect[3]}`
+    ]
+    if (entry.collapsedFrom > 1) parts.push(`+${entry.collapsedFrom - 1}`)
+    if (entry.fallback === 'non-interactive') parts.push('~')
+    return parts.join(' ')
+  }).join('\n')
+}

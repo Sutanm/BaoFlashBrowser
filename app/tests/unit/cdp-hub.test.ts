@@ -466,6 +466,27 @@ describe('CDP Hub', () => {
     expect(methods(transport)).toContain('DOM.describeNode')
   })
 
+  it('H19：路由强制参数约束——getPartialAXTree 缺 fetchRelatives:true 直接被拒', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await expect(session.send('Accessibility.getPartialAXTree', { backendNodeId: 7 }))
+      .rejects.toMatchObject({ code: 'invalid-params' })
+    expect(methods(transport)).not.toContain('Accessibility.getPartialAXTree')
+
+    // 带上正确参数才放行
+    await expect(session.send('Accessibility.getPartialAXTree', { backendNodeId: 7, fetchRelatives: true }))
+      .resolves.toBeDefined()
+    expect(methods(transport)).toContain('Accessibility.getPartialAXTree')
+  })
+
+  it('H19：describeNode 的 depth 上限在路由层生效', async () => {
+    const { transport, open } = fixture()
+    const session = await open()
+    await expect(session.send('DOM.describeNode', { backendNodeId: 1, depth: 5 }))
+      .rejects.toMatchObject({ code: 'invalid-params' })
+    expect(methods(transport)).not.toContain('DOM.describeNode')
+  })
+
   // ---------- 句柄与身份（H10 / H17） ----------
 
   const attach = (transport: ReturnType<typeof fixture>['transport'], sessionId: string, targetId?: string) =>

@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron'
-import { classifyMethod } from './cdp-commands'
+import { checkParams, classifyMethod } from './cdp-commands'
 import { DomainRegistry } from './cdp-domains'
 import type { CdpDomain } from './cdp-domains'
 import { isCurrentHolder, withExclusive as runExclusive } from './cdp-locks'
@@ -35,7 +35,7 @@ type Binding = Pick<TabIdentitySnapshot, 'tabId' | 'bindingId'>
 type Failure = 'binding-stale' | 'navigation-stale' | 'unavailable' | 'busy' | 'detached' | 'closed' |
   'target-detached' | 'command-failed' |
   // A3 契约 §5：受控命令面新增的四个拒绝码
-  'domain-not-acquired' | 'domain-forbidden' | 'unknown-method' | 'lock-not-held'
+  'domain-not-acquired' | 'domain-forbidden' | 'unknown-method' | 'lock-not-held' | 'invalid-params'
 type PageListener = (method: string, params: unknown) => void
 
 export class CdpHubError extends Error {
@@ -317,6 +317,10 @@ class Connection {
     if (classification.methodClass === 'visual') {
       if (!lock || !isCurrentHolder(this.contents, lock)) throw new CdpHubError('lock-not-held')
     }
+    // H19：参数约束由路由强制。`getPartialAXTree` 必须 fetchRelatives:true（H25）、
+    // `describeNode.depth ≤ 1`、`getDocument.depth ≤ 2`、批量限量。
+    // 这些不是"建议"——放过去就是一次悄悄多抓整棵子树。
+    if (checkParams(method, params ?? {}) !== undefined) throw new CdpHubError('invalid-params')
     return this.request(consumer, method, { params: params ?? {}, scope })
   }
 
@@ -647,5 +651,6 @@ class Connection {
     connections.delete(this.contents)
   }
 }
+
 
 
