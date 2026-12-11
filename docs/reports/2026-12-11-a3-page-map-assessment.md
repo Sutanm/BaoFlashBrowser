@@ -264,6 +264,33 @@ fixture 372 个 DOM 节点、含 open/closed shadow root 与 iframe、隐藏窗�
 > 要进去必须 `Target.attachToTarget` 取 sessionId；
 > ② quads 为空数组 ⇒ `not-visible`，不是异常。
 
+#### 2.8.5 老项目（BaoFlashBrowser）自动化实现的可用遗产
+
+老项目是 Electron 11 / Chromium 87、用户脚本形态，**代码不可直接搬**（我们没有 `webview`、有 CDP）。
+但它把同一批问题在真实产品里跑过，留下了**具体数值和失败教训**。源码在本机
+`D:\java_workspace\BaoFlashBrowser`，以下逐条标注文件与位置。
+
+| 老项目的做法 | 位置 | 对我们的价值 |
+| --- | --- | --- |
+| 模板匹配阈值 **0.9**；多尺度 **[0.75, 1, 1.25]**；DPI 兜底 **[0.5, 1/1.75, 1/1.5, 0.8]**，且注明"**仅 miss 时的兜底，不参与常规快跑**" | `src/shared/automation/vision-policy.ts:1-9` | **我们 §3.3 的"相似度阈值"一直没数**——这里有一个在产线跑过的起点 |
+| 每个引用自带 `viewportTransform{scaleX, scaleY}`，用它做缩放预测 | 同上 `:28-69` | 这正是 **R1「值必须带适用域」** 的实现形态：存变换本身，而不是存一个 `transformVersion` 计数器（我们已按此方向取消代际） |
+| 缩放预测带**有效性护栏**：各向异性 skew ≤ 3% 才接受、预测值须落在 [0.25, 4]、多引用间离散度 ≤ 2%，否则**返回 undefined 交给兜底** | 同上 `:52-69` | 与我们"声明不了 `T_point` 就不许声称 `within`"是同一思路：**算不准就不给预测** |
+| 捕获类型分 `viewport` / `region` / `surface` 三类，各自不同的缩放语义（region 恒为 1） | 同上 `:37-97` | 比我们的"A/B 两类"更细，可直接采用为引用分类的第三维 |
+| **"DPI 兜底"专治物理像素 vs 逻辑像素**：注释写明外部截图常是 Windows 物理像素，而 BrowserView 帧是逻辑像素 | 同上 `:3-8` | **与我们 T4 实测的"`capturePage` 返回物理像素（120×30 CSS → 180×45 @DPR1.5）"是同一个坑**，老项目已为它建了兜底梯子 |
+| Surface 绑定记住 `viewport{width,height}`；**视口尺寸一变就重新探测** | `automation-frame-assistant.user.js:650-657` | 这是"几何变化要判失效"的**具体而窄的落法**：只对 surface 绑定做，不搞全局代际 |
+| `visibleGameSurfaceRect()` 把 surface 矩形**按视口裁剪** | 同上 `:643-649` | 与我们 T4 的"quads 不按 `overflow` 裁剪"正好互补：老化项目自己补了裁剪 |
+| 坐标为**相对 surface 的归一化 0..10000**，并显式记视口尺寸做步长补偿 | 同上 `:658-668` | 就是我们 §4.1 的"surface 局部/归一化坐标"，且给了具体刻度 |
+| Surface 指纹 token `BFG1:`（base64 了 version/kind/label/source/frameUrl/width/height） | 同上 `:671-676` | **surface 上的 `DurableTargetSpec` 先例**：可序列化、带来源与尺寸、带版本号 |
+| 识别前**先把面板收起**，等 **260 ms** 过渡结束再截帧；注释写明"过渡会被截进识别帧" | 同上 `:291-306` | 与我们"`Overlay.highlightQuad` 会进截图"是同一类污染，他们用**时间**解决 |
+| 用 `viewport revision` 变化 → **重试捕获**；并有 REPRO 用例："运行时页面缩放与授权时不同"导致匹配失败，改为**重算 surface 缩放** | `tests/automation-vision-policy.test.ts:72`、`:337` | **缩放不一致是真实踩过的 bug**，不是假想；我们把它列为 `transform-stale` 是对的 |
+
+**不适用**：OCR sidecar（Paddle/Tesseract，属 A6）· `webview` 形态的注入通道 · 用户脚本打包分发。
+
+> **净结论**：老项目没有给我们"新架构"，但给了三样东西——
+> ① 一组**在产线跑过的数值**（阈值 0.9、多尺度、DPI 兜底）；
+> ② 一个**更细的引用分类**（viewport / region / surface）；
+> ③ 两条**已经付过代价的教训**（物理像素 vs 逻辑像素、过渡动画污染截帧）。
+
 #### 实测到的七个坑（每一条都会改变实现）
 
 | # | 坑 | 后果 |
