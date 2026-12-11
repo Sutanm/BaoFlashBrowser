@@ -13,7 +13,7 @@ import type { CdpChildTarget, CdpDomain } from './cdp-hub'
 import { resolveTargetFromAx } from './cdp-ax-target'
 import type { AxLikeNode } from './cdp-ax-target'
 import { assemblePageMap, planProbes, toDsl } from './cdp-page-map'
-import type { MapCandidate, PageMap, ProbeResolution } from './cdp-page-map'
+import type { MapCandidate, PageMap, ProbePlan, ProbeResolution } from './cdp-page-map'
 import { buildObservationScript, CANDIDATE_LIMIT, parseObservationResult } from './cdp-observation-scripts'
 import type { ObservationScriptError } from './cdp-observation-scripts'
 
@@ -109,10 +109,10 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   const resolutions: ProbeResolution[] = []
 
   const probeStarted = now()
-  for (const plan of plans) {
-    if (plan.outcome !== 'planned') continue
-    const callStarted = now()
 
+  /** 处理单个探测点。抽成函数是为了让域作用域只包一层，而不是散在循环里。 */
+  const probeOne = async (plan: Extract<ProbePlan, { outcome: 'planned' }>): Promise<void> => {
+    const callStarted = now()
     let hit: { backendNodeId?: number } | undefined
     try {
       hit = await port.send<{ backendNodeId?: number }>(
@@ -124,13 +124,13 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       // 视口内但拿不到节点：H26 的 probe-failed，不与其他失效合并
       resolutions.push({ index: plan.index, hit: false })
       maxCallMs = Math.max(maxCallMs, now() - callStarted)
-      continue
+      return
     }
     const hitBackend = hit?.backendNodeId
     if (hitBackend === undefined) {
       resolutions.push({ index: plan.index, hit: false })
       maxCallMs = Math.max(maxCallMs, now() - callStarted)
-      continue
+      return
     }
 
     // H25：必须 fetchRelatives:true —— 命中项常是候选内部的文本元素，
@@ -145,7 +145,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     if (!hitNode) {
       resolutions.push({ index: plan.index, hit: true, target: hitBackend, role: '', name: '', truncated: true })
       maxCallMs = Math.max(maxCallMs, now() - callStarted)
-      continue
+      return
     }
 
     const resolved = resolveTargetFromAx(nodes, hitNode)
@@ -165,6 +165,17 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     }
     maxCallMs = Math.max(maxCallMs, now() - callStarted)
   }
+
+  // 域按作用域持有（H16）：观察一结束就释放，不在会话期间常驻——
+  // 实测 AX 域长持有会让渲染进程内存持续上涨（比对照组多 5.6 MB / 20 s）。
+  await port.withDomain('DOM', async () => {
+    await port.withDomain('Accessibility', async () => {
+      for (const plan of plans) {
+        if (plan.outcome !== 'planned') continue
+        await probeOne(plan)
+      }
+    }, target)
+  }, target)
   const probeMs = now() - probeStarted
 
   const map = assemblePageMap(plans, resolutions, { limit })
@@ -186,3 +197,4 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+

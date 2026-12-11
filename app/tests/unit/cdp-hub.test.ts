@@ -200,6 +200,7 @@ describe('CDP Hub', () => {
   it('send 透传 params，不吞参数', async () => {
     const { transport, open } = fixture()
     const session = await open()
+    await session.acquireDomain('DOM')
     await session.send('DOM.getNodeForLocation', { x: 12, y: 34 })
     expect(transport.sendCommand).toHaveBeenCalledWith('DOM.getNodeForLocation', { x: 12, y: 34 }, undefined)
   })
@@ -207,6 +208,7 @@ describe('CDP Hub', () => {
   it('send 省略 params 时传空对象（不传 undefined）', async () => {
     const { transport, open } = fixture()
     const session = await open()
+    await session.acquireDomain('Page')
     await session.send('Page.getLayoutMetrics')
     expect(transport.sendCommand).toHaveBeenCalledWith('Page.getLayoutMetrics', {}, undefined)
   })
@@ -246,6 +248,7 @@ describe('CDP Hub', () => {
     transport.emit('message', {}, 'Target.attachedToTarget',
       { sessionId: 'child', targetInfo: { type: 'iframe' } }, '')
     const handle = childHandle(session)
+    await session.acquireDomain('DOM', handle)
     await session.send('DOM.getContentQuads', { backendNodeId: 7 }, { target: handle })
     expect(transport.sendCommand).toHaveBeenCalledWith('DOM.getContentQuads', { backendNodeId: 7 }, 'child')
     // 已分离的子 target 必须被拒（沿用既有 target-detached）
@@ -386,6 +389,7 @@ describe('CDP Hub', () => {
   it('H18：视觉命令不带凭证被拒，且不触碰 transport', async () => {
     const { transport, open } = fixture()
     const session = await open()
+    await session.acquireDomain('Overlay')
     await expect(session.send('Overlay.highlightQuad', QUAD)).rejects.toMatchObject({ code: 'lock-not-held' })
     expect(methods(transport)).not.toContain('Overlay.highlightQuad')
   })
@@ -393,6 +397,7 @@ describe('CDP Hub', () => {
   it('H18：持锁时视觉命令可以发出', async () => {
     const { transport, open } = fixture()
     const session = await open()
+    await session.acquireDomain('Overlay')
     await session.withExclusive('visual', async (lock) => {
       await session.send('Overlay.highlightQuad', QUAD, { lock })
       await session.send('Overlay.hideHighlight', {}, { lock })
@@ -404,6 +409,7 @@ describe('CDP Hub', () => {
   it('H18：临界区结束后凭证失效（拿旧锁发命令被拒）', async () => {
     const { transport, open } = fixture()
     const session = await open()
+    await session.acquireDomain('Overlay')
     let stale: { resource: string; token: symbol } | undefined
     await session.withExclusive('visual', async (lock) => { stale = lock })
     expect(stale).toBeDefined()
@@ -450,6 +456,7 @@ describe('CDP Hub', () => {
   it('临界区内抛错不阻塞后续，且凭证不残留', async () => {
     const { open } = fixture()
     const session = await open()
+    await session.acquireDomain('Overlay')
     await expect(session.withExclusive('visual', async () => { throw new Error('boom') }))
       .rejects.toThrow('boom')
     // 后续临界区照常可用
@@ -462,6 +469,7 @@ describe('CDP Hub', () => {
   it('非视觉命令不需要凭证', async () => {
     const { transport, open } = fixture()
     const session = await open()
+    await session.acquireDomain('DOM')
     await session.send('DOM.describeNode', { backendNodeId: 1 })
     expect(methods(transport)).toContain('DOM.describeNode')
   })
@@ -469,6 +477,7 @@ describe('CDP Hub', () => {
   it('H19：路由强制参数约束——getPartialAXTree 缺 fetchRelatives:true 直接被拒', async () => {
     const { transport, open } = fixture()
     const session = await open()
+    await session.acquireDomain('Accessibility')
     await expect(session.send('Accessibility.getPartialAXTree', { backendNodeId: 7 }))
       .rejects.toMatchObject({ code: 'invalid-params' })
     expect(methods(transport)).not.toContain('Accessibility.getPartialAXTree')
@@ -482,6 +491,7 @@ describe('CDP Hub', () => {
   it('H19：describeNode 的 depth 上限在路由层生效', async () => {
     const { transport, open } = fixture()
     const session = await open()
+    await session.acquireDomain('DOM')
     await expect(session.send('DOM.describeNode', { backendNodeId: 1, depth: 5 }))
       .rejects.toMatchObject({ code: 'invalid-params' })
     expect(methods(transport)).not.toContain('DOM.describeNode')
@@ -552,6 +562,7 @@ describe('CDP Hub', () => {
     const session = await open()
     attach(transport, 'child', 'T-old')
     const oldHandle = session.children()[0]
+    await session.acquireDomain('DOM', oldHandle)
 
     // 让旧帧的命令一直挂着
     let releaseOld: (value: unknown) => void = () => undefined
@@ -563,6 +574,7 @@ describe('CDP Hub', () => {
     detach(transport, 'child')
     attach(transport, 'child', 'T-new')
     const newHandle = session.children()[0]
+    await session.acquireDomain('DOM', newHandle)
 
     // 旧帧的挂起请求被拒
     await expect(pending).rejects.toMatchObject({ code: 'target-detached' })
@@ -610,9 +622,13 @@ describe('CDP Hub', () => {
 
     // 旧判据 `children.has(sessionId)` 为真 ⇒ stop('command-failed') ⇒ 幸存者被波及
     expect(transport.detach).not.toHaveBeenCalled()
+    await survivor.acquireDomain('DOM')
     await expect(survivor.send('DOM.describeNode', { backendNodeId: 1 })).resolves.toBeDefined()
   })
 })
+
+
+
 
 
 

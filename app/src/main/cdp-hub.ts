@@ -312,6 +312,12 @@ class Connection {
     const classification = classifyMethod(method)
     if (classification.kind === 'forbidden') throw new CdpHubError('domain-forbidden')
     if (classification.kind === 'unknown') throw new CdpHubError('unknown-method')
+    // H2：域必须先取得。不强制的话调用方会"忘了 enable 也能跑"，
+    // 直到某天依赖该域的事件/状态，才在很远的地方炸。
+    if (classification.domain !== undefined &&
+      !consumer.domains.has(domainKey(classification.domain, scope.key))) {
+      throw new CdpHubError('domain-not-acquired')
+    }
     // 视觉类必须在临界区内发出，且凭证得是**当前**持锁者——
     // 只查"有没有人持锁"会把别人的锁当成自己的（H18）。
     if (classification.methodClass === 'visual') {

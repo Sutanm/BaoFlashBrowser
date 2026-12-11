@@ -1,5 +1,7 @@
 import type { WindowController } from './types'
 import { CdpHubError, openCdpSession } from '../cdp-hub'
+import { observePageMap } from '../cdp-observe'
+import { OBSERVATION_WORLD_ID } from '../cdp-observation-scripts'
 import { tabRegistry } from '../tab-registry'
 import type { TabIdentitySnapshot } from '../tab-registry'
 
@@ -43,6 +45,29 @@ export async function captureTabPage(tabId: number) {
   const { contents, identity } = resolveTabPage(tabId)
   const image = await contents.capturePage()
   return { identity: currentDocument(identity), image }
+}
+
+/**
+ * 跑一次完整观察，产出 Page Map（A3）。
+ *
+ * 页面内脚本走 **isolated world 主帧**（实测 `WebFrameMain` 没有
+ * `executeJavaScriptInIsolatedWorld`，只有 `WebContents` 有——见契约 §17.1）。
+ * CDP 那部分由 hub 的会话承担，域在编排层用 `withDomain` 短持有（H16）。
+ */
+export async function observeTabPageMap(tabId: number, options: { limit?: number } = {}) {
+  const { contents, identity } = resolveTabPage(tabId)
+  const session = await openCdpSession(contents, identity)
+  try {
+    currentDocument(identity)
+    const result = await observePageMap({
+      runScript: (source) => contents.executeJavaScriptInIsolatedWorld(OBSERVATION_WORLD_ID, [{ code: source }]),
+      port: session,
+      ...(options.limit === undefined ? {} : { limit: options.limit })
+    })
+    return { identity: currentDocument(identity), map: result.map, dsl: result.dsl, stats: result.stats }
+  } finally {
+    await session.close()
+  }
 }
 
 /** 设置是进程级的：一处改动后所有窗口都要重绘（主题/标题栏 overlay/默认引擎）。 */
