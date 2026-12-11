@@ -13,3 +13,7 @@
 # 这些是本机调试的中间物，不是交付物；app/.tmp 曾累计到 7 GB 以上。
 /.tmp/
 /app/.tmp/
+
+# 依赖目录：正常只在 app/ 下（由 app/.gitignore 覆盖）。
+# 从仓库根跑 vitest 等工具时可能在这里生成缓存，一并忽略。
+/node_modules/

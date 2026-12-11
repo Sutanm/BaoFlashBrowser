@@ -120,34 +120,49 @@ zoom 1 / 1.25 / 1.5 下，120×60 CSS 的元素截图分别为 180×90 / 225×11
 | 分片扫描几何（4 ms 预算） | 15 ms | 4.4 ms | 同上 |
 | **逐节点 `getPartialAXTree` × 50** | **7.6 ms** | 4.3 ms | ≈0.15 ms/次，基本等于纯 IPC |
 
-**因此观察分五步实现**：
+**因此观察分六步实现**：
 
 ```
-① 分片扫描几何：页面内跑 A3 自有的只读脚本，遍历 DOM 取 getBoundingClientRect，
+① 分片扫描几何：页面内跑 A3 自有的只读脚本（isolated world），遍历 DOM 取 getBoundingClientRect，
    每 8 ms（或 4 ms）让出一次 —— 8000 元素 20 ms，单次阻塞 < 10 ms
    产出：候选的 rect（**只是几何提示，不是身份**）
-② 命中测试：DOM.getNodeForLocation(rect 中心) → backendNodeId       ≈0.09 ms
-③ 取语义：getPartialAXTree({backendNodeId, fetchRelatives: true})    ≈0.33 ms
-   → 带回祖先链与 role
-④ 定目标：取**最近的交互型祖先**；再 getContentQuads(目标) 得最终几何  ≈0.10 ms
-⑤ 合成紧凑 DSL
-────────────────────────────────────────────
-单候选 ≈ 0.5 ms；300 候选 ≈ 150 ms，单次阻塞 < 1 ms
-（对比 getFullAXTree：758 ms / 冻结 470 ms）
+② 探测点 = intersect(候选 rect, 视口 rect) 的中心；空交集三分：
+   not-rendered / out-of-viewport / probe-failed（H26）
+③ 命中：DOM.getNodeForLocation(探测点) → backendNodeId + frameId       ≈0.09 ms
+   —— 必须在**候选所属帧**的 session 上执行（H29）
+④ 取语义：getPartialAXTree({backendNodeId, fetchRelatives: true})       ≈0.33 ms
+   → 祖先链 + role
+⑤ 定目标：沿 AX 的 parentId 从命中项往上走，取**最近的交互型祖先**；
+   无则回退到命中项并标 non-interactive；链被截断则判 ax-truncated     （H27 / H32）
+⑥ 按目标 backendNodeId **去重** + getContentQuads(目标) 得最终几何     ≈0.10 ms
 ```
 
-> **★ 第②–④ 步是 R1 实测确立的，与早期写法不同。** 关键发现两条：
-> 1. **命中的通常不是候选本身**——点 `<button><span><b>` 的中心，`getNodeForLocation`
->    返回的是 `<b>`（role=`none`）。不取祖先就会把文本节点当成目标。
+> **为什么要去重（H28）**：实测一个按钮内 7 个内联子元素作为候选，
+> 命中项各不相同（`<span>`×3、`<b>`×2、`<i>`×2），**解析出的目标全是同一个 `backendNodeId`**，
+> 折叠比 **0.143**。不去重的话 Page Map 会输出 7 条指向同一按钮的条目。
+
+> **交互型怎么判（H27）**：角色闭集 + **属性信号 `focusable`/`editable`**。
+> 实测：`<td contenteditable>` 的 role 是 `LayoutTableCell`（不在闭集里），
+> 但带 `focusable, editable` 属性，靠属性才兜得住；
+> 而 `<li onclick>`（role=`listitem`）、`<div onclick>`/`<span onclick>`（role=`generic`）
+> **没有任何信号**——AX 看不到事件监听器，这类只能回退到命中项。
+
+> **截断要显式（H32）**：`getPartialAXTree` 的返回**没有 `truncated` 字段**（协议已核），
+> 所以我们自己合成：链未到达 `RootWebArea` 即判截断。实测正常链是
+> `button / generic×7 / none×2 / RootWebArea`，共 11 节点。
+
+> 单候选 ≈0.5 ms；300 候选 ≈150 ms，单次阻塞 < 1 ms（对比 `getFullAXTree`：758 ms / 冻结 470 ms）。
+> **150 ms 是"一次观察"的成本，不是"每动作"的成本**——观察只在导航与 Page Map 刷新时发生。
+
+> **两条支撑上表的关键实测**：
+> 1. **命中的通常不是候选本身**——点 `<button><span><b>` 的中心返回的是 `<b>`（role=`none`）。
 > 2. **`describeNode` 不返回 `parentId`**，所以 DOM 祖先链走不通；祖先只能从 AX 拿，
->    而 `getPartialAXTree({fetchRelatives:true})` 正好带回完整祖先链（实测 5 节点 / 2.3 KB）。
+>    而 `getPartialAXTree({fetchRelatives:true})` 正好带回完整祖先链（实测 5–11 节点 / 2.3 KB）。
 >
-> 这条链路**完全不需要 `Runtime.*`**：脚本只提供几何，身份一律来自命中测试 + AX。
-> 因此 H21 原设想的 `objectId → DOM.requestNode` 不再需要——那要多开一个 `Runtime.*` 方法。
+> 因此这条链路**完全不需要 `Runtime.*`**：脚本只提供几何，身份一律来自命中测试 + AX。
+> 早期设想的 `objectId → DOM.requestNode` 已作废（H31 已把 `DOM.requestNode` 移出允许集）。
 
 **语义仍来自 Blink 的 AX**，不是自己推断 role——这是与"纯 DOM 猜测"的关键区别。
-
-> `fetchRelatives:true` 成本 0.325 ms vs false 的 0.174 ms，**不到两倍**，不值得为省钱先取一次再补。
 
 > **分片期间若发生导航或绑定变更，整轮候选丢弃**（契约 H22）——
 > 逐条判失效会得到"一半旧帧、一半新帧"的混合地图，比整轮重来更危险。

@@ -81,10 +81,11 @@ describe('CDP 方法分类', () => {
     expect(classifyMethod('Page.getFrameOwner').kind).toBe('unknown')
   })
 
-  it('requestNode 允许：这是页面脚本 → CDP 节点的唯一通路（H21）', () => {
-    expect(classifyMethod('DOM.requestNode')).toEqual({
-      kind: 'allowed', methodClass: 'observe', domain: 'DOM'
-    })
+  it('DOM.requestNode 不放行：H24 之后它没有合法生产者（H31）', () => {
+    // 观察链路走命中测试 + AX 祖先链，不再需要 objectId。
+    // 留着它只会成为重新打开 Runtime.* 那条路的入口。
+    expect(classifyMethod('DOM.requestNode').kind).toBe('unknown')
+    expect(allowedMethods()).not.toContain('DOM.requestNode')
   })
 })
 

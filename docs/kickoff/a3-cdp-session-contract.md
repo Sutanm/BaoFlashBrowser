@@ -394,7 +394,7 @@ const DOMAIN_OF = (method: string): CdpDomain | undefined => ...  // 前缀映�
 | **1** | AX 短持有没有释放接口；只有幂等 `acquireDomain` + `close` | ✅ 成立，H16 与接口自相矛盾 | 新增 **`withDomain`（作用域持有）+ `releaseDomain`**；引用计数使重叠读取互不影响。另补 **H23**：最后消费者关闭时**先 disable 再决定是否 detach**（原实现直接 `stop('closed')`，根本不发 disable） |
 | **2** | 视觉锁只保证排队，不能证明 Overlay 命令由持锁者发出；截图入口未共用；嵌套会自锁 | ✅ 成立，`isLocked` 会把别人的锁当自己的 | 新增 **`VisualLock` 凭证**：`withExclusive` 回调参数给出，`send` 视觉类必须携带，否则 `lock-not-held`（**H18**）。临界区内的截图走 `assertHeld` 非重入路径 |
 | **3** | `generation` 只保护入口，不保护异步收尾；域状态仍按裸 sessionId 建键 | ✅ 成立；且现有 `close()` 的失败分支 `this.children.has(target)` 在同 ID 复用时**会误停新帧所在连接** | 新增 **H17**：域状态/排队项/回包一律按 `attachmentId`（`targetId#generation`）建键；晚到回包指向已丢弃 attachment 时**直接丢弃** |
-| **4** | H9/H15 没覆盖仍获准的整页命令；`fetchRelatives` 默认是 `true` | ✅ 成立，已在协议里核对：`Whatever to fetch ancestors, siblings and children. **Defaults to true**` | 新增 **H19**（参数强制：`fetchRelatives:false`、`depth` 上限、批量限 64）与 **H20**（`DOMSnapshot` **移出在线观察路径**，降为离线例外） |
+| **4** | H9/H15 没覆盖仍获准的整页命令；`fetchRelatives` 默认是 `true` | ✅ 成立，已在协议里核对（**注：当时给的"必须 false"已被 H25 取代**）：`Whatever to fetch ancestors, siblings and children. **Defaults to true**` | 新增 **H19**（参数强制：`fetchRelatives:false`、`depth` 上限、批量限 64）与 **H20**（`DOMSnapshot` **移出在线观察路径**，降为离线例外） |
 | **5** | Page Map 主路径缺"几何候选 → CDP 节点"这一步 | ✅ **成立且致命**——`describeNode` 要已有 `nodeId`/`backendNodeId`，而页面脚本只有 JS 对象 | 新增 **H21**：页面内只允许 A3 自有脚本（`evaluateObservationScript`），链路补全为 `evaluateObservationScript → objectId → DOM.requestNode → nodeId → describeNode → backendNodeId`；`DOM.requestNode` 已加进允许集。另补 **H22**：分片期间导航则整轮丢弃 |
 
 ### 13.2 P2
@@ -510,3 +510,80 @@ H21 原先担心的那个缺口自然消失。
 
 > **E2 需注意**：isolated world 读得到 DOM 结构与 `getBoundingClientRect`，但读不到页面 JS 设置的
 > **自定义属性**（`element.customProp`）。若某条定位配方依赖页面运行时状态，只能退回 main world 并显式标注。
+
+## 16. 工程约定裁决与观察链路红队（2026-12-11）
+
+### 16.1 E1–E3 裁决
+
+| # | 事项 | 结论 |
+| --- | --- | --- |
+| **E1** | 脚本存放 | **独立模块 `cdp-observation-scripts.ts`**（模块不 import electron），并用三条约束消灭漂移：① `ScriptId` 闭集 + `satisfies Record<ScriptId, ScriptSpec>`（加 id 不写 spec 即**编译错误**）；② 参数只经**单一 JSON 实参**传入，禁止字符串拼接；③ 返回体**只许 JSON 原语**，出现 `objectId`/`nodeId`/函数即 `script-contract-violation` |
+| **E2** | 运行世界 | **isolated only，不设运行时逃生口**。H24 已确立"脚本只产几何提示"，身份来自浏览器内部（命中测试 + AX 祖先链），页面对其不可观测、不可篡改。<br>若将来确需 main world，必须新增 `world:'main'` **注册项**，且其产出**不参与定位**（只用于展示/诊断），并由一条测试断言 **main-world 脚本集合为空**——让"加一个 main 脚本"必然变红，逼出一次显式裁决 |
+| **E3** | 准入机制 | **白名单不够**（它只约束"有哪些脚本"，不约束"脚本能做什么"）。改为 **1 个模板 + 闭集 `ObservationQuery`**（判别联合 `rects`/`scroll`/`viewport`/`text`）：加一种查询须同时改**类型 + 解析器 + fixture**（穷尽 `switch` 编译期报错），注入面从 N 份源码收敛到 **1 份** |
+
+> E2 的代价（若被推翻）：main world 下页面对探测点**可观测**（可针对反自动化），且
+> `getBoundingClientRect` 不可信——每个候选都要额外用 `getContentQuads` 复核，**成本翻倍**。
+
+### 16.2 新增规则 H26–H32
+
+| # | 规则 |
+| --- | --- |
+| **H26** | 探测点 = `intersection(candidateRect, viewportRect)` 的中心，且须做 `visualViewport` 偏移校正。空交集**三分**：`not-rendered`（rect 零面积）/ `out-of-viewport`（交集空）/ `probe-failed`（交集非空仍无命中），**不得**合并为 `not-found` |
+| **H27** | 交互型角色为**版本化闭集**（见 §16.4）；`none` / `generic` 必须跳过；**另加属性信号 `focusable` / `editable`**；链上无命中 ⇒ 回退到**命中项本身**并标 `non-interactive`，**不得丢弃候选** |
+| **H28** | 解析结果**按目标 `backendNodeId` 去重**，折叠数记入 `collapsedFrom` 与 `warnings`。明确：**候选（probe point）≠ 目标（target）**，Page Map 输出的是目标 |
+| **H29** | 探测必须在**候选所属帧的 session** 上、用**该帧视口坐标**执行（依赖 H10 的 `targetId`/`generation`）。若在候选所属帧仍返回 `<iframe>`，判 `frame-boundary`（不变量违反），**不得**当作命中 |
+| **H30** | 观察预算：候选上限复用 D5 的 300；**跨帧并发、同帧串行**；超限截断进 `warnings`。**150 ms 是"一次观察"成本，不是"每动作"成本**——观察是低频操作（导航 / Page Map 刷新时） |
+| **H31** | **从允许集移除 `DOM.requestNode`**——H24 之后它没有合法生产者，留着只会成为重开 `Runtime.*` 的口子。已在 `cdp-commands.ts` 与测试中落实 |
+| **H32** | AX 链被截断时该候选判 `ax-truncated`（不可判），**不得**按 `non-interactive` 处理。<br>**协议没有 `truncated` 字段**（已核对：`getPartialAXTreeReturnValue` 只有 `nodes`），故截断标志由我们合成，判据是**链是否到达 `RootWebArea`** |
+
+### 16.3 落地状态
+
+| 项 | 状态 |
+| --- | --- |
+| H31 移除 `DOM.requestNode` | ✅ 已改 `cdp-commands.ts` + 测试 |
+| H27 / H32 判定逻辑 | ✅ 已抽出 `cdp-ax-target.ts`（纯逻辑，不 import electron），**13 条单测** |
+| H26 / H28 / H29 / H30 | 待观察链路实现时落地 |
+
+### 16.4 三条推断的实测核实（本轮新增数据）
+
+子代理把三条结论标为【推断】，它们都要变成规则，所以逐个验证：
+
+**① 交互型角色的假阴性（H27 的依据）——成立**
+
+| 元素 | AX role | 属性 | 能否被判为交互 |
+| --- | --- | --- | --- |
+| `<li onclick>` | `listitem` | `level` | ❌ **判不出** |
+| `<div onclick>` | `generic` | — | ❌ **判不出** |
+| `<span onclick>` | `generic` | — | ❌ **判不出** |
+| `<div role=button tabindex=0>` | `button` | `focusable` | ✅ |
+| `<td contenteditable>` | `LayoutTableCell` | `focusable, editable` | ✅ **靠属性兜住** |
+| 原生 `<button>` | `button` | `invalid, focusable` | ✅ |
+
+⇒ **AX 看不到事件监听器**，纯 `onclick` 的元素确实识别不出。
+所以 `isInteractive()` 在角色闭集之外**必须**补 `focusable`/`editable` 属性信号，
+且识别不出时按 H27 回退到命中项，而不是丢弃。
+
+**② 折叠（H28 的依据）——比预想严重**
+
+一个按钮内 7 个内联子元素（span/b/i）作为候选，逐个打点：
+
+```
+候选 7 个 → 解析出 1 个不同目标（backendNodeId=14），折叠比 0.143
+每个候选的命中项各不相同（24/25/26/27/28/29/30），但目标全是 14
+```
+
+⇒ 不做去重，Page Map 会输出 **7 条指向同一按钮**的条目。
+若一页有 300 个候选落在少数几个容器里，地图会被同构条目灌满。
+
+**③ AX 链是否到根（H32 判据）——可用**
+
+同一页面 `#many` 的链共 **11 节点**，role 序列为
+`button / generic ×7 / none ×2 / RootWebArea`，**含 `RootWebArea`**。
+
+⇒ "链不含 `RootWebArea`" 是一个可用的截断判据。
+（协议无 `truncated` 字段，所以只能这样合成。）
+
+> 附一处命名陷阱（本轮踩到）：AX 节点的字段叫 **`backendDOMNodeId`**，
+> 而 `DOM.*` 返回的叫 **`backendNodeId`**。`cdp-ax-target.ts` 的返回值统一用
+> `backendNodeId`，测试里一度写成 `backendDOMNodeId` 导致假失败。
+

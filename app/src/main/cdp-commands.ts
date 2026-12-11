@@ -38,10 +38,10 @@ const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; 
   ['DOM.resolveNode', { methodClass: 'observe', domain: 'DOM' }],
   ['DOM.getBoxModel', { methodClass: 'observe', domain: 'DOM' }],
   ['DOM.pushNodesByBackendIdsToFrontend', { methodClass: 'observe', domain: 'DOM' }],
-  // 协议里是 DOM.getFrameOwner，不是 Page.getFrameOwner（审计 P2-1 已核）；
-  // requestNode 是「页面脚本拿到 JS 对象 → CDP 节点」的唯一通路（H21）
+  // 协议里是 DOM.getFrameOwner，不是 Page.getFrameOwner（审计 P2-1 已核）。
+  // 注意：**不放行 DOM.requestNode** —— H24 之后观察链路走命中测试 + AX 祖先链，
+  // 不再需要 objectId，它已无合法生产者（H31）；留着只会成为重开 Runtime.* 的口子。
   ['DOM.getFrameOwner', { methodClass: 'observe', domain: 'DOM' }],
-  ['DOM.requestNode', { methodClass: 'observe', domain: 'DOM' }],
   // DOMSnapshot 不需要 enable，故不带 domain；但它已移出在线观察路径（H20）
   ['DOMSnapshot.captureSnapshot', { methodClass: 'observe' }],
   ['Accessibility.getPartialAXTree', { methodClass: 'observe', domain: 'Accessibility' }],

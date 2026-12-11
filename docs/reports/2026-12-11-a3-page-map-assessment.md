@@ -538,6 +538,49 @@ script 出 rect（只是几何提示）
 **副产品**：脚本产出的只是几何提示，**身份一律来自命中测试 + AX 祖先链**。
 于是"把脚本里的 JS 对象映射回 CDP 节点"这个缺口根本不存在——H21 原设想的 `objectId` 路线作废。
 
+#### 2.8.11 观察链路的三个补充实测（2026-12-11）
+
+R1 闭合后的红队又提出三条，它们都要变成规则，所以逐个验证。
+
+**① 交互型角色的假阴性（H27 的依据）——成立**
+
+| 元素 | AX role | 属性 | 能否判为交互 |
+| --- | --- | --- | --- |
+| `<li onclick>` | `listitem` | `level` | ❌ |
+| `<div onclick>` | `generic` | — | ❌ |
+| `<span onclick>` | `generic` | — | ❌ |
+| `<div role=button tabindex=0>` | `button` | `focusable` | ✅ |
+| `<td contenteditable>` | `LayoutTableCell` | `focusable, editable` | ✅ **靠属性兜住** |
+| 原生 `<button>` | `button` | `invalid, focusable` | ✅ |
+
+⇒ **AX 看不到事件监听器**。纯 `onclick` 的 `li`/`div`/`span` 确实识别不出，
+所以 `isInteractive()` 在角色闭集之外**必须**补 `focusable`/`editable` 属性信号，
+识别不出时按 H27 回退到命中项而非丢弃。
+
+**② 折叠比预想严重（H28 的依据）**
+
+一个按钮内 7 个内联子元素（span×3 / b×2 / i×2）作为候选，逐个打点：
+
+```
+候选 7 个 → 解析出 1 个不同目标（backendNodeId=14），折叠比 0.143
+每个候选的命中项各不相同（24/25/26/27/28/29/30），但目标全是 14
+```
+
+⇒ 不去重的话，Page Map 会输出 **7 条指向同一按钮**的条目。若一页 300 个候选
+落在少数容器里，地图会被同构条目灌满。
+
+**③ AX 链是否到根（H32 判据）——可用**
+
+`#many` 的链共 **11 节点**，role 序列为
+`button / generic ×7 / none ×2 / RootWebArea`，**含 `RootWebArea`**。
+
+⇒ "链不含 `RootWebArea`" 是可用的截断判据。
+（**协议没有 `truncated` 字段**——已核对 `getPartialAXTreeReturnValue` 只有 `nodes`，
+所以这个标志只能由我们合成。）
+
+> 附带踩到一个命名陷阱：AX 节点字段叫 **`backendDOMNodeId`**，
+> 而 `DOM.*` 返回的叫 **`backendNodeId`**。新模块统一用后者，测试里一度写成前者导致假失败。
+
 #### 实测到的七个坑（每一条都会改变实现）
 
 | # | 坑 | 后果 |
