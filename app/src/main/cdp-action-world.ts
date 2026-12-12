@@ -252,13 +252,22 @@ export function createActionWorld(deps: {
     if (port.watch) {
       const collected: { method?: string; params?: unknown }[] = []
       try {
-        await port.withDomain('Animation', async () => {
-          await port.watch!((method, params) => { if (method.startsWith('Animation.')) collected.push({ method, params }) })
-          await port.send('Animation.enable')
-          // 等两帧，让正在跑与被创建的动画都报出来。
-          await new Promise((resolve) => setTimeout(resolve, 34))
-          animatingByEvents = animationRunningFor(collected, nodeIds)
+        /*
+         * **订阅必须在域作用域外面。**
+         *
+         * `watchPage` 内部会持 `Page` 域并发 `Page.enable`；把它放进
+         * `withDomain('Animation')` 里，两个域作用域会互相干扰，
+         * 订阅静默失败 → 判定恒 false → 回退几何取样（实测踩过）。
+         */
+        await port.watch((method, params) => {
+          if (method.startsWith('Animation.')) collected.push({ method, params })
         })
+        await port.withDomain('Animation', async () => {
+          await port.send('Animation.enable')
+          // 等两帧：`animationStarted` 对已存在的动画会在 enable 后立即报一次。
+          await new Promise((resolve) => setTimeout(resolve, 34))
+        })
+        animatingByEvents = animationRunningFor(collected, nodeIds)
       } catch {
         animatingByEvents = undefined
       }

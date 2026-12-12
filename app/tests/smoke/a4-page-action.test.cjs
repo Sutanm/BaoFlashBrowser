@@ -160,6 +160,8 @@ test('A4 页面动作：观察、点击、回执与失败可分辨', async (t) =
     assert.ok(movingResult.receipt, '动画元素不该被拒：' + JSON.stringify(movingResult.error))
     assert.equal(typeof movingResult.receipt.effective, 'boolean', '回执必须给出 effective')
     assert.ok(Array.isArray(movingResult.receipt.passedChecks), '回执必须给出通过项')
+    assert.equal(movingResult.receipt.effective, false, '动画中的元素不该被判成功，实际=' + JSON.stringify(movingResult.receipt))
+    assert.equal(movingResult.receipt.failure.code, 'not-stable', '应当报 not-stable，实际=' + JSON.stringify(movingResult.receipt.failure))
   }
 
   /* ---------- ⑦ 子帧：坐标换算到顶层后真的点到了 iframe 里面 ---------- */
