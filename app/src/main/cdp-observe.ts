@@ -16,6 +16,7 @@ import { assemblePageMap, planProbes, toDsl } from './cdp-page-map'
 import type { MapCandidate, PageMap, ProbePlan, ProbeResolution, Rect } from './cdp-page-map'
 import { buildObservationScript, CANDIDATE_LIMIT, parseObservationResult } from './cdp-observation-scripts'
 import { extractCandidates, extractNodeBounds } from './cdp-snapshot-candidates'
+import { computeFrameOffsets } from './cdp-frame-offsets'
 import type { ObservationScriptError } from './cdp-observation-scripts'
 
 /** 编排需要的最小 CDP 面（便于用假实现测试）。 */
@@ -69,6 +70,8 @@ export interface ObserveResult {
     inViewportTotal: number
     /** 属于其它 document（iframe）而本轮未收的可点元素数——**可见，不静默丢**。 */
     otherDocumentTotal: number
+    /** 子帧坐标换算后未通过自校验、因而没有输出 	opRect 的条目数。 */
+    topRectUnverified: number
     planned: number
     targets: number
     scriptMs: number
@@ -219,18 +222,112 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   const capped = candidatePool.slice(0, candidateLimit)
     .map((candidate, index) => ({ ...candidate, index }))
   const droppedByCap = candidatePool.length - capped.length
-  const plans = planProbes(capped, viewportResult.viewport)
 
+  let plans = planProbes(capped, viewportResult.viewport)
+  /*
+   * 子帧坐标换算（R2 / H29）：把子帧元素的**帧内坐标**换到**顶层视口坐标**。
+   *
+   * R2 禁止的是"累加自己算的偏移"；这里**每一层都取权威几何**：
+   *   `DOM.getFrameOwner({frameId})` → 该帧的 `<iframe>` 元素
+   *   `DOM.getContentQuads({backendNodeId})` → 它在**父帧视口**里的 quad
+   *
+   * 实测（同源 iframe）：iframe 在 [30,120]、帧内按钮在 [60,40]、顶层真值 [90,160]；
+   * 换算后用顶层坐标 `getNodeForLocation` 命中的正是同一个元素。
+   *
+   * 任何一层拿不到几何就**不换算**（不返回近似值），该条目保留帧内坐标并由 `frameId` 标明适用域。
+   */
+  let selfCheckFailed = 0
+  const subframeIds = [...new Set(
+    capped.filter((candidate) => (candidate.documentIndex ?? 0) > 0)
+      .map((candidate) => candidate.frameId)
+      .filter((frameId): frameId is string => typeof frameId === 'string')
+  )]
+  if (subframeIds.length > 0) {
+    try {
+      const tree = await port.withDomain('Page', () =>
+        port.send<{ frameTree?: { frame?: { id?: string }; childFrames?: unknown[] } }>('Page.getFrameTree', {}, targetOption))
+      const rootFrameId = tree?.frameTree?.frame?.id
+      if (typeof rootFrameId === 'string') {
+        // 把帧树摊平成 "子帧 → 父帧"。
+        // **结构注意**：`childFrames` 与 `frame` 是**兄弟**（`{ frame, childFrames }`），
+        // 不是 `frame.childFrames` —— 按后者读会永远拿到 0 个子帧。
+        const parents = new Map<string, string | null>()
+        const flatten = (node: unknown, parent: string | null): void => {
+          const entry = node as { frame?: { id?: string }; childFrames?: unknown[] } | undefined
+          const frame = entry?.frame
+          if (!frame || typeof frame.id !== 'string') return
+          parents.set(frame.id, parent)
+          for (const child of entry?.childFrames ?? []) flatten(child, frame.id)
+        }
+        flatten(tree.frameTree, null)
+
+        const ownerOffsets = new Map<string, { x: number; y: number }>()
+        await port.withDomain('DOM', async () => {
+          for (const frameId of subframeIds) {
+            try {
+              const owner = await port.send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId }, targetOption)
+              if (typeof owner.backendNodeId !== 'number') continue
+              const quads = await port.send<{ quads?: number[][] }>(
+                'DOM.getContentQuads', { backendNodeId: owner.backendNodeId }, targetOption)
+              const quad = quads.quads?.[0]
+              if (quad && quad.length >= 8) ownerOffsets.set(frameId, { x: quad[0], y: quad[1] })
+            } catch {
+              // 单帧失败不影响其它帧；该帧保持"只有帧内坐标"
+            }
+          }
+        }, target)
+
+        const offsets = computeFrameOffsets({ frameId: rootFrameId }, ownerOffsets, parents)
+        /*
+         * **自校验**：算出来的 `topRect` 只有经过命中测试确认才输出。
+         *
+         * 理由是实测里出现过两个 fixture 结论不一致的情况——
+         * 一个与页面真值完全吻合，另一个的偏移明显不对。
+         * 与其猜原因，不如让每个子帧条目自己证明一次：
+         * 用 `topRect` 的中心做顶层命中，命中项必须是这个元素本身。
+         * 不通过就**不发 `topRect`**（宁缺勿错，R1 要求几何必须可信）。
+         */
+        await port.withDomain('DOM', async () => {
+          for (const candidate of capped) {
+            if ((candidate.documentIndex ?? 0) <= 0 || candidate.frameId === undefined) continue
+            const offset = offsets.get(candidate.frameId)
+            if (!offset) continue
+            const topRect: Rect = [
+              candidate.rect[0] + offset.x,
+              candidate.rect[1] + offset.y,
+              candidate.rect[2],
+              candidate.rect[3]
+            ]
+            const backend = candidate.backendNodeId
+            if (backend === undefined) continue
+            try {
+              const hit = await port.send<{ backendNodeId?: number }>(
+                'DOM.getNodeForLocation',
+                { x: Math.round(topRect[0] + topRect[2] / 2), y: Math.round(topRect[1] + topRect[3] / 2) },
+                targetOption
+              )
+              if (hit.backendNodeId === backend) candidate.topRect = topRect
+              else selfCheckFailed++
+            } catch {
+              selfCheckFailed++
+            }
+          }
+        }, target)
+        // plans 需要重建，才能带上 topRect
+        plans = planProbes(capped, viewportResult.viewport)
+      }
+    } catch {
+      // 帧树拿不到就只给帧内坐标——比给错坐标好
+    }
+  }
   /**
    * 候选 → 身份（`backendNodeId`）。
    *
    * 快照给的候选**自带身份**，所以可以直接取 AX，省掉一次 `DOM.getNodeForLocation`。
    * 脚本补足的候选没有身份，仍然走命中测试。
    */
-  const backendByIdx = new Map<number, number>()
-  for (const candidate of extracted.candidates) {
-    backendByIdx.set(candidate.index, candidate.backendNodeId)
-  }
+  const candidateByIndex = new Map<number, MapCandidate>()
+  for (const candidate of capped) candidateByIndex.set(candidate.index, candidate)
   /** 同一份快照里所有节点的几何：目标几何直接查这里，省掉每目标一次 `getContentQuads`。 */
   const snapshotBounds = mode === 'snapshot'
     ? extractNodeBounds(snapshot, viewportResult.viewport.devicePixelRatio)
@@ -247,7 +344,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     // ① 优先用快照给的身份：省掉一次命中测试。
     // 子帧候选（plan.frameId 存在）**必须**用身份：getNodeForLocation 只吃主帧视口坐标，
     // 拿帧内坐标去打点会命中错的东西。
-    if (mode === 'snapshot' || plan.frameId !== undefined) hitBackend = backendByIdx.get(plan.index)
+    if (mode === 'snapshot' || plan.frameId !== undefined) hitBackend = candidateByIndex.get(plan.index)?.backendNodeId
 
     // ② 没有身份（脚本补足的候选）才做命中测试
     if (hitBackend === undefined) {
@@ -387,6 +484,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       clickableTotal: extracted.clickableTotal,
       inViewportTotal: extracted.inViewportTotal,
       otherDocumentTotal: extracted.otherDocumentTotal,
+      topRectUnverified: selfCheckFailed,
       probeMs: +probeMs.toFixed(1),
       maxCallMs: +maxCallMs.toFixed(2)
     }
@@ -397,6 +495,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
+
+
 
 
 

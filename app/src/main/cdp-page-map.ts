@@ -21,6 +21,16 @@ export interface MapCandidate {
   documentIndex?: number
   /** 所属帧；子帧的 rect 是**帧内坐标**，不是顶层视口坐标（R1）。 */
   frameId?: string
+  /** 换算到**顶层视口**的矩形（子帧才有）；换算不出来时缺省。 */
+  topRect?: Rect
+  /**
+   * 候选自带的身份（`backendNodeId`）。
+   *
+   * **必须挂在候选上**，不能用"索引 → 身份"的旁表：
+   * 候选会按可交互标签重排，重排后索引变了，旁表就指错人。
+   * 这个坑已经被子帧的自校验抓到过。
+   */
+  backendNodeId?: number
 }
 
 /**
@@ -30,7 +40,7 @@ export interface MapCandidate {
  * 是**三种不同的失效**，合并成 `not-found` 会让消费方无法判断该重观察还是该滚动。
  */
 export type ProbePlan =
-  | { index: number; outcome: 'planned'; point: { x: number; y: number }; rect: Rect; frameId?: string }
+  | { index: number; outcome: 'planned'; point: { x: number; y: number }; rect: Rect; frameId?: string; topRect?: Rect }
   | { index: number; outcome: 'not-rendered' }
   | { index: number; outcome: 'out-of-viewport' }
 
@@ -67,6 +77,8 @@ export interface PageMapEntry {
   fallback?: 'non-interactive'
   /** 所属帧。**有值且非主帧时，ect 是帧内坐标**（R1：几何必须带适用域）。 */
   frameId?: string
+  /** 换算到**顶层视口**的矩形（子帧才有）；换算不出来时缺省。 */
+  topRect?: Rect
 }
 
 export interface PageMap {
@@ -146,7 +158,8 @@ export function planProbes(candidates: MapCandidate[], viewport: ViewportInfo): 
         outcome: 'planned',
         point,
         rect: candidate.rect,
-        ...(candidate.frameId === undefined ? {} : { frameId: candidate.frameId })
+        ...(candidate.frameId === undefined ? {} : { frameId: candidate.frameId }),
+        ...(candidate.topRect === undefined ? {} : { topRect: candidate.topRect })
       }
     }
 
@@ -245,6 +258,7 @@ export function assemblePageMap(
       rect: targetRect,
       collapsedFrom: 1,
       ...(plan.frameId === undefined ? {} : { frameId: plan.frameId }),
+      ...(plan.topRect === undefined ? {} : { topRect: plan.topRect }),
       ...(resolution.fallback === undefined ? {} : { fallback: resolution.fallback })
     })
   }
@@ -288,18 +302,26 @@ export function toDsl(map: PageMap): string {
   return map.entries.map((entry) => {
     // 坐标取整：`getBoundingClientRect` 给的浮点会写成 1084.666748046875，
     // 一行白占十几个字节，而地图要的是"大概在哪"，不需要亚像素精度。
+    //
+    // 用**顶层视口坐标**（`topRect`）：Agent 要按这个坐标去点。
+    // 子帧条目若换算不出来，退回帧内坐标（此时 `frameId` 已标明适用域，不违反 R1）。
+    const rect = entry.topRect ?? entry.rect
     const parts = [
       `#${entry.target}`,
       entry.role || 'unknown',
       JSON.stringify(clipName(entry.name)),
-      `${Math.round(entry.rect[0])},${Math.round(entry.rect[1])}`,
-      `${Math.round(entry.rect[2])}x${Math.round(entry.rect[3])}`
+      `${Math.round(rect[0])},${Math.round(rect[1])}`,
+      `${Math.round(rect[2])}x${Math.round(rect[3])}`
     ]
+    if (entry.frameId !== undefined && entry.topRect === undefined) parts.push('@frame')
     if (entry.collapsedFrom > 1) parts.push(`+${entry.collapsedFrom - 1}`)
     if (entry.fallback === 'non-interactive') parts.push('~')
     return parts.join(' ')
   }).join('\n')
 }
+
+
+
 
 
 
