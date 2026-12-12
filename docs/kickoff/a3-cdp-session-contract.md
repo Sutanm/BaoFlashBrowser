@@ -2012,3 +2012,63 @@ warnings: ["non-interactive-root: 2", "subframe-candidates-excluded: 1 (H29 未�
 | ① | 子帧候选纳入地图（H29 帧路由） | **未做**，需把 frameId 映射到 CDP session |
 | ② | 按帧分组的 Page Map 结构 | 部分：`scope` 已声明范围，条目尚未带帧 |
 | ③ | `oversizeRatio` | **已完成**，有实测依据 |
+
+## 37. H29 v1：同源子帧并入地图（2026-12-12）
+
+### 37.1 一个让问题缩小一半的实测
+
+原以为子帧都要"把 frameId 路由到 CDP session"。实测发现：
+
+| 事实 | 数据 |
+| --- | --- |
+| 同源 iframe 的 `children()` | **0 个**——它**不是独立 CDP target** |
+| 用主 session 取同源子帧节点的 AX | **成功**（`doc[1] backend=3 → ok=true, role=RootWebArea`） |
+| 快照里的 documents | 2 份（主帧 + 同源子帧各一份） |
+
+⇒ **同源子帧根本不需要路由**，主 session 就能查。它们之前不在图上，
+纯粹是因为我们把 `documents[1]` 的候选排除了。
+
+### 37.2 改法（v1）
+
+| 改动 | 说明 |
+| --- | --- |
+| `extractCandidates({ onlyDocumentIndex: null })` | 收录**全部** document 的候选 |
+| 候选带 `documentIndex` / `frameId` | 供下游区分坐标系 |
+| 子帧候选**不做主视口过滤** | 它们的 rect 是**帧内坐标**，拿主视口裁剪会把明明可见的元素判成视口外 |
+| 子帧候选**必须用快照身份**（跳过命中测试） | `getNodeForLocation` 只吃**主帧视口坐标**，拿帧内坐标去打点会命中错的东西 |
+| `PageMapEntry.frameId` | 有值即表示 `rect` 是帧内坐标（R1：几何必须带适用域） |
+
+### 37.3 实测
+
+带 iframe 的 fixture：
+
+```json
+[
+  {"role":"link","name":"子帧里的链接","frameId":"E470DFA2…","rect":[175,1,96,21]},
+  {"role":"button","name":"主帧按钮","frameId":null,"rect":[0,284,69,23]}
+]
+```
+
+- `targets` 从 **1 → 2**（子帧元素真的进来了）
+- `scope` 变成 `{ documents: 2, includedDocuments: 2, excludedCandidates: 0 }`
+- 不再出现 `subframe-candidates-excluded` 警告
+
+真实站点（顺便记录）：
+
+| 站点 | 候选 | 目标 | 探测 |
+| --- | --- | --- | --- |
+| 4399 | 300 | 247 | 300 ms |
+| 163 | 214 | 58 | 602 ms |
+| MDN | 149 | 23 | 120 ms |
+| 百度 | 173 | 35 | 132 ms |
+
+### 37.4 v1 明确的局限
+
+| # | 局限 | 后果 |
+| --- | --- | --- |
+| 1 | **跨源 OOPIF 未路由** | 跨源 iframe（支付、第三方登录）里的元素仍不在图上；`children()` 里会有它们的 target，但没接 |
+| 2 | **子帧未做视口过滤** | 子帧里滚出可视区的元素也会进地图（宁可多给，不愿因坐标系错配丢元素） |
+| 3 | **子帧 rect 只有帧内坐标** | 没有换算到顶层视口（R2 禁止累加偏移，需要逐层取 iframe 的权威 quad） |
+
+**第 3 条是下一步的关键**：消费方若要"点这个元素"，需要顶层视口坐标；
+而 R2 又禁止自己累加。可行路径是逐层用 `DOM.getContentQuads` 取 iframe 元素的权威几何再换算。

@@ -155,7 +155,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       scrollY: viewportResult.viewport.scrollY,
       devicePixelRatio: viewportResult.viewport.devicePixelRatio
     },
-    limit: candidateLimit
+    limit: candidateLimit,
+    // 同源子帧不是独立 target，主 session 就能取 AX ⇒ 全部收录
+    onlyDocumentIndex: null
   })
 
   /*
@@ -242,8 +244,10 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     const callStarted = now()
     let hitBackend: number | undefined
 
-    // ① 优先用快照给的身份：省掉一次命中测试
-    if (mode === 'snapshot') hitBackend = backendByIdx.get(plan.index)
+    // ① 优先用快照给的身份：省掉一次命中测试。
+    // 子帧候选（plan.frameId 存在）**必须**用身份：getNodeForLocation 只吃主帧视口坐标，
+    // 拿帧内坐标去打点会命中错的东西。
+    if (mode === 'snapshot' || plan.frameId !== undefined) hitBackend = backendByIdx.get(plan.index)
 
     // ② 没有身份（脚本补足的候选）才做命中测试
     if (hitBackend === undefined) {
@@ -366,7 +370,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     targetRects,
     scope: {
       documents: documentCount,
-      includedDocuments: 1,
+      includedDocuments: documentCount,
       excludedCandidates: extracted.otherDocumentTotal
     }
   })
@@ -393,6 +397,8 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
+
 
 
 

@@ -47,8 +47,8 @@ const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; 
   // 只用 getAXNodeAndAncestors：它回节点 + 祖先链，正是 H24 需要的。
   // getPartialAXTree 已无调用方，按 H31 不挂空权限。
   ['Accessibility.getAXNodeAndAncestors', { methodClass: 'observe', domain: 'Accessibility' }],
-  ['Page.getLayoutMetrics', { methodClass: 'observe', domain: 'Page' }],
   ['Page.getFrameTree', { methodClass: 'observe', domain: 'Page' }],
+  ['Page.getLayoutMetrics', { methodClass: 'observe', domain: 'Page' }],
   // ---- 视觉瞬态（必须走临界区） ----
   ['Overlay.highlightQuad', { methodClass: 'visual', domain: 'Overlay', exclusive: 'visual' }],
   ['Overlay.highlightNode', { methodClass: 'visual', domain: 'Overlay', exclusive: 'visual' }],
@@ -114,6 +114,7 @@ export function classifyMethod(method: string): Classification {
 export function allowedMethods(): string[] {
   return [...ALLOWED.keys()].sort()
 }
+
 
 
 

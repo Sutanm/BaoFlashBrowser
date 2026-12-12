@@ -55,10 +55,13 @@ export interface ExtractOptions {
    */
   oversizeRatio?: number
   /**
-   * 只收第几份 document 的候选（默认 0 = 本 session 所在帧）。
-   * 其余文档的候选会计入 otherDocumentTotal，**不静默丢**——等 H29 的子帧路由就位再接。
+   * 只收第几份 document 的候选（默认 0 = 本 session 所在帧）；**`null` 表示全部收录**。
+   *
+   * 实测：**同源子帧不是独立 CDP target**（`children()` 返回 0），
+   * 其节点可由主 session 直接取 AX —— 所以同源子帧传 `null` 就能并进地图，无需路由。
+   * 跨源 OOPIF 才是独立 target，需按 frameId 路由（尚未实现）。
    */
-  onlyDocumentIndex?: number
+  onlyDocumentIndex?: number | null
 }
 
 export interface ExtractResult {
@@ -148,7 +151,7 @@ export function extractNodeBounds(snapshot: unknown, devicePixelRatio: number): 
 export function extractCandidates(snapshot: unknown, options: ExtractOptions): ExtractResult {
   const limit = options.limit ?? 300
   const oversizeRatio = options.oversizeRatio ?? 0.8
-  const onlyDocumentIndex = options.onlyDocumentIndex ?? 0
+  const onlyDocumentIndex = options.onlyDocumentIndex === undefined ? 0 : options.onlyDocumentIndex
   const { viewport } = options
   const dpr = viewport.devicePixelRatio > 0 ? viewport.devicePixelRatio : 1
 
@@ -184,7 +187,7 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
 
     const clickable = new Set(nodes.isClickable?.index ?? [])
     clickableTotal += clickable.size
-    const collected = docIndex === onlyDocumentIndex
+    const collected = onlyDocumentIndex === null || docIndex === onlyDocumentIndex
 
     const tagAt = (nodeIdx: number): string => {
       const idx = nodes.nodeName?.[nodeIdx]
@@ -244,5 +247,6 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
 
   return { candidates, clickableTotal, inViewportTotal, truncated, otherDocumentTotal, dropped }
 }
+
 
 

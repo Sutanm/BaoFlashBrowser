@@ -17,6 +17,10 @@ export interface MapCandidate {
   index: number
   tag: string
   rect: Rect
+  /** 属于哪份 document（0 = 主帧）。 */
+  documentIndex?: number
+  /** 所属帧；子帧的 rect 是**帧内坐标**，不是顶层视口坐标（R1）。 */
+  frameId?: string
 }
 
 /**
@@ -26,7 +30,7 @@ export interface MapCandidate {
  * 是**三种不同的失效**，合并成 `not-found` 会让消费方无法判断该重观察还是该滚动。
  */
 export type ProbePlan =
-  | { index: number; outcome: 'planned'; point: { x: number; y: number }; rect: Rect }
+  | { index: number; outcome: 'planned'; point: { x: number; y: number }; rect: Rect; frameId?: string }
   | { index: number; outcome: 'not-rendered' }
   | { index: number; outcome: 'out-of-viewport' }
 
@@ -61,6 +65,8 @@ export interface PageMapEntry {
   collapsedFrom: number
   /** 回退说明（H27）；正常解析为空。 */
   fallback?: 'non-interactive'
+  /** 所属帧。**有值且非主帧时，ect 是帧内坐标**（R1：几何必须带适用域）。 */
+  frameId?: string
 }
 
 export interface PageMap {
@@ -124,6 +130,25 @@ export function planProbes(candidates: MapCandidate[], viewport: ViewportInfo): 
   return candidates.map((candidate) => {
     const [left, top, width, height] = candidate.rect
     if (width <= 0 || height <= 0) return { index: candidate.index, outcome: 'not-rendered' }
+
+    /*
+     * 子帧（documentIndex > 0）的 rect 是**帧内坐标**，不能拿顶层视口去裁剪——
+     * 那会把子帧里明明可见的元素判成视口外。
+     *
+     * 当前 v1：子帧候选**不做视口过滤**，探测点取它自己的中心。
+     * 代价是可能带上子帧里滚出可视区的内容；换来的是"不会因为坐标系错配而丢元素"。
+     * （R1 要求几何带适用域：这些条目的 `frameId` 会带出去，消费方知道它是帧内坐标。）
+     */
+    if (typeof candidate.documentIndex === 'number' && candidate.documentIndex > 0) {
+      const point = { x: Math.round(left + width / 2), y: Math.round(top + height / 2) }
+      return {
+        index: candidate.index,
+        outcome: 'planned',
+        point,
+        rect: candidate.rect,
+        ...(candidate.frameId === undefined ? {} : { frameId: candidate.frameId })
+      }
+    }
 
     const x1 = Math.max(left, visible.x)
     const y1 = Math.max(top, visible.y)
@@ -219,6 +244,7 @@ export function assemblePageMap(
       name: resolution.name,
       rect: targetRect,
       collapsedFrom: 1,
+      ...(plan.frameId === undefined ? {} : { frameId: plan.frameId }),
       ...(resolution.fallback === undefined ? {} : { fallback: resolution.fallback })
     })
   }
@@ -274,5 +300,7 @@ export function toDsl(map: PageMap): string {
     return parts.join(' ')
   }).join('\n')
 }
+
+
 
 
