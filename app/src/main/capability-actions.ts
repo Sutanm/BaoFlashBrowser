@@ -60,6 +60,20 @@ function failed(code: ActionFailureCode, startedAt: number, now: number, skipped
   }
 }
 
+/**
+ * 每个动作**真的会被读取**的参数名。
+ *
+ * 为什么单独列出来：`describeActions()` 里声明的参数一旦与执行器脱节，
+ * 描述符就在撒谎——UI 会给用户一个改了没用的输入框。
+ * `capability-descriptors.test.ts` 会断言两边**完全一致**，多一个少一个都变红。
+ */
+export const CONSUMED_PARAMS: Record<PageActionName, readonly string[]> = {
+  'page.click': ['button', 'clickCount', 'force'],
+  'page.type': ['text', 'clear', 'force'],
+  'page.key': ['keys'],
+  'page.scroll': ['deltaY', 'deltaX']
+}
+
 export interface RunActionOptions {
   /** 目标短引用的 targetId（用于向 world 取状态）。 */
   targetId?: string
@@ -172,4 +186,5 @@ async function runWithoutTarget(
     passedChecks: []
   }
 }
+
 

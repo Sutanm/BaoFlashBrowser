@@ -31,7 +31,6 @@ export type ActionFailureCode =
   | 'no-effect'
   | 'address-stale'
   | 'frame-unsupported'
-  | 'timeout'
 
 interface FailureMeta {
   text: string
@@ -56,7 +55,6 @@ export const ACTION_FAILURE_TEXT: Record<ActionFailureCode, FailureMeta> = {
   'address-stale': { text: '短引用已失效，需要重新观察', retriable: false },
   // 跨站点子帧里的元素暂时无法动作：需要为该帧建立独立的 target，属已知局限。
   'frame-unsupported': { text: '目标所在帧暂不支持动作', retriable: false },
-  'timeout': { text: '等待检查通过超时', retriable: true }
 }
 
 export interface ActionDescriptor {
@@ -83,13 +81,6 @@ const FORCE_SCHEMA = {
   description: '跳过非必要检查（visible/stable/receives-events 之外仍会检查）'
 } as const
 
-const TIMEOUT_SCHEMA = {
-  type: 'number',
-  minimum: 0,
-  maximum: 600000,
-  default: 5000
-} as const
-
 /** 所有动作共有的回执字段——顺序即 UI 的展示顺序。 */
 const BASE_RECEIPT = ['effective', 'elapsedMs', 'skippedChecks', 'failure'] as const
 
@@ -107,14 +98,13 @@ export function describeActions(): ActionDescriptor[] {
         properties: {
           button: { enum: ['left', 'right', 'middle'], default: 'left' },
           clickCount: { type: 'integer', minimum: 1, maximum: 3, default: 1 },
-          timeoutMs: TIMEOUT_SCHEMA,
           force: FORCE_SCHEMA
         }
       },
       targetKind: 'target-ref',
-      advanced: ['timeoutMs', 'force', 'clickCount'],
+      advanced: ['force', 'clickCount'],
       receipt: ['hitTarget', 'occludedBy', ...BASE_RECEIPT],
-      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'no-effect', 'address-stale', 'frame-unsupported', 'timeout']),
+      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'address-stale', 'frame-unsupported']),
       danger: 'write',
       confirm: false
     },
@@ -127,14 +117,13 @@ export function describeActions(): ActionDescriptor[] {
         properties: {
           text: { type: 'string', maxLength: 10000 },
           clear: { type: 'boolean', default: true, description: '先清空再输入' },
-          timeoutMs: TIMEOUT_SCHEMA,
           force: FORCE_SCHEMA
         }
       },
       targetKind: 'target-ref',
-      advanced: ['timeoutMs', 'force', 'clear'],
+      advanced: ['force', 'clear'],
       receipt: ['hitTarget', 'typedLength', ...BASE_RECEIPT],
-      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'not-editable', 'no-effect', 'address-stale', 'frame-unsupported', 'timeout']),
+      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'not-editable', 'address-stale', 'frame-unsupported']),
       danger: 'write',
       confirm: false
     },
@@ -151,13 +140,12 @@ export function describeActions(): ActionDescriptor[] {
             maxLength: 32,
             description: '按键或组合键，如 Enter / Escape / Control+a'
           },
-          timeoutMs: TIMEOUT_SCHEMA
         }
       },
       targetKind: 'none',
-      advanced: ['timeoutMs'],
+      advanced: [],
       receipt: ['keyCount', ...BASE_RECEIPT],
-      failures: failures(['not-found', 'not-visible', 'not-enabled', 'no-effect', 'address-stale', 'timeout']),
+      failures: failures(['not-found', 'not-visible', 'not-enabled', 'address-stale']),
       danger: 'write',
       confirm: false
     },
@@ -170,13 +158,12 @@ export function describeActions(): ActionDescriptor[] {
         properties: {
           deltaY: { type: 'number', minimum: -100000, maximum: 100000 },
           deltaX: { type: 'number', minimum: -100000, maximum: 100000, default: 0 },
-          timeoutMs: TIMEOUT_SCHEMA
         }
       },
       targetKind: 'none',
-      advanced: ['timeoutMs', 'deltaX'],
+      advanced: ['deltaX'],
       receipt: ['scrolledX', 'scrolledY', ...BASE_RECEIPT],
-      failures: failures(['not-found', 'not-visible', 'no-effect', 'address-stale', 'timeout']),
+      failures: failures(['not-found', 'not-visible', 'address-stale']),
       danger: 'write',
       confirm: false
     }
@@ -187,5 +174,7 @@ export function describeActions(): ActionDescriptor[] {
 export function describeAction(name: string): ActionDescriptor | undefined {
   return describeActions().find((action) => action.name === name)
 }
+
+
 
 

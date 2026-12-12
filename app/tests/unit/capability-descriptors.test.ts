@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { describeActions, describeAction, ACTION_FAILURE_TEXT, type ActionFailureCode } from '../../src/main/capability-descriptors'
+import { CONSUMED_PARAMS } from '../../src/main/capability-actions'
 import { PAGE_ACTION_NAMES, type PageActionName } from '../../src/shared/capability'
 
 /**
@@ -90,5 +91,40 @@ describe('页面动作的自描述', () => {
   it('page.type 需要可编辑，page.click 不需要', () => {
     expect(describeAction('page.type')?.failures.some((f) => f.code === 'not-editable')).toBe(true)
     expect(describeAction('page.click')?.failures.some((f) => f.code === 'not-editable')).toBe(false)
+  })
+})
+
+describe('描述符不得撒谎', () => {
+  /**
+   * 声明了但执行器不读的参数 = 骗人的输入框。
+   * 这一组断言两边的参数集合**完全一致**：
+   * 描述符里多一个（没人读）或少一个（读了但没声明）都要变红。
+   */
+  it('每个动作声明的参数与执行器真正读取的参数完全一致', () => {
+    for (const action of describeActions()) {
+      const schema = action.inputSchema as { properties?: Record<string, unknown> }
+      const declared = Object.keys(schema.properties ?? {}).sort()
+      const consumed = [...(CONSUMED_PARAMS[action.name] ?? [])].sort()
+      expect(declared, `${action.name} 的声明参数与执行器不一致`).toEqual(consumed)
+    }
+  })
+
+  it('timeoutMs 不再出现在第一刀的描述符里（动作不重试，超时无意义）', () => {
+    for (const action of describeActions()) {
+      const schema = action.inputSchema as { properties?: Record<string, unknown> }
+      expect(Object.keys(schema.properties ?? {}), `${action.name} 不该声明 timeoutMs`).not.toContain('timeoutMs')
+    }
+  })
+})
+
+describe('失败码不得成为摆设', () => {
+  /**
+   * `no-effect`（点了但页面没反应）需要"比较动作前后状态"才能判，
+   * 属第二刀与 `assert` 一起做。在此之前**不该声明**——否则调用方会以为这个码会出现。
+   */
+  it('no-effect 尚未实现，描述符里不得声明', () => {
+    for (const action of describeActions()) {
+      expect(action.failures.map((f) => f.code), `${action.name} 声明了未实现的 no-effect`).not.toContain('no-effect')
+    }
   })
 })
