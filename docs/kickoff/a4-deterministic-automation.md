@@ -302,3 +302,55 @@ A4 **不与** Userscript 平台合并，但两者**共享同一套能力内核�
 
 
 
+
+## 10. 第一刀落地记录与已知局限（2026-12-12）
+
+### 10.1 已落地
+
+| 项 | 状态 |
+| --- | --- |
+| `ActionPolicy.target: 'target-ref'` + 四个动作登记 | 完成（加动作时**类型系统强制**补策略） |
+| `describeActions()` 自描述（JSON Schema + `targetKind` + 失败码/文案/可重试） | 完成 |
+| 动作前六项检查（visible / not-inert / enabled / editable / stable / receives-events） | 完成，失败码由"哪项没过"派生 |
+| 执行器（决策与副作用分离，不重试） | 完成 |
+| 真实 `ActionWorld`（CDP 取状态 + `sendInputEvent` 发输入 + `zoomFactor` 换算） | 完成 |
+| `page.click` / `page.type` / `page.key` / `page.scroll` 接进能力分发器与调用记录 | 完成 |
+| 端到端：`observe` → `click` → **DOM 文本真的变了** | 完成（`tests/smoke/a4-page-action.test.cjs`） |
+| `inert` 判定（AX `ignoredReasons` 的 `inertElement` / `inertSubtree`） | 完成，smoke 实测能拦 |
+| `visible` 与 `opaque` 分离（`ariaHidden` 不算不可见） | 完成 |
+
+### 10.2 顺带发现的接线缺口（A3 遗留）
+
+窗口侧 `CapabilityWorld` **没有实现 `observation` / `frame` / `observedTarget`**，
+而 `validateTargetRef` 的写法是"钩子缺失即判失效"：
+
+```ts
+if (!world.observation || !world.observation(ref.tabId, ref.observationId))
+  return fail('observation-stale')
+```
+
+后果：**任何 `TargetRef` 走能力链路都会被拒**。A3 产出短引用之后一直只有调试钩子在用，
+能力链路这一段没人走过。已补 `pageAddressWorld()`。
+
+> 这是"没有消费者就发现不了"最隐蔽的一例：类型、校验、产出都齐，唯独中间一段没人走过。
+
+### 10.3 未落地：`stable` 对合成器动画不可靠
+
+`stable` 用"相隔一帧两次取 `DOM.getContentQuads`"实现。实测：
+
+- 间隔 20 ms 连续取样，transform 与 width 动画**都能看到变化**；
+- 但间隔一帧（16 ms）时 **transform 动画不一定反映**——它跑在合成器上，
+  主线程的几何查询未必拿到最新变换。
+
+所以当前 `stable` 只对**改布局的动画**可靠。补法是 CDP 的 `Animation` 域
+（事件驱动，`animationStarted` 带 `backendNodeId`），放进第二刀。
+
+smoke 里对动画元素**只断言回执结构**，并写明"第二刀补上后应改成断言 `not-stable`"——
+不留一个假装做过的检查。
+
+### 10.4 尚未支持
+
+| 项 | 影响 |
+| --- | --- |
+| 子帧 / OOPIF 内的元素动作 | 只能对主帧目标动作；iframe 内的表单暂不支持 |
+| `page.type` 依赖焦点 + 全选删除，未做输入法/组合输入 | 中文输入可能需要走页面侧 |

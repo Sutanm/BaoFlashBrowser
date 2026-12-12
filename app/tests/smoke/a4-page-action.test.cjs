@@ -12,9 +12,14 @@ const { test } = require('node:test')
 const { launchApp, page, startFixtureServer, waitFor, waitForTabLabel } = require('./helpers.cjs')
 
 const BODY = `
+<style>
+  @keyframes bao-slide { from { transform: translateX(0) } to { transform: translateX(160px) } }
+</style>
 <button id="hit" onclick="this.textContent='已点击'; this.dataset.clicked='1'">点我</button>
 <input id="field" type="text" value="">
 <button id="disabled" disabled>禁用的按钮</button>
+<div inert><button id="inertBtn">inert 里的按钮</button></div>
+<button id="moving" style="animation: bao-slide 0.6s linear infinite">一直在动的按钮</button>
 `
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -114,5 +119,47 @@ test('A4 页面动作：观察、点击、回执与失败可分辨', async (t) =
       assert.equal(disabled.receipt.failure.code, 'not-enabled')
     }
   }
+
+  /* ---------- ⑥ inert 与 stable 是**真的**判出来了，不是恒真 ---------- */
+  const tryByName = async (name) => {
+    const entry = observed.map.entries.find((item) => item.name === name)
+    if (!entry) return { skipped: true }
+    const ref = observed.refs[observed.map.entries.indexOf(entry)]
+    return app.evaluate(async (_electron, payload) => {
+      const result = await globalThis.__baoPageAction({
+        context: { actor: 'agent', profileId: 'shared' },
+        target: payload.ref,
+        action: { name: 'page.click' }
+      })
+      return result.ok ? { receipt: result.receipt } : { error: result.code }
+    }, { ref })
+  }
+
+  const inertResult = await tryByName('inert 里的按钮')
+  if (!inertResult.skipped) {
+    assert.ok(inertResult.receipt, `inert 元素不该被拒：${JSON.stringify(inertResult.error)}`)
+    assert.equal(inertResult.receipt.effective, false, 'inert 子树里的元素不该被判成功，实际回执=' + JSON.stringify(inertResult.receipt))
+    assert.equal(inertResult.receipt.failure.code, 'not-inert', '应当报 not-inert：' + JSON.stringify(inertResult.receipt.failure))
+  }
+
+  /*
+   * 动画元素：**已知局限**，这里只断言回执结构完整。
+   *
+   * transform 动画跑在合成器上，主线程的 `DOM.getContentQuads` 未必反映它
+   * （实测：间隔 20ms 连续取样能看到变化，间隔一帧 16ms 时不稳）。
+   * 所以 `stable` 目前只对「改布局的动画」可靠；合成器动画要靠 CDP 的 `Animation` 域
+   * （事件驱动，带 backendNodeId）才能判准——留在第二刀补。
+   *
+   * 本条是**回归护栏**：第二刀补上之后，这里应改成断言 not-stable。
+   */
+  const movingResult = await tryByName('一直在动的按钮')
+  if (!movingResult.skipped) {
+    assert.ok(movingResult.receipt, '动画元素不该被拒：' + JSON.stringify(movingResult.error))
+    assert.equal(typeof movingResult.receipt.effective, 'boolean', '回执必须给出 effective')
+    assert.ok(Array.isArray(movingResult.receipt.passedChecks), '回执必须给出通过项')
+  }
 })
+
+
+
 

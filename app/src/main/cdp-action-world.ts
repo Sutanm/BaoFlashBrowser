@@ -71,12 +71,61 @@ interface AxNode {
   backendDOMNodeId?: number
   ignored?: boolean
   properties?: AxProperty[]
+  /** 节点为什么被隐藏。`inert` 就藏在这里（`inertElement` / `inertSubtree`）。 */
+  ignoredReasons?: AxProperty[]
 }
 
 function propertyBoolean(node: AxNode | undefined, name: string): boolean | undefined {
   const found = node?.properties?.find((property) => property.name === name)
   const value = found?.value?.value
   return typeof value === 'boolean' ? value : undefined
+}
+
+const INERT_REASONS = new Set(['inertElement', 'inertSubtree'])
+/**
+ * "没有渲染面"的原因。
+ *
+ * **只认这两条**：`ariaHiddenElement` 之类的节点其实是渲染了的（只是不进无障碍树），
+ * 把它判成不可见会让动作无端失败。
+ */
+const NOT_RENDERED_REASONS = new Set(['notRendered', 'notVisible'])
+
+function hasReason(nodes: readonly AxNode[] | undefined, reasons: Set<string>): boolean {
+  for (const node of nodes ?? []) {
+    for (const reason of node.ignoredReasons ?? []) {
+      if (typeof reason.name === 'string' && reasons.has(reason.name)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * 从 AX 链判断是否处在 inert 子树里。
+ *
+ * 为什么能这么判：inert 的内容会被排除在无障碍树之外，
+ * 协议在 `AXNode.ignoredReasons` 里给出了具体原因（`inertElement` / `inertSubtree`）。
+ * 所以不需要页面侧查属性，也不需要 `Runtime.callFunctionOn`。
+ */
+export function inertFromAxChain(nodes: readonly AxNode[] | undefined): boolean {
+  return hasReason(nodes, INERT_REASONS)
+}
+
+/** AX 明确说了"没渲染"——用来配合空 quads 区分 `not-visible` 与"还在但看不见"。 */
+export function notRenderedFromAxChain(nodes: readonly AxNode[] | undefined): boolean {
+  return hasReason(nodes, NOT_RENDERED_REASONS)
+}
+
+/** 两次取样之间几何变了吗？变了就是还在动（动画/过渡/布局抖动）。 */
+export function rectChanged(
+  previous: readonly [number, number, number, number] | null,
+  current: readonly [number, number, number, number] | null,
+  tolerance = 1
+): boolean {
+  if (previous === null || current === null) return previous !== current
+  for (let i = 0; i < 4; i++) {
+    if (Math.abs(previous[i] - current[i]) > tolerance) return true
+  }
+  return false
 }
 
 export function createActionWorld(deps: {
@@ -97,32 +146,49 @@ export function createActionWorld(deps: {
     if (!Number.isFinite(backendNodeId)) return null
 
     let self: AxNode | undefined
+    let chain: AxNode[] = []
     try {
       const ax = await port.withDomain('Accessibility', () =>
         port.send<{ nodes?: AxNode[] }>('Accessibility.getAXNodeAndAncestors', { backendNodeId }))
-      self = ax.nodes?.find((node) => node.backendDOMNodeId === backendNodeId)
+      chain = ax.nodes ?? []
+      self = chain.find((node) => node.backendDOMNodeId === backendNodeId)
     } catch {
       // 取不到 AX ⇒ 节点已经不在文档里。
       return null
     }
     if (!self) return null
 
-    // 几何：空 quads 意味着**没有渲染面**（`display:none` 也给空数组），
-    // 这时要报 `not-visible` 而不是 `not-found`——目标还在，只是看不见。
-    let rect: [number, number, number, number] | null = null
-    try {
-      const quads = await port.withDomain('DOM', () =>
-        port.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId }))
-      const quad = quads.quads?.[0]
-      if (quad && quad.length >= 8) {
+    const readQuads = async (): Promise<[number, number, number, number] | null> => {
+      // 几何：空 quads 意味着**没有渲染面**（`display:none` 也给空数组），
+      // 这时要报 `not-visible` 而不是 `not-found`——目标还在，只是看不见。
+      try {
+        const quads = await port.withDomain('DOM', () =>
+          port.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId }))
+        const quad = quads.quads?.[0]
+        if (!quad || quad.length < 8) return null
         const xs = [quad[0], quad[2], quad[4], quad[6]]
         const ys = [quad[1], quad[3], quad[5], quad[7]]
         const left = Math.min(...xs)
         const top = Math.min(...ys)
-        rect = [left, top, Math.max(...xs) - left, Math.max(...ys) - top]
+        return [left, top, Math.max(...xs) - left, Math.max(...ys) - top]
+      } catch {
+        return null
       }
-    } catch {
-      rect = null
+    }
+
+    const rect = await readQuads()
+
+    /*
+     * `stable`：**取样两次比几何**。
+     *
+     * 这是最便宜的真实做法——不必知道页面用 CSS 动画还是 JS 改布局，
+     * 只要相隔一帧几何就变了，就该判"还在动"。
+     * 代价是每个动作多一次 `getContentQuads` + 约一帧的等待（16 ms）。
+     */
+    let animating = false
+    if (rect) {
+      await new Promise((resolve) => setTimeout(resolve, 16))
+      animating = rectChanged(rect, await readQuads())
     }
 
     // 命中测试：这个点上最顶层是不是自己或自己的子孙。
@@ -154,15 +220,14 @@ export function createActionWorld(deps: {
       rect,
       // AX 不直接给 display/visibility；没有渲染面已由 rect 为 null 表达，
       // 所以这里只在 ignored 时报不可见。
-      display: self.ignored === true ? 'none' : 'block',
+      // 只有 AX 明确说「没渲染」才判不可见；ariaHidden 之类仍算可见（它确实渲染了）。
+      display: notRenderedFromAxChain(chain) ? 'none' : 'block',
       visibility: 'visible',
-      // 第一刀用"没有几何"来表达动画中的不可用；真正的动画检测是已知局限（见文档）。
-      animating: false,
+      animating,
       receivesEvents,
       disabled,
       editable,
-      // AX 没有 inert 属性；第一刀恒为 false，属已知局限。
-      inert: false
+      inert: inertFromAxChain(chain)
     }
   }
 
@@ -217,4 +282,5 @@ export function createActionWorld(deps: {
     }
   }
 }
+
 
