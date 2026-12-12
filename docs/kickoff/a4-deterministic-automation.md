@@ -409,7 +409,7 @@ smoke 里对动画元素**只断言回执结构**，并写明"第二刀补上后
 
 | # | 局限 | 影响 |
 | --- | --- | --- |
-| 7 | 跨站点子帧（OOPIF）**不支持动作** | 报 `frame-unsupported`（不可重试） |
+| 7 | ~~跨站点子帧（OOPIF）不支持动作~~ | **已打通**（§10.11）：按帧路由到子会话，坐标加 iframe 偏移；**键盘输入仍未解决** |
 | 8 | 只有四个动作：`click` / `type` / `key` / `scroll` | 没有 `hover` / `drag` / `select` / `check` / `upload` |
 | 9 | ~~无输入法/组合输入~~ | **已改**（§10.7）：走 `insertText` + 编辑命令；**未验证**与用户正在输入法组合时的相互影响 |
 | 10 | `key` 只发 `keyDown`/`keyUp`，不发 `char` | 对"按一下产生一个字符"的场景可能无效（该用 `type`） |
@@ -648,3 +648,50 @@ port.withDomain('DOM', () => port.send('DOM.getFrameOwner', { frameId }))   // �
 | 1 | 给 `ActionabilityInput` 加 `frameFailure?: string`，把 AX 失败 / `!self` / owner 几何失败分开带出 | 小 |
 | 2 | 若确认是 `getFrameOwner` 失败 → 改走"观察时的 `topRect` + 命中校验" | 中 |
 | 3 | 键盘另议：OOPIF 键盘输入在业界仍是难题（见 §11.2 的 Claude issue） | 大 |
+
+### 10.11 OOPIF 动作：打通（2026-12-12）
+
+按 §10.10 的调研结论做完，**跨站点子帧里的元素现在能点了**。
+
+#### 关键的两条实测
+
+| 问题 | 实测结论 |
+| --- | --- |
+| 路由键是否一致 | 观察写下的 `frameId` 与动作时 `children()` 的 `targetId` **一致**（`591D0CBE…`），假设作废 |
+| 子会话能取状态吗 | `withDomain('Accessibility', …, child)` + `getAXNodeAndAncestors`、`withDomain('DOM', …, child)` + `getContentQuads` **都能** |
+| 子会话能做命中测试吗 | **不能**：`DOM.getNodeForLocation` 在子会话里对帧内与顶层坐标**都返回 `command-failed`** |
+| 主会话能命中帧内节点吗 | 不能：顶层坐标命中**停在 `<iframe>` 元素**上 |
+
+#### 实现要点
+
+1. **按帧路由**：`frameId == child.targetId`，用它把 AX / quads / 后续调用发到子会话；
+   域必须在**对应 target** 上单独取（不带 `withDomain` 直接调会 `domain-not-acquired`）。
+2. **坐标**：同源子帧的 quads 已是顶层坐标；**OOPIF 的是帧内坐标**，要加 iframe 元素在父帧的偏移
+   （`DOM.getFrameOwner(frameId)` + `getContentQuads`，在主会话上取）。
+3. **遮挡判定跳过**：OOPIF 的 `receives-events` 判不了，如实写进回执的 `skippedChecks`，
+   **不报假的 `not-receiving`**。
+4. **失败可观测**：`ActionabilityInput.frameFailure` 带出 `ax-failed` / `node-not-in-frame-ax` /
+   `owner-geometry-failed` 等原因，回执可读。这一条是这轮能推进的前提——
+   上一轮正是失败被静默降级成"不支持"，才查不出卡在哪。
+
+#### 验证
+
+探针 `app/.tmp/a3-real/oopif-action.cjs`（跨站点 `example.com`）：
+
+```
+effective: true
+skippedChecks: ['receives-events']
+passedChecks: [visible, not-inert, enabled, stable]
+point: {...}
+```
+
+**诚实边界**：跨源读不到 iframe 内部 DOM，所以无法像同源那样断言"文本变了"；
+证据是"回执生效 + 各检查通过 + 命中判定如实标记为跳过"。
+
+#### 仍未做
+
+| 项 | 说明 |
+| --- | --- |
+| OOPIF **键盘输入** | 业界公开的难题（见 §11.2 的 Claude issue：点击能到、键入到不了）。`page.type` 对 OOPIF 仍不可靠 |
+| OOPIF 的遮挡/裁剪判定 | 命中测试不可用，只能跳过 |
+

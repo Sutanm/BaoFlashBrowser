@@ -139,19 +139,30 @@ export async function performPageAction(
      */
     const unsupportedFrames = new Set(session.children().map((child) => child.targetId))
     /*
-     * 端口适配：session 的方法签名与 ActionCdpPort 大体一致，
-     * 只有事件订阅名字不同（`watchPage`），所以在这里对一次，不改 session 的公开面。
+     * 端口适配：session 的方法签名与 ActionCdpPort 大体一致。
+     * 跨站点子帧（OOPIF）要按帧路由——frameId 就等于该子 target 的 targetId。
      */
+    const children = session.children()
+    const childByFrame = new Map(children.map((child) => [child.targetId, child]))
     const port = {
       send: (method: string, params?: Record<string, unknown>) => session.send(method, params),
       withDomain: (domain: 'DOM' | 'Accessibility' | 'Page' | 'Animation', run: () => Promise<unknown>) =>
         session.withDomain(domain, run),
-      watch: (listener: (method: string, params: unknown) => void) => session.watchPage(listener)
+      watch: (listener: (method: string, params: unknown) => void) => session.watchPage(listener),
+      sendFor: (frame: string | undefined, method: string, params?: Record<string, unknown>) => {
+        const child = frame === undefined ? undefined : childByFrame.get(frame)
+        return child === undefined ? session.send(method, params) : session.send(method, params, { target: child })
+      },
+      withDomainFor: (frame: string | undefined, domain: 'DOM' | 'Accessibility' | 'Page' | 'Animation', run: () => Promise<unknown>) => {
+        const child = frame === undefined ? undefined : childByFrame.get(frame)
+        return child === undefined ? session.withDomain(domain, run) : session.withDomain(domain, run, child)
+      }
     }
     const world = createActionWorld({
       port: port as never,
       sink: contents,
-      unsupportedFrames
+      unsupportedFrames: new Set(),
+      frameTargets: new Map(children.map((child) => [child.targetId, child.targetId]))
     })
     const { name, ...params } = action
     return await runPageAction(name, params, world, {

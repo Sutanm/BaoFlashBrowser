@@ -21,6 +21,13 @@ import { computeFrameOffsets } from './cdp-frame-offsets'
 export interface ActionCdpPort {
   send<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
   withDomain<T>(domain: 'DOM' | 'Accessibility' | 'Page' | 'Animation', run: () => Promise<T>): Promise<T>
+  /**
+   * 按帧路由：跨站点子帧（OOPIF）是独立 target，AX/几何/命中都要发到该帧的会话，
+   * 而它给的坐标是**帧内坐标**（同源子帧的 quads 已经是顶层坐标）。
+   */
+  sendFor?<T = unknown>(frame: string | undefined, method: string, params?: Record<string, unknown>): Promise<T>
+  withDomainFor?<T>(frame: string | undefined, domain: 'DOM' | 'Accessibility' | 'Page' | 'Animation', run: () => Promise<T>): Promise<T>
+  watch?(listener: (method: string, params: unknown) => void): Promise<void>
   /** 订阅该会话的事件（用于 Animation.*）。不支持时降级为几何取样。 */
   watch?(listener: (method: string, params: unknown) => void): Promise<void>
 }
@@ -178,6 +185,8 @@ export function createActionWorld(deps: {
    * 主 session 既取不到它的 AX，也不该假装取到了。
    */
   unsupportedFrames?: ReadonlySet<string>
+  /** 跨站点子帧：frameId → 该帧 targetId。有值时按子会话路由。 */
+  frameTargets?: ReadonlyMap<string, string>
 }): ActionWorld {
   const { port, sink } = deps
   const now = deps.now ?? (() => Date.now())
@@ -189,32 +198,40 @@ export function createActionWorld(deps: {
   /** 取目标的当前状态；`null` 表示**节点已不存在**（要求重新观察）。 */
 
   const probe = async (targetId: string, frameId?: string): Promise<ActionabilityInput | null> => {
-    // 跨站点子帧是独立 target：主 session 取不到它的节点，明确报"不支持"。
-    if (frameId !== undefined && deps.unsupportedFrames?.has(frameId) === true) {
-      return { frameUnsupported: true, rect: null, receivesEvents: false }
-    }
     const backendNodeId = Number(targetId)
     if (!Number.isFinite(backendNodeId)) return null
 
-    let self: AxNode | undefined
-    let chain: AxNode[] = []
-    try {
-      const ax = await port.withDomain('Accessibility', () =>
-        port.send<{ nodes?: AxNode[] }>('Accessibility.getAXNodeAndAncestors', { backendNodeId }))
-      chain = ax.nodes ?? []
-      self = chain.find((node) => node.backendDOMNodeId === backendNodeId)
-    } catch {
-      // 取不到 AX ⇒ 节点已经不在文档里。
-      return null
+    /*
+     * 跨站点子帧（OOPIF）是**独立 target**：AX / 几何 / 命中都要发到该帧的会话，
+     * 且它给的坐标是**帧内坐标**（同源子帧的 quads 已经是顶层坐标）。
+     *
+     * 每一个失败都带**具体原因**：`frameFailure`。
+     * 上一轮就是因为失败被静默降级成"不支持"，查不出到底卡在哪一步。
+     */
+    const frameTarget = frameId === undefined ? undefined : deps.frameTargets?.get(frameId)
+    const oopif = frameTarget !== undefined
+    const unsupported = (reason: string): ActionabilityInput =>
+      ({ frameUnsupported: true, frameFailure: reason, rect: null, receivesEvents: false })
+
+    const axChain = async (backend: number): Promise<AxNode[]> => {
+      const read = () => (oopif
+        ? port.sendFor!<{ nodes?: AxNode[] }>(frameTarget, 'Accessibility.getAXNodeAndAncestors', { backendNodeId: backend })
+        : port.send<{ nodes?: AxNode[] }>('Accessibility.getAXNodeAndAncestors', { backendNodeId: backend }))
+      const ax = oopif
+        ? await port.withDomainFor!(frameTarget, 'Accessibility', read)
+        : await port.withDomain('Accessibility', read)
+      return ax.nodes ?? []
     }
-    if (!self) return null
 
     const readQuads = async (): Promise<[number, number, number, number] | null> => {
-      // 几何：空 quads 意味着**没有渲染面**（`display:none` 也给空数组），
-      // 这时要报 `not-visible` 而不是 `not-found`——目标还在，只是看不见。
+      // 空 quads 意味着**没有渲染面**（display:none 也给空数组），要报 not-visible 而不是 not-found。
       try {
-        const quads = await port.withDomain('DOM', () =>
-          port.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId }))
+        const read = () => (oopif
+          ? port.sendFor!<{ quads?: number[][] }>(frameTarget, 'DOM.getContentQuads', { backendNodeId })
+          : port.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId }))
+        const quads = oopif
+          ? await port.withDomainFor!(frameTarget, 'DOM', read)
+          : await port.withDomain('DOM', read)
         const quad = quads.quads?.[0]
         if (!quad || quad.length < 8) return null
         const xs = [quad[0], quad[2], quad[4], quad[6]]
@@ -227,44 +244,36 @@ export function createActionWorld(deps: {
       }
     }
 
+    let chain: AxNode[] = []
+    let self: AxNode | undefined
+    try {
+      chain = await axChain(backendNodeId)
+    } catch (error) {
+      if (oopif) return unsupported('ax-failed: ' + String((error as Error)?.message ?? error))
+      // 同源子帧/主帧取不到 AX ⇒ 节点已经不在
+      return null
+    }
+    self = chain.find((node) => node.backendDOMNodeId === backendNodeId)
+    if (!self) {
+      return oopif ? unsupported('node-not-in-frame-ax') : null
+    }
+
     const localRect = await readQuads()
 
-    /*
-     * `stable`：**取样两次比几何**。
-     *
-     * 这是最便宜的真实做法——不必知道页面用 CSS 动画还是 JS 改布局，
-     * 只要相隔一帧几何就变了，就该判"还在动"。
-     * 代价是每个动作多一次 `getContentQuads` + 约一帧的等待（16 ms）。
-     *
-     * **必须在同一个坐标空间里比**：这里两次都取自 `getContentQuads`（同一来源）。
-     * 拿换算后的顶层 rect 去比新的帧内 rect，会永远判"在动"。
-     */
-    /*
-     * `stable` 的**主路径**：`Animation` 域事件 + `source.backendNodeId`。
-     * 它能看到合成器上的 transform 动画——几何取样看不到（实测：间隔一帧时 quads 不变）。
-     * 事件不可用时才退回几何两次取样。
-     */
+    /* `stable` 主路径：Animation 域事件 + source.backendNodeId（订阅必须在域作用域外面）。 */
     const nodeIds = new Set<number>([backendNodeId])
     for (const node of chain) {
       if (typeof node.backendDOMNodeId === 'number') nodeIds.add(node.backendDOMNodeId)
     }
     let animatingByEvents: boolean | undefined
-    if (port.watch) {
+    if (port.watch && !oopif) {
       const collected: { method?: string; params?: unknown }[] = []
       try {
-        /*
-         * **订阅必须在域作用域外面。**
-         *
-         * `watchPage` 内部会持 `Page` 域并发 `Page.enable`；把它放进
-         * `withDomain('Animation')` 里，两个域作用域会互相干扰，
-         * 订阅静默失败 → 判定恒 false → 回退几何取样（实测踩过）。
-         */
         await port.watch((method, params) => {
           if (method.startsWith('Animation.')) collected.push({ method, params })
         })
         await port.withDomain('Animation', async () => {
           await port.send('Animation.enable')
-          // 等两帧：`animationStarted` 对已存在的动画会在 enable 后立即报一次。
           await new Promise((resolve) => setTimeout(resolve, 34))
         })
         animatingByEvents = animationRunningFor(collected, nodeIds)
@@ -273,7 +282,6 @@ export function createActionWorld(deps: {
       }
     }
 
-    // 退回路径：几何两次取样（只能看到改布局的动画，看不到纯合成器动画）。
     let animating = animatingByEvents ?? false
     if (animatingByEvents === undefined && localRect) {
       await new Promise((resolve) => setTimeout(resolve, 16))
@@ -281,33 +289,55 @@ export function createActionWorld(deps: {
     }
 
     /*
-     * 子帧：**不需要自己加偏移**。
-     *
-     * 实测（app/.tmp/a3-real/subframe-action-truth.cjs）：
-     * `DOM.getContentQuads` 对同源子帧内的节点返回的**已经是顶层视口坐标**
-     * （真值 [64,180]，quads 也是 [64,180]）；而 `DOMSnapshot.layout.bounds`
-     * 给的是帧内坐标（[40,60]）。两者来源不同、坐标空间不同。
-     *
-     * 之前在这里又加了一次 iframe 偏移，结果整整差了 (24,120)＝iframe 自己的位置，
-     * 点击落在几百像素之外。**同一种坐标系混淆的第三次**。
+     * 坐标换算：同源子帧的 quads 已是顶层坐标（不加偏移）；OOPIF 的是帧内坐标（必须加偏移）。
+     * OOPIF 的偏移取 iframe 元素在父帧的几何——这一步仍在主会话上，是最可疑的失败点。
      */
-    const rect = localRect
-
-    // 命中测试：这个点上最顶层是不是自己或自己的子孙。
-    let receivesEvents = false
-    if (rect) {
-      const centerX = Math.round(rect[0] + rect[2] / 2)
-      const centerY = Math.round(rect[1] + rect[3] / 2)
+    let rect = localRect
+    if (oopif && localRect) {
       try {
-        const hit = await port.withDomain('DOM', () =>
-          port.send<{ backendNodeId?: number }>('DOM.getNodeForLocation', { x: centerX, y: centerY }))
+        const owner = await port.withDomain('DOM', () =>
+          port.send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: frameId! }))
+        if (typeof owner.backendNodeId !== 'number') return unsupported('owner-not-found')
+        const ownerQuads = await port.withDomain('DOM', () =>
+          port.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId: owner.backendNodeId }))
+        const oq = ownerQuads.quads?.[0]
+        if (!oq || oq.length < 8) return unsupported('owner-has-no-quads')
+        const offsetX = Math.min(oq[0], oq[2], oq[4], oq[6])
+        const offsetY = Math.min(oq[1], oq[3], oq[5], oq[7])
+        rect = [localRect[0] + offsetX, localRect[1] + offsetY, localRect[2], localRect[3]]
+      } catch (error) {
+        return unsupported('owner-geometry-failed: ' + String((error as Error)?.message ?? error))
+      }
+    }
+
+    /*
+     * OOPIF 的 receives-events **无法判定**（实测 2026-12-12，oopif-hit-space.cjs）：
+     * - 子会话 DOM.getNodeForLocation：帧内与顶层坐标都返回 command-failed；
+     * - 主会话用顶层坐标：命中停在 <iframe> 元素上，拿不到内部节点。
+     *
+     * 所以如实**跳过**这一项（回执的 skippedChecks 里看得见），
+     * 而不是报一个假的 not-receiving。遮挡判定对 OOPIF 目前做不到。
+     */
+    /* 命中测试：OOPIF 在子会话里用帧内坐标问；同源子帧用顶层坐标问主会话。 */
+    let receivesEvents = false
+    const hitPoint = oopif && localRect
+      ? { x: Math.round(localRect[0] + localRect[2] / 2), y: Math.round(localRect[1] + localRect[3] / 2) }
+      : rect
+        ? { x: Math.round(rect[0] + rect[2] / 2), y: Math.round(rect[1] + rect[3] / 2) }
+        : undefined
+    if (hitPoint) {
+      try {
+        const read = () => (oopif
+          ? port.sendFor!<{ backendNodeId?: number }>(frameTarget, 'DOM.getNodeForLocation', hitPoint)
+          : port.send<{ backendNodeId?: number }>('DOM.getNodeForLocation', hitPoint))
+        const hit = oopif
+          ? await port.withDomainFor!(frameTarget, 'DOM', read)
+          : await port.withDomain('DOM', read)
         if (hit.backendNodeId === backendNodeId) {
           receivesEvents = true
         } else if (typeof hit.backendNodeId === 'number') {
-          // 命中了子孙也算"收到了事件"——链上能找到自己即可。
-          const chain = await port.withDomain('Accessibility', () =>
-            port.send<{ nodes?: AxNode[] }>('Accessibility.getAXNodeAndAncestors', { backendNodeId: hit.backendNodeId }))
-          receivesEvents = (chain.nodes ?? []).some((node) => node.backendDOMNodeId === backendNodeId)
+          const hitChain = await axChain(hit.backendNodeId)
+          receivesEvents = hitChain.some((node) => node.backendDOMNodeId === backendNodeId)
         }
       } catch {
         receivesEvents = false
@@ -315,12 +345,9 @@ export function createActionWorld(deps: {
     }
 
     const disabled = propertyBoolean(self, 'disabled') === true
-    // `readonly` 也算不可编辑：能聚焦但改了没用。
     /*
      * `editable` 判定不能只看布尔值：AX 里文本输入框的 `editable` 属性值是**空字符串**，
-     * `propertyBoolean` 会读成 undefined，于是普通文本框被误判成"不可编辑"
-     * ——实测踩过：`page.type` 直接报 not-editable，而元素完全正常。
-     * 正确判据：属性**存在**即视为可编辑，再用 `readonly` 排除只读。
+     * 按布尔读会把普通文本框误判成"不可编辑"。属性**存在**即可编辑，再用 `readonly` 排除只读。
      */
     const readonly = propertyBoolean(self, 'readonly') === true
     const hasEditableProp = (self.properties ?? []).some((property) => property.name === 'editable')
@@ -330,16 +357,15 @@ export function createActionWorld(deps: {
 
     return {
       rect,
-      // AX 不直接给 display/visibility；没有渲染面已由 rect 为 null 表达，
-      // 所以这里只在 ignored 时报不可见。
-      // 只有 AX 明确说「没渲染」才判不可见；ariaHidden 之类仍算可见（它确实渲染了）。
       display: notRenderedFromAxChain(chain) ? 'none' : 'block',
       visibility: 'visible',
       animating,
       receivesEvents,
       disabled,
       editable,
-      inert: inertFromAxChain(chain)
+      inert: inertFromAxChain(chain),
+      // OOPIF 的遮挡判定做不到：如实跳过，回执里看得见。
+      ...(oopif ? { skipChecks: ['receives-events'] as const } : {})
     }
   }
 
@@ -454,6 +480,7 @@ export function createActionWorld(deps: {
     }
   }
 }
+
 
 
 

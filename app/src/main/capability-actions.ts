@@ -49,6 +49,8 @@ export interface ActionReceipt {
   point?: { x: number; y: number }
   /** 失败信息；成功时缺省。 */
   failure?: { code: ActionFailureCode; text: string; retriable: boolean }
+  /** 帧级失败的具体原因（`frame-unsupported` 时才有）。 */
+  frameFailure?: string
 }
 
 function failed(code: ActionFailureCode, startedAt: number, now: number, skipped: string[], passed: string[]): ActionReceipt {
@@ -112,7 +114,9 @@ export async function runPageAction(
   if (state.frameUnsupported === true) {
     // 该帧里的元素暂时无法动作（跨站点子帧需要独立的 target）。
     // **明确报出来**，不要退化成 not-found——那会让人以为是元素没了。
-    return failed('frame-unsupported', startedAt, world.now(), [], [])
+    const unsupportedReceipt = failed('frame-unsupported', startedAt, world.now(), [], [])
+    if (state.frameFailure !== undefined) unsupportedReceipt.frameFailure = state.frameFailure
+    return unsupportedReceipt
   }
 
   const checks = runActionabilityChecks(

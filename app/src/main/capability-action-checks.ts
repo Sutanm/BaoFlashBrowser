@@ -57,6 +57,12 @@ export interface ActionabilityInput {
    */
   frameUnsupported?: boolean
   /**
+   * 帧级失败的具体原因（`ax-failed` / `node-not-in-frame-ax` / `owner-geometry-failed` 等）。
+   *
+   * 上一轮就是因为失败被静默降级成"不支持"，才查不出到底卡在哪一步。
+   */
+  frameFailure?: string
+  /**
    * 明确跳过的检查（不是"通过"，是"做不到"）。
    *
    * 例如子帧目标：`DOM.getNodeForLocation` 只在根文档解析，看不到 iframe 内部，
