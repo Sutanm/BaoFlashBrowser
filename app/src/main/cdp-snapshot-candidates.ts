@@ -16,6 +16,7 @@
  */
 
 import type { Rect } from './cdp-page-map'
+import type { OcclusionNode } from './cdp-occlusion'
 
 /** 快照里允许出现的候选（带 `backendNodeId`，暂不使用，留给后续省掉命中测试）。 */
 export interface SnapshotCandidate {
@@ -86,6 +87,49 @@ export interface ExtractResult {
   }
 }
 
+/**
+ * 从快照提取遮挡判定所需的数据（**只取第 0 份文档**，即当前 session 所在帧）。
+ *
+ * `styleNames` 必须与 `captureSnapshot` 的 `computedStyles` 参数**顺序一致**——
+ * `layout.styles[i]` 是按该顺序排列的字符串索引。
+ */
+export function extractOcclusionNodes(
+  snapshot: unknown,
+  devicePixelRatio: number,
+  styleNames: string[]
+): OcclusionNode[] {
+  if (typeof snapshot !== 'object' || snapshot === null) return []
+  const raw = snapshot as RawSnapshot
+  const doc = raw.documents?.[0]
+  const nodes = doc?.nodes
+  const layout = doc?.layout
+  const strings = raw.strings ?? []
+  if (!nodes?.backendNodeId || !layout?.nodeIndex || !layout.bounds) return []
+  const dpr = devicePixelRatio > 0 ? devicePixelRatio : 1
+
+  const out: OcclusionNode[] = []
+  for (let i = 0; i < layout.nodeIndex.length; i++) {
+    const nodeIdx = layout.nodeIndex[i]
+    const backendNodeId = nodes.backendNodeId[nodeIdx]
+    if (typeof backendNodeId !== 'number') continue
+    const b = layout.bounds[i]
+    if (!Array.isArray(b) || b.length < 4) continue
+    const values = (layout.styles?.[i] ?? []).map((si) => strings[si])
+    const styles: Record<string, string> = {}
+    styleNames.forEach((name, k) => {
+      if (values[k] !== undefined) styles[name] = values[k]
+    })
+    out.push({
+      backendNodeId,
+      rect: [toFinite(b[0]) / dpr, toFinite(b[1]) / dpr, toFinite(b[2]) / dpr, toFinite(b[3]) / dpr],
+      paintOrder: layout.paintOrders?.[i] ?? 0,
+      ...(styles['background-color'] === undefined ? {} : { background: styles['background-color'] }),
+      ...(styles['opacity'] === undefined ? {} : { opacity: styles['opacity'] })
+    })
+  }
+  return out
+}
+
 /** 快照的最小形状（只取用到的字段，便于用合成数据单测）。 */
 interface RawSnapshot {
   strings?: string[]
@@ -107,6 +151,7 @@ interface RawSnapshot {
       nodeIndex?: number[]
       bounds?: number[][]
       paintOrders?: number[]
+      styles?: number[][]
     }
   }[]
 }
@@ -247,6 +292,7 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
 
   return { candidates, clickableTotal, inViewportTotal, truncated, otherDocumentTotal, dropped }
 }
+
 
 
 

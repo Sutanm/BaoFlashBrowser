@@ -15,8 +15,9 @@ import type { AxLikeNode } from './cdp-ax-target'
 import { assemblePageMap, planProbes, toDsl } from './cdp-page-map'
 import type { MapCandidate, PageMap, ProbePlan, ProbeResolution, Rect } from './cdp-page-map'
 import { buildObservationScript, CANDIDATE_LIMIT, parseObservationResult } from './cdp-observation-scripts'
-import { extractCandidates, extractNodeBounds } from './cdp-snapshot-candidates'
+import { extractCandidates, extractNodeBounds, extractOcclusionNodes } from './cdp-snapshot-candidates'
 import { computeFrameOffsets } from './cdp-frame-offsets'
+import { findOccluded } from './cdp-occlusion'
 import type { ObservationScriptError } from './cdp-observation-scripts'
 
 /** 编排需要的最小 CDP 面（便于用假实现测试）。 */
@@ -61,6 +62,17 @@ export interface ObserveDeps {
    * 因此判不出被遮挡（实测滚动后 3–8 例）。要恢复这一层，需要 A2（绘制次序判遮挡）。
    */
   mode?: 'snapshot' | 'probe'
+  /**
+   * 遮挡判定（A2）。
+   *
+   * - `'auto'`（默认）：**页面已滚动时才开**——实测遮挡只在形变后出现
+   *   （静止 0 例，滚动后 4399 有 8 例、163 有 3 例）；
+   * - `'on'`：强制开；
+   * - `'off'`：关。
+   *
+   * 开启会额外付一次快照的 `computedStyles`（`background-color` / `opacity`）与绘制次序。
+   */
+  occlusion?: 'auto' | 'on' | 'off'
 }
 
 export interface ObserveResult {
@@ -82,6 +94,10 @@ export interface ObserveResult {
     topRectUnverified: number
     /** OOPIF（跨站点 iframe）取不到候选或拿不到 iframe 位置的子 target 数。 */
     oopifUnresolved: number
+    /** 遮挡判定开启与否（A2）。 */
+    occlusion: 'on' | 'off'
+    /** 被遮挡判定剔除的候选数。 */
+    occludedDropped: number
     /** 本次看到的子 target 数（OOPIF 才有）。 */
     oopifTargets: number
     oopifClickableTotal: number
@@ -153,10 +169,20 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
    * 注意 `computedStyles` 是必填参数（不给会 `command-failed`）；
    * 这里给空数组——样式只有画遮挡判定才需要，A2 尚未启用。
    */
+  /*
+   * 遮挡判定（A2）：默认**只在页面已滚动时**开启。
+   * 实测遮挡只在形变后出现（静止 0 例，滚动后 4399 有 8 例、163 有 3 例）。
+   * 开启要额外取 ackground-color / opacity 与绘制次序；computedStyles 是必填参数。
+   */
+  const occlusionSetting = deps.occlusion ?? 'auto'
+  const occlusionEnabled = occlusionSetting === 'on'
+    || (occlusionSetting === 'auto' && viewportResult.viewport.scrollY > 0)
   const snapshotStarted = now()
   const snapshot = await port.send<Record<string, unknown>>(
     'DOMSnapshot.captureSnapshot',
-    { computedStyles: [], includePaintOrder: false },
+    occlusionEnabled
+      ? { computedStyles: ['background-color', 'opacity'], includePaintOrder: true }
+      : { computedStyles: [], includePaintOrder: false },
     targetOption
   )
   const snapshotMs = now() - snapshotStarted
@@ -330,6 +356,29 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     entry.candidate.index = capped.length
     capped.push(entry.candidate)
     oopifTargetByIndex.set(entry.candidate.index, entry.target)
+  }
+
+  /*
+   * 遮挡判定（A2）：把被判为"完全遮住"的主帧候选剔掉。
+   *
+   * 依据 §24 的受控 fixture：六种情形与命中测试 6/6 一致；真实站点上 0 误杀。
+   * 所以**剔除是安全的**（不会误杀），但会漏判（10–13%，多半是 overflow 裁剪）——
+   * 本步只减少错误目标，不承诺找出全部不可点元素。
+   */
+  let occludedDropped = 0
+  if (occlusionEnabled) {
+    const nodes = extractOcclusionNodes(snapshot, viewportResult.viewport.devicePixelRatio, ['background-color', 'opacity'])
+    const { occluded } = findOccluded(nodes)
+    if (occluded.size > 0) {
+      for (let i = capped.length - 1; i >= 0; i--) {
+        const candidate = capped[i]
+        if ((candidate.documentIndex ?? 0) > 0) continue      // 只对主帧判定
+        if (candidate.backendNodeId === undefined) continue
+        if (!occluded.has(candidate.backendNodeId)) continue
+        capped.splice(i, 1)
+        occludedDropped++
+      }
+    }
   }
 
   let plans = planProbes(capped, viewportResult.viewport)
@@ -621,6 +670,8 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       otherDocumentTotal: extracted.otherDocumentTotal,
       topRectUnverified: selfCheckFailed,
       oopifUnresolved: oopifDropped.length,
+      occlusion: occlusionEnabled ? 'on' : 'off',
+      occludedDropped,
       oopifTargets: children.length,
       oopifClickableTotal: oopifDebug.clickable,
       oopifInViewportTotal: oopifDebug.inViewport,
@@ -635,6 +686,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
+
+
 
 
 
