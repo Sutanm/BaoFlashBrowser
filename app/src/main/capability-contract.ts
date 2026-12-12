@@ -90,7 +90,11 @@ const ALL_ACTORS: readonly ActorKind[] = ACTOR_KINDS
  * 只会让人看不出发生了什么。其余动作四类操作者共用同一条执行路径（架构 §5 规则 6）。
  */
 interface ActionPolicy {
-  target: 'none' | 'browser' | 'shell'
+  /**
+   * 目标的类别。'target-ref' 表示必须以短引用（TargetRef）为目标，
+   * 并且**必须**经过 alidateTargetRef —— 架构 §6.4 的统一校验入口。
+   */
+  target: 'none' | 'browser' | 'shell' | 'target-ref'
   actors: readonly ActorKind[]
 }
 
@@ -108,6 +112,11 @@ const POLICIES: Record<CapabilityActionName, ActionPolicy> = {
   'tab.mute': { target: 'browser', actors: ALL_ACTORS },
   'tab.setEngine': { target: 'browser', actors: ALL_ACTORS },
   'page.observe': { target: 'browser', actors: ALL_ACTORS },
+  // 页面动作：click/type 吃短引用；key/scroll 不需要目标（作用于焦点 / 视口）。
+  'page.click': { target: 'target-ref', actors: ALL_ACTORS },
+  'page.type': { target: 'target-ref', actors: ALL_ACTORS },
+  'page.key': { target: 'none', actors: ALL_ACTORS },
+  'page.scroll': { target: 'none', actors: ALL_ACTORS },
   'tab.keepAwake': { target: 'browser', actors: ALL_ACTORS },
   'tab.zoom': { target: 'browser', actors: ALL_ACTORS },
   'tab.tearoff': { target: 'browser', actors: ['human-ui'] },
@@ -230,6 +239,18 @@ export function validateCapabilityCall(
     return validateShellRef(target, world)
   }
 
+  /*
+   * 页面动作：目标必须是短引用，且必须过统一校验入口（架构 §6.4）。
+   *
+   * 不在这里重复实现代际判断——`validateTargetRef` 已覆盖
+   * binding / navigation / observation / frame / surface / capture，
+   * 再写一份必然各自漏项。
+   */
+  if (policy.target === 'target-ref') {
+    if (!isTargetRef(target)) return fail('target-kind-mismatch')
+    return validateTargetRef(target, world)
+  }
+
   // policy.target === 'browser'
   if (!isBrowserTarget(target)) return fail('target-kind-mismatch')
   if (!isPositiveInteger(target.tabId)) return fail('invalid-target')
@@ -349,3 +370,4 @@ export class CapabilityCallLog {
     this.entries.length = 0
   }
 }
+

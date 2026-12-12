@@ -122,6 +122,17 @@ export type CapabilityAction =
   | { name: 'tab.mute'; value: boolean }
   | { name: 'tab.setEngine'; engine: BrowserEngine }
   | { name: 'page.observe'; limit?: number; mode?: 'snapshot' | 'probe'; occlusion?: 'auto' | 'on' | 'off' }
+  /**
+   * 页面动作（A4 第一刀）。
+   *
+   * 目标不在这里——它在 `invocation.target` 上，类型是 `TargetRef`，
+   * 由统一校验入口 `validateTargetRef` 校验。动作本身只带参数。
+   * 这样"谁被操作"与"怎么操作"分开，UI 不会把目标当成一个可随便填的参数。
+   */
+  | { name: 'page.click'; button?: 'left' | 'right' | 'middle'; clickCount?: number; timeoutMs?: number; force?: boolean }
+  | { name: 'page.type'; text: string; clear?: boolean; timeoutMs?: number; force?: boolean }
+  | { name: 'page.key'; keys: string; timeoutMs?: number }
+  | { name: 'page.scroll'; deltaY: number; deltaX?: number; timeoutMs?: number }
   | { name: 'tab.keepAwake'; value: boolean }
   /**
    * 页面缩放（Chromium 的 page zoom）：`in`/`out` 走预设档位，`reset` 回 100%。
@@ -140,6 +151,11 @@ export type CapabilityAction =
   | { name: 'shell.invoke' }
 
 export type CapabilityActionName = CapabilityAction['name']
+
+/** 页面动作名（A4 第一刀）。描述符与执行器都从它派生，避免两边各写一串字面量。 */
+export type PageActionName = 'page.click' | 'page.type' | 'page.key' | 'page.scroll'
+
+export const PAGE_ACTION_NAMES: readonly PageActionName[] = ['page.click', 'page.type', 'page.key', 'page.scroll']
 
 /** 一次能力调用。`target` 按动作策略可缺省（只有 `tab.list` 允许缺省）。 */
 export interface CapabilityInvocation {
@@ -318,3 +334,4 @@ export function isBrowserTarget(value: unknown): value is BrowserTarget {
   // 而不是含混地说「你给的目标类型不对」——后者会让调用方去改根本没错的地方。
   return 'tabId' in value
 }
+

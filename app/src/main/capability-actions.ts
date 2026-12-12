@@ -1,0 +1,167 @@
+/**
+ * 页面动作执行器（A4 第一刀）。
+ *
+ * 结构：**决策与副作用分离**。
+ * - 动作前检查是纯函数（`capability-action-checks.ts`）；
+ * - 真正的点击/输入/按键/滚动通过注入的 `ActionWorld` 发生。
+ *
+ * 这样单测可以完整覆盖"哪一项检查没过、回执长什么样"，不必起 Electron；
+ * 真实世界（`webContents.sendInputEvent` + CDP 取几何）只在 `browser-window.ts` 里接一次。
+ *
+ * ## 责任边界（A4 生死点 1）
+ *
+ * **本模块不重试。** 重试属于 Runtime：动作层再试一次会和 Runtime 的退避叠成
+ * 双重重试，结果是重复点击、重复提交。这里只回答一次"成没成、为什么没成"。
+ */
+
+import {
+  ACTION_FAILURE_TEXT,
+  type ActionFailureCode
+} from './capability-descriptors'
+import { runActionabilityChecks, type ActionabilityInput } from './capability-action-checks'
+import type { PageActionName } from '../shared/capability'
+
+/** 动作执行所需的最小世界。真实实现见 `browser-window.ts`；测试用假实现。 */
+export interface ActionWorld {
+  /**
+   * 取目标的当前状态。返回 `null` 表示目标**已经不存在**（不是"不可见"，是没了）。
+   * 这个区分很重要：前者应当要求重新观察，后者只是这次点不到。
+   */
+  probe(targetId: string): Promise<ActionabilityInput | null>
+  click(point: { x: number; y: number }, options: { button: 'left' | 'right' | 'middle'; clickCount: number }): Promise<void>
+  type(text: string, options: { clear: boolean }): Promise<void>
+  key(keys: string): Promise<void>
+  scroll(deltaX: number, deltaY: number): Promise<void>
+  now(): number
+}
+
+export interface ActionReceipt {
+  /** 动作是否真的发出去了（不代表页面有反应——那是 `no-effect`）。 */
+  effective: boolean
+  elapsedMs: number
+  /** `force` 跳过的检查，如实报出来。 */
+  skippedChecks: string[]
+  /** 通过了的检查。 */
+  passedChecks: string[]
+  /** 目标点（点击类动作才有）。 */
+  point?: { x: number; y: number }
+  /** 失败信息；成功时缺省。 */
+  failure?: { code: ActionFailureCode; text: string; retriable: boolean }
+}
+
+function failed(code: ActionFailureCode, startedAt: number, now: number, skipped: string[], passed: string[]): ActionReceipt {
+  const meta = ACTION_FAILURE_TEXT[code]
+  return {
+    effective: false,
+    elapsedMs: Math.max(0, Math.round(now - startedAt)),
+    skippedChecks: skipped,
+    passedChecks: passed,
+    failure: { code, text: meta.text, retriable: meta.retriable }
+  }
+}
+
+export interface RunActionOptions {
+  /** 目标短引用的 targetId（用于向 world 取状态）。 */
+  targetId?: string
+  force?: boolean
+}
+
+/**
+ * 执行一次页面动作。
+ *
+ * 顺序固定：**先确认目标还在 → 再跑六项检查 → 才产生副作用**。
+ * 任何一步失败都**不产生**输入事件，所以"没生效"与"点了但没反应"能分开。
+ */
+export async function runPageAction(
+  name: PageActionName,
+  params: Record<string, unknown>,
+  world: ActionWorld,
+  options: RunActionOptions = {}
+): Promise<ActionReceipt> {
+  const startedAt = world.now()
+  const force = options.force === true || params.force === true
+
+  // `page.key` / `page.scroll` 不以元素为目标，直接产生副作用。
+  if (options.targetId === undefined) {
+    return runWithoutTarget(name, params, world, startedAt)
+  }
+
+  const state = await world.probe(options.targetId)
+  if (state === null) {
+    // 目标不存在 ≠ 目标不可见：前者要求重新观察。
+    return failed('not-found', startedAt, world.now(), [], [])
+  }
+
+  const checks = runActionabilityChecks(
+    { ...state, needsEditable: name === 'page.type' },
+    { force }
+  )
+  if (checks.failed) {
+    return failed(checks.failed.failure, startedAt, world.now(), checks.skipped, checks.passed)
+  }
+
+  const rect = state.rect
+  if (!rect) return failed('not-visible', startedAt, world.now(), checks.skipped, checks.passed)
+  const point = { x: Math.round(rect[0] + rect[2] / 2), y: Math.round(rect[1] + rect[3] / 2) }
+
+  switch (name) {
+    case 'page.click': {
+      const button = (params.button as 'left' | 'right' | 'middle' | undefined) ?? 'left'
+      const clickCount = typeof params.clickCount === 'number' ? Math.max(1, Math.min(3, Math.round(params.clickCount))) : 1
+      await world.click(point, { button, clickCount })
+      break
+    }
+    case 'page.type': {
+      const text = typeof params.text === 'string' ? params.text : ''
+      const clear = params.clear !== false
+      await world.type(text, { clear })
+      break
+    }
+    case 'page.key': {
+      await world.key(String(params.keys ?? ''))
+      break
+    }
+    case 'page.scroll': {
+      await world.scroll(Number(params.deltaX ?? 0), Number(params.deltaY ?? 0))
+      break
+    }
+  }
+
+  return {
+    effective: true,
+    elapsedMs: Math.max(0, Math.round(world.now() - startedAt)),
+    skippedChecks: checks.skipped,
+    passedChecks: checks.passed,
+    point
+  }
+}
+
+/** 没有目标元素的动作（按键、滚动）。 */
+async function runWithoutTarget(
+  name: PageActionName,
+  params: Record<string, unknown>,
+  world: ActionWorld,
+  startedAt: number
+): Promise<ActionReceipt> {
+  switch (name) {
+    case 'page.key': {
+      const keys = String(params.keys ?? '')
+      if (keys.length === 0) return failed('no-effect', startedAt, world.now(), [], [])
+      await world.key(keys)
+      break
+    }
+    case 'page.scroll': {
+      await world.scroll(Number(params.deltaX ?? 0), Number(params.deltaY ?? 0))
+      break
+    }
+    default:
+      // 需要目标却拿不到目标：按"重新观察"处理，不猜。
+      return failed('address-stale', startedAt, world.now(), [], [])
+  }
+  return {
+    effective: true,
+    elapsedMs: Math.max(0, Math.round(world.now() - startedAt)),
+    skippedChecks: [],
+    passedChecks: []
+  }
+}
