@@ -409,7 +409,7 @@ smoke 里对动画元素**只断言回执结构**，并写明"第二刀补上后
 
 | # | 局限 | 影响 |
 | --- | --- | --- |
-| 7 | ~~跨站点子帧（OOPIF）不支持动作~~ | **已打通**（§10.11）：按帧路由到子会话，坐标加 iframe 偏移；**键盘输入仍未解决** |
+| 7 | ~~跨站点子帧（OOPIF）不支持动作~~ | **点击已打通**（§10.11）；**键盘仍不通**，三条通道都试过且失败可证（§10.15） |
 | 8 | 只有四个动作：`click` / `type` / `key` / `scroll` | 没有 `hover` / `drag` / `select` / `check` / `upload` |
 | 9 | ~~无输入法/组合输入~~ | **已改**（§10.7）：走 `insertText` + 编辑命令；**未验证**与用户正在输入法组合时的相互影响 |
 | 10 | `key` 只发 `keyDown`/`keyUp`，不发 `char` | 对"按一下产生一个字符"的场景可能无效（该用 `type`） |
@@ -826,4 +826,50 @@ valueBefore 读到 + valueAfter 读到 + 文本非空 + 两者相等  ⇒  no-ef
 | --- | --- |
 | `page.click` 的效果验证 | 需要"页面某处变了"的可靠信号（DOM 变更计数 / 导航 / 目标自身属性） |
 | OOPIF 内的效果验证 | 跨源读不到，`value` 也读不到 ⇒ 只能靠子会话 AX（`getAXNodeAndAncestors` 在子会话可用，理论上可读 value，**未验证**） |
+
+
+### 10.15 OOPIF 键盘：第二条路也不行，且能证明（2026-12-12）
+
+在 §10.13 之后，带着**观测手段**（内层 `input` → `postMessage` → 外层 → 主进程读取）
+再试了一次，这次把子会话也拉进来：
+
+#### 试过的三种通道
+
+| # | 通道 | 结果 |
+| --- | --- | --- |
+| 1 | 主会话发键（`sendInputEvent`） | 不路由进 OOPIF（业界共识） |
+| 2 | `webContents.insertText`（焦点在跨站点 iframe） | 业界实测会**崩渲染进程**（orca #29000），我们用护栏禁止 |
+| 3 | **子会话 `DOM.focus` + `Input.insertText`**（本次） | 命令被接受、**不报错**、`effective: true`，但内层 **`postMessage` 从未收到输入** |
+
+第 3 条是这次新增的实证：**`Input.*` 发到子会话也没能让文字落进去**。
+
+#### 一个关键的连锁发现
+
+试第 3 条时顺手加了"子会话 AX value 前后对比"的效果验证，结果是 **value 读不到**
+（AX 对 OOPIF 输入框未提供 `value`），于是产品内**无法判定**这次到底成没成——
+而外部 `postMessage` 已经明确告诉我们"没成"。
+
+⇒ **不能证明成功，就不能 claim 成功**，所以回退到明确拒绝：
+
+```
+OOPIF 的 page.type → frame-unsupported + oopif-keyboard-unsupported（无副作用）
+```
+
+#### 下一个可测试的假设（写清楚，避免重猜）
+
+我们的**点击**走的是主会话 `sendInputEvent`；它可能只命中 `<iframe>` 元素、
+**没有把 frame 级焦点交给 OOPIF**，于是后续 `Input.insertText` 落到了别处。
+
+可测方案：**用子会话的 `Input.dispatchMouseEvent` 在帧内坐标上点击**（而不是主会话
+`sendInputEvent`），让 OOPIF 的渲染进程自己收到点击并取得焦点，再 `Input.insertText`。
+
+判定标准现成：**内层 `postMessage` 收到 `typed:<文本>`**。
+
+#### 结论
+
+| 项 | 状态 |
+| --- | --- |
+| OOPIF 点击 | ✅ 可用（§10.11） |
+| OOPIF 键盘 | ❌ 三条通道都不行；**失败可被证明**（`postMessage`） |
+| 产品行为 | 明确拒绝，不假装成功 |
 
