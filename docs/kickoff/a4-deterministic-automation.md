@@ -544,3 +544,46 @@ Playwright 的 `fill` 也是这么做的。现在 `page.type` 会先点一下再
 
 > 教训：**"订阅 + 域启用"必须分处不同作用域**。这类错误不报错，只是静默回退——
 > 所以每层回退都要留下 `skippedChecks` 或回执字段，否则根本发现不了自己在走退路。
+
+### 10.9 OOPIF 动作：查到哪、卡在哪、下一步怎么查（2026-12-12）
+
+目标：让跨站点子帧（OOPIF）里的元素也能动作。**未完成，接线已回退**，但把调查结果写清楚。
+
+#### 已证实可行的部分
+
+子会话上这两步**单独调用都成功**（探针 `app/.tmp/a3-real/oopif-steps.cjs`）：
+
+| 步骤 | 结果 |
+| --- | --- |
+| `withDomain('Accessibility', …, child)` + `getAXNodeAndAncestors` | ok |
+| `withDomain('DOM', …, child)` + `getContentQuads` | ok |
+| 不带 `withDomain` 直接调 | `domain-not-acquired` |
+
+也就是说：**域必须在对应 target 上单独取**，这一点和 A3 观察链路里 OOPIF 的做法一致。
+
+#### 坐标语义（与同源子帧不同，必须分开处理）
+
+| 来源 | 坐标空间 |
+| --- | --- |
+| 同源子帧的 `getContentQuads`（主 session） | **已经是顶层视口坐标** |
+| OOPIF 的 `getContentQuads`（子 session） | **帧内坐标**，必须加 iframe 元素在父帧的偏移 |
+
+#### 卡点
+
+把上述路由接进动作层后，端到端仍返回 `frame-unsupported`（说明进入了 OOPIF 分支但某一步失败）。
+当前**拿不到失败原因**：动作层对这些失败是静默降级（返回 unsupported），
+而 main 进程的 console 在探针里不可见。
+
+#### 下一步（按成本排序）
+
+1. **先让失败可见**：给 `ActionabilityInput` 加一个 `frameFailure?: string`，把
+   AX 失败 / `!self` / owner 几何失败三类原因分别带出来，回执里可读。
+   没有这一步，剩下的都是猜。
+2. 分别验证三类原因；最可能的是 **`frameId` 在观察与动作之间变化**
+   （target 重挂后 `targetId` 变了，导致 `frameTargets` 查不到，
+   于是走进"同源"分支却在主 session 上查 OOPIF 节点而失败）。
+3. 若是上面这条，修法是**在动作时用 frameId 反查当前 child target**，
+   并允许"target 变了但帧还在"的情况（这属于 H29 的帧生命周期问题）。
+
+> 判断依据：子会话单步成功、端到端失败，两者之间只多了"路由选择"这一层，
+> 所以最可疑的是路由键（`frameId` ↔ `targetId`）在时间上不一致。
