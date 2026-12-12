@@ -20,7 +20,9 @@ import { computeFrameOffsets } from './cdp-frame-offsets'
 /** 执行动作需要的最小 CDP 面（便于测试伪造）。 */
 export interface ActionCdpPort {
   send<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
-  withDomain<T>(domain: 'DOM' | 'Accessibility' | 'Page', run: () => Promise<T>): Promise<T>
+  withDomain<T>(domain: 'DOM' | 'Accessibility' | 'Page' | 'Animation', run: () => Promise<T>): Promise<T>
+  /** 订阅该会话的事件（用于 Animation.*）。不支持时降级为几何取样。 */
+  watch?(listener: (method: string, params: unknown) => void): Promise<void>
 }
 
 /**
@@ -93,6 +95,29 @@ function propertyBoolean(node: AxNode | undefined, name: string): boolean | unde
   const found = node?.properties?.find((property) => property.name === name)
   const value = found?.value?.value
   return typeof value === 'boolean' ? value : undefined
+}
+
+/**
+ * 从 `Animation.*` 事件判定"目标（或其祖先）是否正在动画"。
+ *
+ * 为什么要按祖先也算：祖先上的动画（位移、缩放）同样会让目标在动，
+ * 而 Playwright 的 stable 判据本质就是"这两帧里它的框没变过"。
+ *
+ * 只认 `playState === 'running'`：暂停/结束的动画不影响点击。
+ */
+export function animationRunningFor(
+  events: readonly { method?: string; params?: unknown }[],
+  nodeIds: ReadonlySet<number>
+): boolean {
+  for (const event of events) {
+    if (event.method !== 'Animation.animationStarted') continue
+    const animation = (event.params as { animation?: { playState?: string; source?: { backendNodeId?: number } } })?.animation
+    if (!animation) continue
+    if (animation.playState !== 'running') continue
+    const node = animation.source?.backendNodeId
+    if (typeof node === 'number' && nodeIds.has(node)) return true
+  }
+  return false
 }
 
 const INERT_REASONS = new Set(['inertElement', 'inertSubtree'])
@@ -214,8 +239,34 @@ export function createActionWorld(deps: {
      * **必须在同一个坐标空间里比**：这里两次都取自 `getContentQuads`（同一来源）。
      * 拿换算后的顶层 rect 去比新的帧内 rect，会永远判"在动"。
      */
-    let animating = false
-    if (localRect) {
+    /*
+     * `stable` 的**主路径**：`Animation` 域事件 + `source.backendNodeId`。
+     * 它能看到合成器上的 transform 动画——几何取样看不到（实测：间隔一帧时 quads 不变）。
+     * 事件不可用时才退回几何两次取样。
+     */
+    const nodeIds = new Set<number>([backendNodeId])
+    for (const node of chain) {
+      if (typeof node.backendDOMNodeId === 'number') nodeIds.add(node.backendDOMNodeId)
+    }
+    let animatingByEvents: boolean | undefined
+    if (port.watch) {
+      const collected: { method?: string; params?: unknown }[] = []
+      try {
+        await port.withDomain('Animation', async () => {
+          await port.watch!((method, params) => { if (method.startsWith('Animation.')) collected.push({ method, params }) })
+          await port.send('Animation.enable')
+          // 等两帧，让正在跑与被创建的动画都报出来。
+          await new Promise((resolve) => setTimeout(resolve, 34))
+          animatingByEvents = animationRunningFor(collected, nodeIds)
+        })
+      } catch {
+        animatingByEvents = undefined
+      }
+    }
+
+    // 退回路径：几何两次取样（只能看到改布局的动画，看不到纯合成器动画）。
+    let animating = animatingByEvents ?? false
+    if (animatingByEvents === undefined && localRect) {
       await new Promise((resolve) => setTimeout(resolve, 16))
       animating = rectChanged(localRect, await readQuads())
     }
@@ -394,6 +445,7 @@ export function createActionWorld(deps: {
     }
   }
 }
+
 
 
 

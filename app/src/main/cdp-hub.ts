@@ -618,7 +618,7 @@ class Connection {
       }
     } else if (method === 'Target.detachedFromTarget') {
       this.dropChild((params as { sessionId: string }).sessionId)
-    } else if (method.startsWith('Page.')) {
+    } else if ((method.startsWith('Page.') || method.startsWith('Animation.'))) {
       for (const consumer of [...this.consumers]) {
         try {
           consumer.pages.get(target)?.(method, params)

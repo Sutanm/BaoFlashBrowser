@@ -398,7 +398,7 @@ smoke 里对动画元素**只断言回执结构**，并写明"第二刀补上后
 
 | # | 局限 | 现状 |
 | --- | --- | --- |
-| 4 | `stable` 对**合成器动画**不可靠 | transform 动画跑在合成器上，主线程 `getContentQuads` 未必反映；靠 CDP `Animation` 域才能判准（第二刀） |
+| 4 | `stable` 对**合成器动画**不可靠 | 部分进展（§10.8）：`Animation` 域事件已打通、判定函数与单测就位，但动作路径尚未生效，仍走几何回退 |
 | 5 | ~~子帧内 `receives-events` 无法判定~~ | **已证伪（2026-12-12）**：`DOM.getNodeForLocation` 对同源子帧内的点**能**返回内部节点（`frameId` 是子帧）。之前那次判定失败是双重偏移 bug 造成的，已修并去掉 `skipChecks` |
 | 6 | `inert` 依赖 AX `ignoredReasons` | 若某内核不提供该原因，会退回"不判"（当前 156 实测可用） |
 
@@ -491,4 +491,40 @@ Playwright 的 `fill` 也是这么做的。现在 `page.type` 会先点一下再
 
 > 第 ②③ 条都是"看起来显然、实际会静默错"的类型：
 > 一个让正常元素被拒，一个让合法动作拿不到上下文。
+
+
+### 10.8 `stable` 按动画事件判定：基础已通，动作路径尚未生效（2026-12-12）
+
+按前面的可行性结论动手，把 CDP `Animation` 域接进来。进展与卡点都要记清：
+
+#### 已打通（可复跑）
+
+| 项 | 证据 |
+| --- | --- |
+| 事件能流到 `watchPage` | 探针收到 `Animation.animationCreated` 等事件（改 hub 的派发过滤为 `Page.* \|\| Animation.*`） |
+| `Animation` 成为正式域 | `CdpDomain` 增 `'Animation'`；`Animation.enable` / `disable` 进允许集 |
+| 判定函数 | `animationRunningFor(events, nodeIds)`：只认 `playState === 'running'`，且 `source.backendNodeId` 属于**目标或其祖先** |
+
+`nodeIds` 取目标的 AX 祖先链：祖先上的位移/缩放同样会让目标在动。
+
+#### 卡点
+
+在动作路径里调用后，判定仍返回 false ⇒ 走回退路径（几何两次取样），
+所以**行为与之前一致，没有回归**，但也没变准。
+
+两个待查方向：
+
+1. `watchPage` 内部会 `Page.enable`（hub 的 `watchPage` 实现），而调用处正处在
+   `withDomain('Animation')` 作用域里——**域作用域与订阅可能互相干扰**；
+2. 收集到的事件里**是否包含 `animationStarted`**：探针只确认了 `animationCreated`
+   （它只带 `id`，不带 `source`）。若内核按需才报 `animationStarted`，
+   需要先 `Animation.setPlayed` 或先 `animationCreated` 再等着配对。
+
+#### 现状
+
+`stable` 仍是**已知局限**（只对改布局的动画可靠）。smoke 里对动画元素只断言回执结构，
+一旦动作路径能判出，应当改成断言 `not-stable`。
+
+> 这一项的判断依据从"猜"变成了"两个具体待查项"，这是本轮的实际收获；
+> 但没有到"能用"，所以**不写已解决**。
 

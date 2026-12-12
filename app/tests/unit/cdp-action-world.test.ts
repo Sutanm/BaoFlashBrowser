@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { inertFromAxChain, notRenderedFromAxChain, rectChanged } from '../../src/main/cdp-action-world'
+import { animationRunningFor, inertFromAxChain, notRenderedFromAxChain, rectChanged } from '../../src/main/cdp-action-world'
 
 /**
  * 动作世界里两个"从 CDP 数据推判断"的小工具。
@@ -74,5 +74,37 @@ describe('几何变化判定（stable）', () => {
     expect(rectChanged([10, 20, 30, 40], null)).toBe(true)
     expect(rectChanged(null, [10, 20, 30, 40])).toBe(true)
     expect(rectChanged(null, null)).toBe(false)
+  })
+})
+
+describe('动画判定（Animation 域事件）', () => {
+  const started = (node: number | undefined, playState = 'running') => ({
+    method: 'Animation.animationStarted',
+    params: { animation: { playState, ...(node === undefined ? {} : { source: { backendNodeId: node } }) } }
+  })
+
+  it('目标自己在跑动画 ⇒ 不稳定', () => {
+    expect(animationRunningFor([started(42)], new Set([42]))).toBe(true)
+  })
+
+  it('祖先在跑动画也算（位移/缩放会让目标跟着动）', () => {
+    expect(animationRunningFor([started(7)], new Set([42, 7]))).toBe(true)
+  })
+
+  it('别的元素在动不影响自己', () => {
+    expect(animationRunningFor([started(99)], new Set([42]))).toBe(false)
+  })
+
+  it('已暂停/已结束的动画不算', () => {
+    expect(animationRunningFor([started(42, 'paused')], new Set([42]))).toBe(false)
+    expect(animationRunningFor([started(42, 'finished')], new Set([42]))).toBe(false)
+  })
+
+  it('animationCreated 之类没有 source 的事件不影响判定', () => {
+    expect(animationRunningFor([{ method: 'Animation.animationCreated', params: { id: '1' } }], new Set([42]))).toBe(false)
+  })
+
+  it('空事件流不算动画', () => {
+    expect(animationRunningFor([], new Set([42]))).toBe(false)
   })
 })

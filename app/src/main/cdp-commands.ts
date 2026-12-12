@@ -44,6 +44,9 @@ const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; 
   ['DOM.getFrameOwner', { methodClass: 'observe', domain: 'DOM' }],
   // 聚焦指定节点：page.type 用它保证输入落到目标上，而不是依赖调用方先点一下。
   ['DOM.focus', { methodClass: 'observe', domain: 'DOM' }],
+  // 动画状态：用来判 stable（元素是否还在动）。事件驱动，按 backendNodeId 定位动画目标。
+  ['Animation.enable', { methodClass: 'observe', domain: 'Animation' }],
+  ['Animation.disable', { methodClass: 'observe', domain: 'Animation' }],
   // 取 iframe 元素在父帧里的权威几何：子帧坐标换到顶层要用它（R2：每层取权威值，不累加自算）
   // DOMSnapshot 不需要 enable，故不带 domain；但它已移出在线观察路径（H20）
   ['DOMSnapshot.captureSnapshot', { methodClass: 'observe' }],
@@ -117,6 +120,7 @@ export function classifyMethod(method: string): Classification {
 export function allowedMethods(): string[] {
   return [...ALLOWED.keys()].sort()
 }
+
 
 
 

@@ -13,7 +13,7 @@
  */
 
 /** A3 允许触达的域。**不含 `Emulation`**（见契约 H8）。 */
-export type CdpDomain = 'Page' | 'DOM' | 'Accessibility' | 'Overlay'
+export type CdpDomain = 'Page' | 'DOM' | 'Accessibility' | 'Overlay' | 'Animation'
 
 const key = (domain: string, target?: string): string => `${domain}:${target ?? ''}`
 
@@ -84,3 +84,4 @@ export class DomainRegistry {
     return result
   }
 }
+

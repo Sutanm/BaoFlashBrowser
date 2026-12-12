@@ -138,7 +138,21 @@ export async function performPageAction(
      * 而不是退化成 not-found（那会让人以为是元素没了）。
      */
     const unsupportedFrames = new Set(session.children().map((child) => child.targetId))
-    const world = createActionWorld({ port: session, sink: contents, unsupportedFrames })
+    /*
+     * 端口适配：session 的方法签名与 ActionCdpPort 大体一致，
+     * 只有事件订阅名字不同（`watchPage`），所以在这里对一次，不改 session 的公开面。
+     */
+    const port = {
+      send: (method: string, params?: Record<string, unknown>) => session.send(method, params),
+      withDomain: (domain: 'DOM' | 'Accessibility' | 'Page' | 'Animation', run: () => Promise<unknown>) =>
+        session.withDomain(domain, run),
+      watch: (listener: (method: string, params: unknown) => void) => session.watchPage(listener)
+    }
+    const world = createActionWorld({
+      port: port as never,
+      sink: contents,
+      unsupportedFrames
+    })
     const { name, ...params } = action
     return await runPageAction(name, params, world, {
       ...(target?.targetId === undefined ? {} : { targetId: target.targetId }),
@@ -331,6 +345,7 @@ export function refreshAllWindows(): void {
     controller.refreshProjection()
   }
 }
+
 
 
 
