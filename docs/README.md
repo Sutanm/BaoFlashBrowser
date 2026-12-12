@@ -131,6 +131,8 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | [`kickoff/README.md`](kickoff/README.md) · [`m0`](kickoff/m0-reproducible-runtime.md) · [`m1`](kickoff/m1-browser-slice.md) · [`m2-beta.md`](kickoff/m2-beta.md) · [`m3`](kickoff/m3-specialized-capabilities.md) | 阶段索引与 M2 实施/验收记录 |
 | [`kickoff/a3-page-map.md`](kickoff/a3-page-map.md) | **A3 立项文档（未验收）**：范围、十条硬规则、CDP 复用清单、Page Map v1 口径、坐标平面、执行与回执、验收、开工前待确认 |
 | [`kickoff/a3-cdp-session-contract.md`](kickoff/a3-cdp-session-contract.md) | **A3 ↔ A2 hub 接口契约（提案）**：`acquireDomain` / `send` / `withVisualLock` 三个增量方法、域引用计数规则、7 组测试 |
+| [`discussions/2026-12-12-automation-consumer-and-interop-gaps.md`](discussions/2026-12-12-automation-consumer-and-interop-gaps.md) | **自动化设计的两处缺口（讨论稿）**：A3 产物零动作消费者的事实与根因；用户脚本与自动化互通的实测隔阂、知识共享 vs 能力共享、provider 共享平台形态 |
+| [`kickoff/a4-deterministic-automation.md`](kickoff/a4-deterministic-automation.md) | **A4 立项稿（待批）**：目的、范围、四刀实施顺序（每刀带端到端证据）、能力清单分层、六个生死点、退出条件（含"消费证据"条款） |
 | [`reports/2026-12-11-a3-page-map-assessment.md`](reports/2026-12-11-a3-page-map-assessment.md) | **A3 技术评估与实测报告**：CDP 八项能力实证、T1/T2 成本数据、外部调研与六次自我推翻的留痕 |
 | [`reports/2026-12-12-a3-acceptance.md`](reports/2026-12-12-a3-acceptance.md) | **A3 观察链路验收记录**：交付清单、验收证据（单元 971 / smoke 45 文件 0 失败）、明确未做项、8 次测量教训 |
 | [`reports/2026-12-12-a3-remaining-exit-prompts.md`](reports/2026-12-12-a3-remaining-exit-prompts.md) | **A3 剩余退出条件交接提示词（7 项）**：地址重查、坐标域类型化、两空间往返、失效码矩阵、closed shadow root、Canvas/Flash、换内核回归；含共享前言与硬约束 |
