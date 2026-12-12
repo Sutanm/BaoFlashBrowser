@@ -163,26 +163,57 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
    * 所以取**并集**：快照优先（一次 RPC 就能覆盖绝大多数），配额没满时再用脚本补齐。
    * 按 rect 去重，避免把同一块位置算两遍。
    */
-  let candidatePool: MapCandidate[] = extracted.candidates
-  if (candidatePool.length < candidateLimit) {
+  /*
+   * ② **配额没满就补**：快照的 `isClickable` 召回比"页面里能匹配到的可交互元素"更宽
+   * （实测 4399 260 vs 255、163 76 vs 56、百度 47 vs 32），但它**也会漏**——
+   * 实测同一个页面上 `<a href>` 被标 `isClickable=true`，而**纯 `<button>` 是 `false`**
+   * （三份文档一致复现）。也就是说光靠快照会漏掉按钮。
+   *
+   * 所以取**并集**：快照优先，配额没满时用脚本补齐；按 rect 去重。
+   */
+  let candidatePool: MapCandidate[] = [...extracted.candidates]
+  /*
+   * **总是补**，而不是"配额没满才补"。
+   *
+   * 之前的条件是 `length < limit`：快照一旦自己填满配额，脚本这一路就永远不跑，
+   * 而 `isClickable` 实测**漏 `<button>`**——按钮就再也没机会进来。
+   * 脚本扫描一次只要十几毫秒，比丢掉按钮便宜得多。
+   */
+  {
     const fill = parseObservationResult(
       await runScript(buildObservationScript({ kind: 'rects', limit: candidateLimit }))
     )
     if (fill.kind === 'rects' && fill.candidates.length > 0) {
       const seen = new Set(candidatePool.map((candidate) => candidate.rect.join(',')))
-      const merged = [...candidatePool]
       for (const candidate of fill.candidates) {
-        if (merged.length >= candidateLimit) break
         const key = candidate.rect.join(',')
         if (seen.has(key)) continue
         seen.add(key)
-        merged.push({ index: merged.length, tag: candidate.tag, rect: candidate.rect })
+        candidatePool.push({ index: 0, tag: candidate.tag, rect: candidate.rect })
       }
-      candidatePool = merged
     }
   }
 
-  const plans = planProbes(candidatePool, viewportResult.viewport)
+  /*
+   * ③ **按"是否像可交互元素"重排**，再截断。
+   *
+   * 之前是"快照的全部优先"，而快照里只有 `isClickable`（实测漏 `<button>`）。
+   * 于是按钮可能被链接挤出 300 的名额——这是真实的可达性损失。
+   *
+   * 优先级：标签本身就像可交互的（A/BUTTON/INPUT/SELECT/TEXTAREA）排 0，其余排 1。
+   * 同优先级内保持原有顺序（快照在前），排序是**稳定**的，结果仍可重放。
+   */
+  const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'])
+  const rankOf = (candidate: MapCandidate): number =>
+    INTERACTIVE_TAGS.has(candidate.tag.toUpperCase()) ? 0 : 1
+  candidatePool = candidatePool.map((candidate, at) => ({ candidate, at }))
+    .sort((a, b) => rankOf(a.candidate) - rankOf(b.candidate) || a.at - b.at)
+    .map((entry) => entry.candidate)
+
+  const capped = candidatePool.slice(0, candidateLimit)
+    .map((candidate, index) => ({ ...candidate, index }))
+  const droppedByCap = candidatePool.length - capped.length
+  const plans = planProbes(capped, viewportResult.viewport)
 
   /**
    * 候选 → 身份（`backendNodeId`）。
@@ -331,8 +362,8 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     map,
     dsl: toDsl(map),
     stats: {
-      candidates: candidatePool.length,
-      candidatesTruncated: extracted.truncated,
+      candidates: capped.length,
+      candidatesTruncated: extracted.truncated || droppedByCap > 0,
       planned: plans.filter((plan) => plan.outcome === 'planned').length,
       targets: map.entries.length,
       scriptMs: +scriptMs.toFixed(1),
@@ -350,6 +381,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
 
 
 

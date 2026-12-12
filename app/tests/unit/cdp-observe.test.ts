@@ -117,17 +117,19 @@ describe('观察编排（A1：候选来自快照）', () => {
     expect(result.stats.candidates).toBe(1)
   })
 
-  it('并集：快照配额已满时不再跑脚本补齐', async () => {
+  it('并集：**总是**跑脚本补齐（快照配额满了也要跑）', async () => {
     queries.length = 0
     const many = Array.from({ length: 5 }, (_, i) => ({ tag: 'A', rect: [10, i * 40, 100, 30] as [number, number, number, number] }))
     const port = fakePort({ snapshot: makeSnapshot(many) })
     await observePageMap({
-      runScript: viewportOnly,
+      runScript: runScriptFrom((query) => (query.kind === 'viewport'
+        ? viewportResult
+        : { kind: 'rects', candidates: [], scanned: 0, truncated: false, chunked: false })),
       port,
       candidateLimit: 3
     })
-    // 配额 3 已被快照填满 ⇒ 不该再问 rects
-    expect(queries.map((q) => q.kind)).toEqual(['viewport'])
+    // 之前是"配额满就不补"，而 isClickable 会漏 button —— 现在总是补，再由优先级排序截断
+    expect(queries.map((q) => q.kind)).toEqual(['viewport', 'rects'])
   })
 
   it('命中项是文本元素时，沿 AX 祖先链解析到按钮（H24 / H25 / H27）', async () => {
@@ -306,3 +308,50 @@ describe('观察编排（A1：候选来自快照）', () => {
 
 
 
+
+describe('候选优先级（A1 修正）', () => {
+  /**
+   * 实测问题：`isClickable` 漏 `<button>`（`<a href>` 为 true、纯 `<button>` 为 false）。
+   * 若"快照候选全部优先"，按钮会被一堆链接/容器挤出 300 的名额。
+   * 现在按"标签是否像可交互元素"重排，按钮必须活下来。
+   */
+  it('配额紧张时，按钮优先于非交互标签的候选', async () => {
+    // 快照给 3 个 DIV（都 isClickable），脚本补 1 个 BUTTON
+    const snapshot = makeSnapshot([
+      { tag: 'DIV', rect: [0, 0, 100, 20] },
+      { tag: 'DIV', rect: [0, 30, 100, 20] },
+      { tag: 'DIV', rect: [0, 60, 100, 20] }
+    ])
+    const port = fakePort({
+      snapshot,
+      hit: () => 200,
+      ax: (backend) => ({
+        nodes: [
+          { nodeId: 'n' + backend, parentId: 'root', role: { value: 'button' }, name: { value: 'X' }, backendDOMNodeId: backend },
+          { nodeId: 'root', role: { value: 'RootWebArea' }, backendDOMNodeId: 1 }
+        ]
+      })
+    })
+    const runScript = runScriptFrom((query) => query.kind === 'viewport'
+      ? viewportResult
+      : { kind: 'rects', candidates: [{ index: 0, tag: 'BUTTON', rect: [0, 90, 100, 20] }], scanned: 1, truncated: false, chunked: false })
+
+    const result = await observePageMap({ runScript, port, candidateLimit: 3, mode: 'probe' })
+
+    // 候选上限 3：按钮必须进来，且排在最前
+    expect(result.stats.candidates).toBe(3)
+    const probedTags = port.calls
+      .filter((call) => call.method === 'DOM.getNodeForLocation')
+      .map((call) => (call.params.y as number))
+    // 按钮的探测点 y≈100（rect y=90 + h/2），必须在被探测的三个点里
+    expect(probedTags.some((y) => y >= 95 && y <= 105)).toBe(true)
+  })
+
+  it('配额已满时不再补脚本候选；截断标记为真', async () => {
+    const many = Array.from({ length: 5 }, (_, i) => ({ tag: 'BUTTON', rect: [0, i * 30, 100, 20] as [number, number, number, number] }))
+    const port = fakePort({ snapshot: makeSnapshot(many), hit: () => 300, ax: () => buttonChain(300, 14) })
+    const result = await observePageMap({ runScript: viewportOnly, port, candidateLimit: 3 })
+    expect(result.stats.candidates).toBe(3)
+    expect(result.stats.candidatesTruncated).toBe(true)
+  })
+})
