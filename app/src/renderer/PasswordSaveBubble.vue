@@ -13,16 +13,7 @@ import './overlay-panel.css'
  *
  * 与崩溃恢复气泡**共用同一个叠加层视图**，语义也是警示对话框（失焦不关、必须回答）。
  *
- * ## 样式为什么必须照抄会话气泡
- *
- * 2026-12-07 用户实测：「气泡出现了，样式不对，位置有点奇怪」。
- * 第一版我用了自己编的类名（`bubble-head` / `bubble-foot`），
- * 而叠加层文档的样式全部来自 `overlay-panel.css` 与会话气泡自己那套
- * `overlay-card` → `session-bubble-*`。自己编的类名一条规则都不匹配，
- * 于是它只是个裸 `<section>`——位置与外观都靠主进程给的矩形撑着。
- *
- * 现在逐类名对齐：`bubble-frame` / `overlay-card` / `*-head` / `*-title` /
- * `*-message` / `*-actions` / `overlay-button primary`。
+ * 两种气泡共用 overlay-panel.css 中的布局和控件样式。
  *
  * ## 高度上报也不能漏
  *
@@ -116,33 +107,33 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="panel" class="bubble-frame password-bubble-frame" @keydown="onKeydown">
+  <div ref="panel" class="overlay-viewport" @keydown="onKeydown">
     <section
-      class="overlay-card password-bubble"
+      class="overlay-card overlay-prompt password-bubble"
       role="alertdialog"
       aria-labelledby="password-save-title"
     >
-      <header class="password-bubble-head">
+      <header class="overlay-prompt-head">
         <ShellIcon name="lock" />
-        <h2 id="password-save-title" class="password-bubble-title">{{ title() }}</h2>
+        <h2 id="password-save-title" class="overlay-prompt-title">{{ title() }}</h2>
         <button
           type="button"
-          class="password-bubble-close"
+          class="overlay-prompt-close"
           :title="t('不保存')"
           :aria-label="t('不保存')"
           @click="answer('dismiss')"
         >×</button>
       </header>
 
-      <p class="password-bubble-message">
+      <p class="overlay-prompt-message">
         {{ t('你在这个网站输入了密码，要保存吗？') }}
       </p>
 
-      <p class="password-bubble-detail">
+      <p class="overlay-prompt-detail">
         <strong>{{ host }}</strong> · {{ account() }}
       </p>
 
-      <footer class="password-bubble-actions">
+      <footer class="overlay-prompt-actions">
         <button
           ref="primaryButton"
           type="button"
@@ -156,53 +147,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-/*
- * 与崩溃恢复气泡**逐条对齐**的样式。
- *
- * 为什么不能省：第一版我用了自己编的类名，叠加层文档里一条规则都不匹配，
- * 于是气泡是个裸 <section>——用户看到的就是「样式不对、位置奇怪」。
- * 叠加层是**独立文档**，外壳的样式不会带过来，这里必须自带。
- */
-.password-bubble-frame {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100vh;
-  padding: 0 var(--overlay-gutter-x, 12px) var(--overlay-gutter-bottom, 20px);
-  display: flex;
-  align-items: flex-start;
-}
-
-.password-bubble { padding: 8px 10px 10px; }
-
-.password-bubble-head { display: flex; align-items: flex-start; gap: 8px; }
-.password-bubble-head .shell-icon { width: 14px; height: 14px; margin-top: 3px; flex: none; }
-.password-bubble-title {
-  flex: 1;
-  margin: 0;
-  padding: 2px 0 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.password-bubble-close {
-  display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
-  border-radius: 5px; color: var(--text-secondary); flex: none;
-}
-.password-bubble-close:hover { color: var(--text-primary); background: var(--surface-hover); }
-.password-bubble-close:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: -1px; }
-
-.password-bubble-message { margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
-.password-bubble-detail {
-  margin: 4px 0 0;
-  font-size: 11px;
-  color: var(--text-secondary);
-  /* 站点名与账号可能很长：截断而不是撑宽卡片 */
+.password-bubble .overlay-prompt-head > .shell-icon { width: 14px; height: 14px; margin-top: 3px; flex: none; }
+.password-bubble .overlay-prompt-detail {
+  margin-top: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.password-bubble-detail strong { color: var(--text-primary); font-weight: 600; }
-
-.password-bubble-actions { display: flex; justify-content: flex-end; gap: 6px; padding-top: 10px; }
-.password-bubble-actions .overlay-button { min-width: 64px; }
+.password-bubble .overlay-prompt-detail strong { color: var(--text-primary); font-weight: 600; }
 </style>

@@ -227,7 +227,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div :class="mode === 'flyout' ? 'quick-frame history-frame' : 'history-page-frame'">
+  <div :class="mode === 'flyout' ? 'overlay-viewport' : 'history-page-frame'">
   <section ref="root" class="history" :class="[mode === 'flyout' ? 'quick overlay-card overlay-menu' : '', `history--${mode}`]" :aria-label="t('历史记录')">
     <header class="history-head">
       <h1 :class="{ 'overlay-title': mode === 'flyout' }">{{ t('历史记录') }}</h1>
@@ -237,7 +237,7 @@ onBeforeUnmount(() => {
         <ToolbarPinButton v-if="mode === 'flyout'" view="history" @failure="status = $event" />
       </div>
     </header>
-    <label class="history-search">
+    <label class="page-search-field history-search">
       <ShellIcon name="search" />
       <input v-model="query" type="search" :placeholder="t('搜索历史记录')" :aria-label="t('搜索历史记录')">
     </label>
@@ -280,14 +280,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .history { color: var(--text-primary); box-sizing: border-box; }
-.history-frame {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100vh;
-  padding: 0 var(--overlay-gutter-x, 6px) var(--overlay-gutter-bottom, 10px);
-  display: flex;
-  align-items: flex-start;
-}
 .history--flyout { width: 100%; max-height: 100%; overflow: hidden; display: flex; flex-direction: column; }
 .history-page-frame { min-height: 100vh; padding: 30px 40px 64px; background: var(--surface-page); }
 .history--page { width: min(860px, 100%); margin: 0 auto; font: var(--size-body, 14px)/1.4 var(--shell-font); }
@@ -320,11 +312,9 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
   background: var(--surface-pressed);
 }
-.history-search { box-sizing: border-box; margin: 0 8px 8px; height: 34px; padding: 0 10px; border: 1px solid var(--stroke-control); border-radius: var(--radius-control); display: flex; align-items: center; gap: 8px; background: var(--surface-page); }
-.history-search:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.history-search { margin: 0 8px 8px; height: 34px; background: var(--surface-page); }
 .history--page .history-search { width: min(620px, 100%); height: 40px; margin: 0 0 18px; border-radius: var(--radius-pill); background: var(--surface-toolbar); }
 .history-search :deep(.shell-icon) { width: 16px; height: 16px; color: var(--text-secondary); }
-.history-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
 .history-list { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 120px; max-height: 450px; padding: 0 4px 6px; }
 .history--page .history-list { max-height: none; overflow: visible; padding: 8px 12px 18px; border: 1px solid var(--stroke-divider); border-radius: 12px; background: var(--surface-toolbar); box-shadow: 0 1px 2px rgb(0 0 0 / 5%); }
 .history-group h2 { margin: 12px 8px 6px; font-size: 12px; color: var(--text-secondary); font-weight: 600; }

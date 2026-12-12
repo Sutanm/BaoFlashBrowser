@@ -203,13 +203,11 @@ async function chooseTheme(mode: ThemeMode): Promise<void> {
 
 <style>
 :root {
-  color-scheme: light;
   font: var(--size-body, 13px)/1.5 var(--shell-font);
   color: var(--text-primary);
   background: var(--surface-page);
 }
 
-:root[data-theme='dark'] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 html, body, #app { height: 100%; }

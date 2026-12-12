@@ -198,7 +198,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 </script>
 
 <template>
-  <div class="quick-frame" @keydown="onKeydown">
+  <div class="overlay-viewport" @keydown="onKeydown">
     <section id="quick-settings" ref="panel" class="quick overlay-card overlay-menu" :data-kind="props.kind" role="dialog" aria-labelledby="quick-settings-title">
       <h2 id="quick-settings-title" class="overlay-title">{{ t('快捷设置') }}</h2>
       <p class="overlay-label">{{ t('主题') }}</p>
@@ -297,30 +297,10 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 </template>
 
 <style>
-/* 单文档、无滚动条跳动：外层只负责铺满视图。
-   卡片、分组标签、分隔线、行、radio 圆点都取 `overlay-panel.css` 的共用类——
-   四个飞窗（快捷设置/引擎/收藏夹/编辑气泡）必须是同一套数值，各写一份就是漂移。 */
-.shell-overlay, .shell-overlay body { margin: 0; overflow: hidden; background: transparent; }
-.quick-frame {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100vh;
-  /* 视图比卡片大一圈：四周（除顶边）留透明边距画投影。数值来自 OVERLAY_GUTTER，
-     由 OverlayHost 写成 CSS 变量；透明边距里的鼠标由主进程转发给页面（见 shell-overlays.ts）。 */
-  padding: 0 var(--overlay-gutter-x, 12px) var(--overlay-gutter-bottom, 20px);
-  display: flex;
-  align-items: flex-start;
-}
-
 /* 只有这一页独有的排布留在这里。 */
-.overlay-row.engine { grid-template-columns: 13px 1fr auto; }
-.overlay-row.footer { grid-template-columns: 18px 1fr; min-height: 38px; }
-.overlay-row[aria-disabled='true'] { opacity: .45; cursor: default; }
-/* 菜单式的键盘焦点：整行高亮，不画环（Chrome 的菜单项就是这么做的）。
-   选中行本来就有底色，聚焦时换成更饱和的 accent 混合色，保证「聚焦」看得出来。 */
-.overlay-row[aria-checked='true']:focus-visible {
-  background: color-mix(in srgb, var(--engine-accent) 20%, var(--surface-toolbar));
-}
+:where(#quick-settings) .overlay-row.engine { grid-template-columns: 13px 1fr auto; }
+:where(#quick-settings) .overlay-row.footer { grid-template-columns: 18px 1fr; min-height: 38px; }
+:where(#quick-settings) .overlay-row[aria-disabled='true'] { opacity: .45; cursor: default; }
 
 .quick-theme {
   display: grid;
@@ -353,13 +333,13 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   box-shadow: inset 0 0 0 1px var(--stroke-focus-ring);
 }
 
-.overlay-row .check { width: 13px; height: 13px; color: var(--engine-accent); visibility: hidden; }
-.overlay-row[aria-checked='true'] .check { visibility: visible; }
-.overlay-row .warn { width: 13px; height: 13px; color: var(--engine-override); }
+:where(#quick-settings) .overlay-row .check { width: 13px; height: 13px; color: var(--engine-accent); visibility: hidden; }
+:where(#quick-settings) .overlay-row[aria-checked='true'] .check { visibility: visible; }
+:where(#quick-settings) .overlay-row .warn { width: 13px; height: 13px; color: var(--engine-override); }
 
-.overlay-row.footer .lead-icon { display: grid; place-items: center; color: var(--text-secondary); }
-.overlay-row.footer .lead-icon .shell-icon { width: 15px; height: 15px; }
-.overlay-row.footer:hover .lead-icon { color: var(--text-primary); }
+:where(#quick-settings) .overlay-row.footer .lead-icon { display: grid; place-items: center; color: var(--text-secondary); }
+:where(#quick-settings) .overlay-row.footer .lead-icon .shell-icon { width: 15px; height: 15px; }
+:where(#quick-settings) .overlay-row.footer:hover .lead-icon { color: var(--text-primary); }
 
 /* 页面缩放行：与其它菜单行**同一套数值**（36px 高、8px 内距、主文字 13px）——
    自定义 padding/min-height 会让它上下两条分割线的间距与别处对不上（2026-12-08 反馈）。
@@ -400,7 +380,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 
 
 @media (forced-colors: active) {
-  .overlay-row[aria-checked='true'] { outline: 1px solid Highlight; outline-offset: -1px; }
+  :where(#quick-settings) .overlay-row[aria-checked='true'] { outline: 1px solid Highlight; outline-offset: -1px; }
   .theme-option[aria-checked='true'] { outline: 1px solid Highlight; outline-offset: -1px; }
 }
 </style>

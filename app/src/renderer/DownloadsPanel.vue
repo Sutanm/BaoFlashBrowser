@@ -363,11 +363,11 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <div v-if="isPage" class="downloads-filters">
-        <label class="downloads-search">
+        <label class="page-search-field downloads-search">
           <ShellIcon name="search" />
           <input v-model="query" type="search" :aria-label="t('搜索下载')" :placeholder="t('按文件名或站点搜索')">
         </label>
-        <label class="downloads-filter">
+        <label class="select-field">
           <select v-model="filter" :aria-label="t('按下载状态筛选')">
             <option value="all">{{ t('所有状态') }}</option>
             <option value="active">{{ t('进行中') }}</option>
@@ -375,7 +375,7 @@ onBeforeUnmount(() => {
             <option value="attention">{{ t('失败和中断') }}</option>
             <option value="cancelled">{{ t('已取消') }}</option>
           </select>
-          <ShellIcon name="chevron" class="downloads-filter-chevron" />
+          <ShellIcon name="chevron" class="select-chevron" />
         </label>
       </div>
       <p v-if="message || readFailed" class="overlay-error" role="status">{{ message || t('暂时无法读取下载。') }}</p>
@@ -524,33 +524,18 @@ progress { display: block; width: 100%; height: 6px; margin-top: 8px; accent-col
 .downloads-page-head h1 { margin: 0; font-size: 28px; font-weight: 650; }
 .downloads-filters { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
 .downloads-search, .downloads-filters select, .downloads-dialog input {
-  box-sizing: border-box; min-height: 36px; border: 1px solid var(--stroke-control);
-  border-radius: var(--radius-control); background: var(--surface-toolbar); color: inherit; font: inherit;
+  min-height: 36px;
+  background: var(--surface-toolbar);
 }
-.downloads-search { flex: 1 1 220px; display: flex; align-items: center; gap: 8px; padding: 0 10px; }
-.downloads-search input { flex: 1; min-width: 0; background: transparent; color: inherit; font: inherit; border: 0; outline: 0; }
-.downloads-filters select:focus-visible, .downloads-dialog input:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: 1px; }
-.downloads-search:focus-within { box-shadow: inset 0 0 0 1px var(--accent); border-color: var(--accent); }
-/*
- * 状态筛选用自己的箭头，不画内核那支。
- *
- * 原生 `<select>` 的下拉箭头由内核按固定的右内距画，`padding-right` 管不到它：追加内距只会把
- * 文字推离箭头，箭头本身仍然贴着右边框（2026-12-07 反馈「所有状态的展开箭头紧贴右边框」）。
- * 所以 `appearance: none` 去掉原生箭头，改用外壳同一套 `ShellIcon`（`currentColor`，
- * 深浅色自动跟随），间距按设置页 `.engine-trigger` 的口径：右内距 10px、图标 12px、与文字隔 8px。
- */
-.downloads-filter { position: relative; display: flex; align-items: center; flex: none; }
-.downloads-filter select { padding: 0 30px 0 10px; appearance: none; }
-.downloads-filter-chevron {
-  position: absolute;
-  top: 50%;
-  right: 10px;
-  translate: 0 -50%;
-  width: 12px;
-  height: 12px;
-  color: var(--text-secondary);
-  pointer-events: none;
+.downloads-search { flex: 1 1 220px; }
+.downloads-dialog input {
+  box-sizing: border-box;
+  border: 1px solid var(--stroke-control);
+  border-radius: var(--radius-control);
+  color: inherit;
+  font: inherit;
 }
+.downloads-dialog input:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: 1px; }
 .downloads-page .downloads-list {
   overflow: hidden;
   background: var(--surface-toolbar);

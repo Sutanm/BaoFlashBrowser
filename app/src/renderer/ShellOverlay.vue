@@ -206,18 +206,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-.shell-overlay, .shell-overlay body { margin: 0; overflow: hidden; background: transparent; }
-.shell-overlay { font: var(--size-body)/1.4 var(--shell-font); color: var(--text-primary); }
 .overlay-frame *, .overlay-frame *::before, .overlay-frame *::after { box-sizing: border-box; }
 :where(.overlay-frame button) { font: inherit; color: inherit; border: 0; background: transparent; }
 .overlay-frame button:not(:disabled) { cursor: pointer; }
-/* 面板里的行同飞窗：键盘焦点用整行高亮表示（Chrome 菜单的做法），不画环。
-   只有真正的表单控件（主题开关的档位）才保留 2px 环。 */
-.overlay-frame button:focus-visible { outline: none; background: var(--surface-hover); }
 .overlay-frame .engine-choice[aria-pressed='true']:focus-visible {
   background: color-mix(in srgb, var(--engine-accent) 20%, var(--surface-toolbar));
 }
-.overlay-frame button:focus:not(:focus-visible) { outline: none; }
 
 /* 面板与飞窗同一套分层：卡片（圆角 12 + 真投影）取 `overlay-panel.css` 的共用类，
    投影画在视图外扩出来的透明边距里（数值来自 `OVERLAY_GUTTER`，见 OverlayHost）。

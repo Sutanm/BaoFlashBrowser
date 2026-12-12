@@ -208,7 +208,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 </script>
 
 <template>
-  <div class="hub-frame" @keydown="onKeydown">
+  <div class="overlay-viewport" @keydown="onKeydown">
     <section id="bookmarks-panel" ref="panel" class="quick overlay-card overlay-menu hub" role="dialog" :aria-label="t('收藏夹')">
       <h2 class="overlay-title">
         <span>{{ t('收藏夹') }}</span>
@@ -290,16 +290,6 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 
 <style>
 /* 卡片/标题/分组标签/分隔线/空状态全部取 `overlay-panel.css`；这里只留树行的排布。 */
-.hub-frame {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100vh;
-  /* 视图比卡片大一圈：四周（除顶边）留透明边距画投影。数值来自 OVERLAY_GUTTER，
-     由 OverlayHost 写成 CSS 变量；透明边距里的鼠标由主进程转发给页面（见 shell-overlays.ts）。 */
-  padding: 0 var(--overlay-gutter-x, 12px) var(--overlay-gutter-bottom, 20px);
-  display: flex;
-  align-items: flex-start;
-}
 .hub-count { font-variant-numeric: tabular-nums; }
 
 /* 列表封顶滚动：收藏夹可以是几百条，但飞窗不该长成一整屏（与设置页规则列表同一做法）。 */
@@ -341,7 +331,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   white-space: nowrap;
 }
 .hub-row .row-title:focus-visible { outline: none; color: var(--accent-strong); }
-.folder-label { color: var(--text-secondary); }
+:where(#bookmarks-panel) .folder-label { color: var(--text-secondary); }
 /* 行上的删除：平时淡出，悬停/键盘聚焦才亮起来（标签关闭按钮 2026-11-28 改成常驻后，这里仍保持按需）。 */
 .hub-row .row-remove {
   display: grid; place-items: center; width: 24px; height: 24px; padding: 0;

@@ -848,14 +848,14 @@ function goFlashSection(): void {
               <p>{{ t('只影响没有单独缩放过的站点') }}</p>
             </div>
             <!-- 与「界面语言」同一个自绘下拉（原生箭头由内核画在离右边框 4px 处，推不动）。 -->
-            <span class="zoom-field">
+            <span class="select-field settings-select-field">
               <select class="zoom-select" :aria-label="t('默认缩放')" :value="String(defaultZoom)"
                 :disabled="busy || !current" @change="changeDefaultZoom">
                 <option v-for="factor in zoomFactors" :key="factor" :value="String(factor)">
                   {{ zoomFactorLabel(factor) }}
                 </option>
               </select>
-              <ShellIcon name="chevron" class="zoom-chevron" />
+              <ShellIcon name="chevron" class="select-chevron" />
             </span>
           </div>
           <div class="preference-divider" aria-hidden="true"></div>
@@ -1150,13 +1150,13 @@ function goFlashSection(): void {
             <div class="preference-copy">
               <h3>{{ t('界面语言') }}</h3>
             </div>
-            <span class="language-field">
+            <span class="select-field settings-select-field">
               <select class="language-select" :aria-label="t('界面语言')" :value="current?.locale" :disabled="busy || !current"
                 @change="changeLanguage">
                 <option value="zh-CN" lang="zh-CN">简体中文</option>
                 <option value="en-US" lang="en">English</option>
               </select>
-              <ShellIcon name="chevron" class="language-chevron" />
+              <ShellIcon name="chevron" class="select-chevron" />
             </span>
           </div>
         </div>
@@ -1330,13 +1330,11 @@ function goFlashSection(): void {
 .extension-icon { flex: none; object-fit: contain; }
 .download-setting-actions { display: flex; flex: none; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 :root {
-  color-scheme: light;
   font: var(--size-body, 14px)/1.5 var(--shell-font);
   color: var(--text-primary);
   background: var(--surface-page);
 }
 
-:root[data-theme='dark'] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; overflow: hidden; }
@@ -1791,37 +1789,8 @@ button:disabled { cursor: default; opacity: 0.6; }
   font-size: 12px;
 }
 
-/*
- * 语言下拉：箭头自己画，不画内核那支。
- *
- * 原生 `<select>` 的箭头固定画在离右边框 4 CSS px 处，`padding-right` 拉大只是把文字推远
- * （2026-12-07 实测 8/16/24/32 四档内距，箭头墨迹到边框都是 4.0 px）。下载管理页的状态筛选
- * 有一模一样的问题（反馈「展开箭头紧贴右边框」），那边也是这套做法：`appearance: none` +
- * `ShellIcon` 箭头，右内距 10、图标 12、与文字隔 8 —— 与 `.engine-trigger` 的口径一致。
- */
-.language-field, .zoom-field { position: relative; display: flex; align-items: center; flex: none; }
-.language-select, .zoom-select {
-  min-height: 32px;
-  padding: 4px 30px 4px 10px;
-  border: 1px solid var(--stroke-control);
-  border-radius: var(--radius-control);
-  background: var(--surface-page);
-  color: inherit;
-  font: inherit;
-  appearance: none;
-}
-.language-chevron, .zoom-chevron {
-  position: absolute;
-  top: 50%;
-  right: 10px;
-  translate: 0 -50%;
-  width: 12px;
-  height: 12px;
-  color: var(--text-secondary);
-  pointer-events: none;
-}
-.language-field:has(.language-select:disabled) .language-chevron,
-.zoom-field:has(.zoom-select:disabled) .zoom-chevron { opacity: .6; }
+.settings-select-field { --select-padding-block: 4px; }
+.settings-select-field > select { min-height: 32px; background: var(--surface-page); }
 
 .select-row {
   display: flex;

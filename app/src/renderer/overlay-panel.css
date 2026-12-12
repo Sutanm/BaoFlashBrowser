@@ -14,6 +14,16 @@
  * 数值来源是既有面板（Chromium 菜单的量级 + Fluent token）：
  * 行高 36 / 档位 32、字号 12、标签 11 灰，圆角取共享 token。
  */
+/* 透明边距由 OverlayHost 按主进程的飞窗几何设置，投影画在边距内。 */
+.overlay-viewport {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100vh;
+  padding: 0 var(--overlay-gutter-x) var(--overlay-gutter-bottom);
+  display: flex;
+  align-items: flex-start;
+}
+
 .overlay-card {
   box-sizing: border-box;
   width: 100%;
@@ -45,9 +55,6 @@
 .overlay-card button:disabled,
 .overlay-button:disabled,
 .overlay-icon-button:disabled { cursor: default; opacity: .55; }
-/* 菜单式键盘焦点：整行高亮、不画环（Chrome 的菜单项就是这么做的）。 */
-.overlay-card button:focus-visible { outline: none; background: var(--surface-hover); }
-.overlay-card button:focus:not(:focus-visible) { outline: none; }
 
 .overlay-card.overlay-menu {
   --flyout-body-size: 13px;
@@ -131,6 +138,17 @@
 .overlay-row:hover { background: var(--surface-hover); }
 .overlay-row[aria-checked='true'] { background: var(--surface-selected); }
 .overlay-row:focus-visible { outline: none; background: var(--surface-hover); }
+.overlay-row[aria-checked='true']:focus-visible {
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface-toolbar));
+}
+
+@media (forced-colors: active) {
+  .overlay-row:focus-visible,
+  .overlay-row[aria-checked='true']:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
 
 /* radio 圆点：13px 环 + 6px 实心（引擎面板的档位就是这个规格）。 */
 .overlay-radio {
@@ -175,8 +193,10 @@
   cursor: pointer;
 }
 .overlay-button:hover:not(:disabled) { background: var(--surface-hover); }
+.overlay-card :where(button:not(.overlay-row)):focus-visible,
 .overlay-button:focus-visible,
-.overlay-icon-button:focus-visible {
+.overlay-icon-button:focus-visible,
+.select-field > select:focus-visible {
   outline: 2px solid var(--stroke-focus-ring);
   outline-offset: 1px;
 }
@@ -218,10 +238,81 @@
   gap: 8px;
   margin-top: 16px;
 }
-.overlay-dialog .overlay-button:focus-visible {
-  outline: 2px solid var(--stroke-focus-ring);
-  outline-offset: 1px;
+.overlay-card.overlay-prompt { padding: 8px 10px 10px; }
+.overlay-prompt-head { display: flex; align-items: flex-start; gap: 8px; }
+.overlay-prompt-title {
+  flex: 1;
+  margin: 0;
+  padding: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
+.overlay-prompt-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  flex: none;
+}
+.overlay-prompt-close:hover { color: var(--text-primary); background: var(--surface-hover); }
+.overlay-card .overlay-prompt-close:focus-visible { outline-offset: -1px; }
+.overlay-prompt-message { margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
+.overlay-prompt-detail { margin: 2px 0 0; font-size: 11px; color: var(--text-secondary); }
+.overlay-prompt-actions { display: flex; justify-content: flex-end; gap: 6px; padding-top: 10px; }
+.overlay-prompt-actions .overlay-button { min-width: 64px; }
+
+.page-search-field {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--stroke-control);
+  border-radius: var(--radius-control);
+}
+.page-search-field > input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  outline: 0;
+}
+.page-search-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+@media (forced-colors: active) {
+  .page-search-field:focus-within { outline: 2px solid Highlight; outline-offset: 1px; }
+}
+
+/* 原生箭头的右内距固定。用 ShellIcon 统一箭头尺寸、位置和主题色。 */
+.select-field { position: relative; display: flex; align-items: center; flex: none; }
+.select-field > select {
+  box-sizing: border-box;
+  padding: var(--select-padding-block, 0px) 30px var(--select-padding-block, 0px) 10px;
+  border: 1px solid var(--stroke-control);
+  border-radius: var(--radius-control);
+  color: inherit;
+  font: inherit;
+  appearance: none;
+}
+.select-field > .select-chevron {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  translate: 0 -50%;
+  width: 12px;
+  height: 12px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.select-field > select:disabled + .select-chevron { opacity: .6; }
 
 .overlay-empty { margin: 0; padding: 4px 8px 6px; font-size: 11px; line-height: 1.6; color: var(--text-secondary); }
 .overlay-error { margin: 6px 8px 2px; font-size: 11px; color: var(--text-error); }

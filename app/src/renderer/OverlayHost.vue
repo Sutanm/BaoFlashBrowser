@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import './overlay-panel.css'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { BubblePayload, OmniboxViewState, QuickView } from '../shared/overlay'
 import { OVERLAY_GUTTER_BOTTOM, OVERLAY_GUTTER_X } from '../shared/overlay-geometry'
@@ -217,6 +218,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
+.shell-overlay, .shell-overlay body { margin: 0; overflow: hidden; background: transparent; }
+.shell-overlay { font: var(--size-body)/1.4 var(--shell-font); color: var(--text-primary); }
 .overlay-slot { display: contents; }
 
 /* 打开时的一点淡入 + 微缩放（Chrome 菜单约 100 ms）；属性由宿主在 180 ms 后清掉。 */

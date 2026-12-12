@@ -175,7 +175,7 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 </script>
 
 <template>
-  <div class="editor-frame" @keydown="onKeydown">
+  <div class="overlay-viewport" @keydown="onKeydown">
     <section id="bookmark-editor-panel" ref="panel" class="quick overlay-card editor" role="dialog" aria-labelledby="bookmark-editor-title">
       <header class="editor-head">
         <h2 id="bookmark-editor-title" class="overlay-title">{{ t('编辑收藏夹') }}</h2>
@@ -248,16 +248,6 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 
 <style>
 /* 卡片/标题/标签/输入/行/按钮都取 `overlay-panel.css`；这里只留编辑器独有的排布。 */
-.editor-frame {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100vh;
-  /* 视图比卡片大一圈：四周（除顶边）留透明边距画投影。数值来自 OVERLAY_GUTTER，
-     由 OverlayHost 写成 CSS 变量；透明边距里的鼠标由主进程转发给页面（见 shell-overlays.ts）。 */
-  padding: 0 var(--overlay-gutter-x, 12px) var(--overlay-gutter-bottom, 20px);
-  display: flex;
-  align-items: flex-start;
-}
 
 .editor-head { display: flex; align-items: center; gap: 6px; }
 .editor-head .overlay-title { flex: 1; }
@@ -273,8 +263,8 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
 .editor-field .overlay-label { padding: 2px 3px 0; }
 
 /* 文件夹标题行右侧放「新建文件夹」——它作用的对象就是这棵树。 */
-.folder-head { display: flex; align-items: center; gap: 6px; }
-.folder-head .overlay-label { flex: 1; padding: 2px 3px 0; }
+:where(#bookmark-editor-panel) .folder-head { display: flex; align-items: center; gap: 6px; }
+:where(#bookmark-editor-panel) .folder-head .overlay-label { flex: 1; padding: 2px 3px 0; }
 
 .create-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 .create-row .overlay-input { flex: 1; min-width: 0; }
@@ -288,15 +278,15 @@ watch(() => snapshot.value?.theme, (theme) => { if (theme) applyShellTheme(theme
   border-radius: 8px;
   scrollbar-gutter: stable;
 }
-.folder-row { grid-template-columns: 14px minmax(0, 1fr) 14px; min-height: 30px; }
-.folder-row .folder-icon { width: 13px; height: 13px; color: var(--text-secondary); }
-.folder-row .folder-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.folder-row .check { width: 14px; height: 14px; color: var(--engine-accent); visibility: hidden; }
-.folder-row[aria-checked='true'] .check { visibility: visible; }
+:where(#bookmark-editor-panel) .folder-row { grid-template-columns: 14px minmax(0, 1fr) 14px; min-height: 30px; }
+:where(#bookmark-editor-panel) .folder-row .folder-icon { width: 13px; height: 13px; color: var(--text-secondary); }
+:where(#bookmark-editor-panel) .folder-row .folder-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(#bookmark-editor-panel) .folder-row .check { width: 14px; height: 14px; color: var(--engine-accent); visibility: hidden; }
+:where(#bookmark-editor-panel) .folder-row[aria-checked='true'] .check { visibility: visible; }
 
 .editor-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 2px 3px 2px; }
 
 @media (forced-colors: active) {
-  .folder-row[aria-checked='true'] { outline: 1px solid Highlight; outline-offset: -1px; }
+  :where(#bookmark-editor-panel) .folder-row[aria-checked='true'] { outline: 1px solid Highlight; outline-offset: -1px; }
 }
 </style>

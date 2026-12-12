@@ -101,20 +101,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="bubble-frame session-bubble-frame" @keydown="onKeydown">
+  <div class="overlay-viewport" @keydown="onKeydown">
     <section
       id="session-restore-bubble"
       ref="panel"
-      class="overlay-card session-bubble"
+      class="overlay-card overlay-prompt session-bubble"
       role="alertdialog"
       aria-labelledby="session-restore-title"
       aria-describedby="session-restore-message"
     >
-      <header class="session-bubble-head">
-        <h2 id="session-restore-title" class="session-bubble-title">{{ t('恢复页面?') }}</h2>
+      <header class="overlay-prompt-head">
+        <h2 id="session-restore-title" class="overlay-prompt-title session-bubble-title">{{ t('恢复页面?') }}</h2>
         <button
           type="button"
-          class="session-bubble-close"
+          class="overlay-prompt-close session-bubble-close"
           :aria-label="t('忽略')"
           :title="t('忽略（不恢复）')"
           :disabled="busy"
@@ -122,14 +122,14 @@ onBeforeUnmount(() => {
         ><ShellIcon name="close" /></button>
       </header>
 
-      <p id="session-restore-message" class="session-bubble-message">
+      <p id="session-restore-message" class="overlay-prompt-message session-bubble-message">
         {{ t('BaoFlashBrowser 未正常关闭。') }}
       </p>
-      <p class="session-bubble-detail">
+      <p class="overlay-prompt-detail">
         {{ t('可恢复') }} <span class="session-bubble-count">{{ tabs }}</span> {{ t('个标签页。') }}
       </p>
 
-      <footer class="session-bubble-actions">
+      <footer class="overlay-prompt-actions session-bubble-actions">
         <button
           ref="restoreButton"
           type="button"
@@ -143,46 +143,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-/* 与编辑气泡同一套外框（视图比卡片大一圈，边距里画投影，鼠标由主进程转发给页面）。 */
-.session-bubble-frame {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100vh;
-  padding: 0 var(--overlay-gutter-x, 12px) var(--overlay-gutter-bottom, 20px);
-  display: flex;
-  align-items: flex-start;
-}
-
-/* 卡片内距比飞窗宽一档：警示对话框的正文需要呼吸，11px 的标签内距会让两段文字挤成一团。 */
-.session-bubble { padding: 8px 10px 10px; }
-
-.session-bubble-head { display: flex; align-items: flex-start; gap: 8px; }
-/* 标题用正文色、14px：它不是菜单分组标签（那档是 11px 灰），而是这句话的主语。 */
-.session-bubble-title {
-  flex: 1;
-  margin: 0;
-  padding: 2px 0 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.session-bubble-close {
-  display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
-  border-radius: 5px; color: var(--text-secondary); flex: none;
-}
-.session-bubble-close:hover { color: var(--text-primary); background: var(--surface-hover); }
-.session-bubble-close:focus-visible { outline: 2px solid var(--stroke-focus-ring); outline-offset: -1px; }
 .session-bubble-close .shell-icon { width: 13px; height: 13px; }
-
-.session-bubble-message { margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
-.session-bubble-detail {
-  margin: 2px 0 0;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
 .session-bubble-count { font-variant-numeric: tabular-nums; color: var(--text-primary); }
-
-/* 按钮靠右：警示对话框的动作在底部右侧（Chromium 的 dialog 按钮区）。 */
-.session-bubble-actions { display: flex; justify-content: flex-end; gap: 6px; padding-top: 10px; }
-.session-bubble-actions .overlay-button { min-width: 64px; }
 </style>

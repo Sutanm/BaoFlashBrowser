@@ -144,7 +144,7 @@ applyShellTheme(initialShellTheme())
 </script>
 
 <template>
-  <div class="folder-frame" @keydown="onKeydown">
+  <div class="overlay-viewport" @keydown="onKeydown">
     <section
       id="bookmark-folder-menu"
       ref="panel"
@@ -190,19 +190,10 @@ applyShellTheme(initialShellTheme())
 </template>
 
 <style>
-/* 视图比卡片大一圈（四周留透明边距画投影）：数值来自 OVERLAY_GUTTER，由宿主写成 CSS 变量。 */
-.folder-frame {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100vh;
-  padding: 0 var(--overlay-gutter-x, 12px) var(--overlay-gutter-bottom, 20px);
-  display: flex;
-  align-items: flex-start;
-}
 /* 菜单封顶滚动：一屏装不下的收藏再点进去，也比整条菜单长出窗口好。 */
-.folder-menu { max-height: 420px; }
+#bookmark-folder-menu { max-height: 420px; }
 
-.folder-head { min-height: 22px; }
+:where(#bookmark-folder-menu) .folder-head { min-height: 22px; }
 .folder-title {
   min-width: 0;
   overflow: hidden;
@@ -224,12 +215,12 @@ applyShellTheme(initialShellTheme())
 .folder-back .shell-icon { width: 12px; height: 12px; transform: rotate(90deg); }
 
 /* 菜单行：图标 15、标题省略、子文件夹给一个右指箭头。 */
-.folder-row { grid-template-columns: 16px minmax(0, 1fr) 14px; }
-.folder-row .row-icon { display: grid; place-items: center; color: var(--text-secondary); }
-.folder-row .row-icon .shell-icon { width: 14px; height: 14px; }
-.folder-row .favicon { width: 16px; height: 16px; }
-.folder-row .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.folder-row .row-chevron {
+:where(#bookmark-folder-menu) .folder-row { grid-template-columns: 16px minmax(0, 1fr) 14px; }
+:where(#bookmark-folder-menu) .folder-row .row-icon { display: grid; place-items: center; color: var(--text-secondary); }
+:where(#bookmark-folder-menu) .folder-row .row-icon .shell-icon { width: 14px; height: 14px; }
+:where(#bookmark-folder-menu) .folder-row .favicon { width: 16px; height: 16px; }
+:where(#bookmark-folder-menu) .folder-row .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(#bookmark-folder-menu) .folder-row .row-chevron {
   width: 12px;
   height: 12px;
   color: var(--text-secondary);
