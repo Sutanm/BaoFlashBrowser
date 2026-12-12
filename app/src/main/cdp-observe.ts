@@ -27,6 +27,14 @@ export interface ObservationPort {
     options?: { target?: CdpChildTarget }
   ): Promise<T>
   withDomain<T>(domain: CdpDomain, run: () => Promise<T>, target?: CdpChildTarget): Promise<T>
+  /**
+   * 子 target 列表（OOPIF 用）。
+   *
+   * 实测：**跨站点 iframe 的 `targetId` 就等于它的 `frameId`**，
+   * 所以这里拿到的句柄可以直接当帧标识用。
+   * 同源 iframe 不会出现在这里（它是同一进程，快照里的多份 document 已覆盖）。
+   */
+  children?(): CdpChildTarget[]
 }
 
 export interface ObserveDeps {
@@ -70,8 +78,15 @@ export interface ObserveResult {
     inViewportTotal: number
     /** 属于其它 document（iframe）而本轮未收的可点元素数——**可见，不静默丢**。 */
     otherDocumentTotal: number
-    /** 子帧坐标换算后未通过自校验、因而没有输出 	opRect 的条目数。 */
+    /** 子帧坐标换算后未通过自校验、因而没有输出 topRect 的条目数。 */
     topRectUnverified: number
+    /** OOPIF（跨站点 iframe）取不到候选或拿不到 iframe 位置的子 target 数。 */
+    oopifUnresolved: number
+    /** 本次看到的子 target 数（OOPIF 才有）。 */
+    oopifTargets: number
+    oopifClickableTotal: number
+    oopifInViewportTotal: number
+    oopifDocuments: number
     planned: number
     targets: number
     scriptMs: number
@@ -223,6 +238,100 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     .map((candidate, index) => ({ ...candidate, index }))
   const droppedByCap = candidatePool.length - capped.length
 
+  /*
+   * **OOPIF（跨站点 iframe）**：它的文档**不在主快照里**——实测跨站点 iframe 时
+   * `snapshot.documents` 只有 1 份（主帧），且 `children()` 里有 1 个 `type=iframe`
+   * 的子 target（其 `targetId` **等于** 该帧的 `frameId`）。
+   *
+   * 所以子帧必须**单独取一份快照**，并且用**子 target** 去探测。
+   * 子帧视口尺寸取 iframe 元素的 quad（近似，但那是唯一可用且权威的值）。
+   */
+  const oopifCandidates: { candidate: MapCandidate; target: CdpChildTarget }[] = []
+  const oopifDebug = { clickable: 0, inViewport: 0, docs: 0 }
+  const oopifDropped: string[] = []
+  const children = port.children?.() ?? []
+  for (const child of children) {
+    if (child.type !== 'iframe' && child.type !== 'page') continue
+    let ownerOffset: { x: number; y: number } | undefined
+    let ownerSize: { width: number; height: number } | undefined
+    try {
+      await port.withDomain('DOM', async () => {
+        const owner = await port.send<{ backendNodeId?: number }>(
+          'DOM.getFrameOwner', { frameId: child.targetId }, targetOption)
+        if (typeof owner.backendNodeId !== 'number') return
+        const quads = await port.send<{ quads?: number[][] }>(
+          'DOM.getContentQuads', { backendNodeId: owner.backendNodeId }, targetOption)
+        const quad = quads.quads?.[0]
+        if (!quad || quad.length < 8) return
+        const xs = [quad[0], quad[2], quad[4], quad[6]]
+        const ys = [quad[1], quad[3], quad[5], quad[7]]
+        const left = Math.min(...xs)
+        const top = Math.min(...ys)
+        ownerOffset = { x: left, y: top }
+        ownerSize = { width: Math.max(...xs) - left, height: Math.max(...ys) - top }
+      }, target)
+    } catch {
+      // 拿不到 iframe 位置：该帧候选仍可收录，但只有帧内坐标
+    }
+    if (!ownerOffset) oopifDropped.push(child.attachmentId)
+    try {
+      const subSnap = await port.send<Record<string, unknown>>(
+        'DOMSnapshot.captureSnapshot',
+        { computedStyles: [], includePaintOrder: false },
+        { target: child })
+      const subExtracted = extractCandidates(subSnap, {
+        viewport: {
+          /*
+           * **OOPIF 不做视口过滤**：拿不到可靠的"该帧视口尺寸"——
+           * `getContentQuads(iframe 元素)` 拿到的是 iframe 在父帧里的盒子，
+           * 不等于帧内容区的尺寸（边框、滚动条、内部布局都会差）。
+           *
+           * 给一个足够大的视口就等于跳过过滤。这与 §37.2 对同源子帧的处理一致：
+           * **宁可多给，也不因为坐标系/尺寸不准而丢元素**。
+           * 代价是子帧里滚出可视区的元素也会进图——已记录为已知局限。
+           */
+          width: 100000,
+          height: 100000,
+          scrollX: 0,
+          scrollY: 0,
+          devicePixelRatio: viewportResult.viewport.devicePixelRatio
+        },
+        limit: candidateLimit,
+        onlyDocumentIndex: 0
+      })
+      oopifDebug.clickable += subExtracted.clickableTotal
+      oopifDebug.inViewport += subExtracted.inViewportTotal
+      oopifDebug.docs += Array.isArray((subSnap as { documents?: unknown[] }).documents) ? ((subSnap as { documents?: unknown[] }).documents as unknown[]).length : 0
+      for (const candidate of subExtracted.candidates) {
+        const topRect: Rect | undefined = ownerOffset
+          ? [candidate.rect[0] + ownerOffset.x, candidate.rect[1] + ownerOffset.y, candidate.rect[2], candidate.rect[3]]
+          : undefined
+        oopifCandidates.push({
+          candidate: {
+            index: 0,
+            tag: candidate.tag,
+            rect: candidate.rect,
+            documentIndex: 1,
+            frameId: child.targetId,
+            backendNodeId: candidate.backendNodeId,
+            ...(topRect === undefined ? {} : { topRect })
+          },
+          target: child
+        })
+      }
+    } catch {
+      oopifDropped.push(child.attachmentId)
+    }
+  }
+
+  /* OOPIF 候选并入同一个候选集，但探测时要发往**各自的子 target**。 */
+  const oopifTargetByIndex = new Map<number, CdpChildTarget>()
+  for (const entry of oopifCandidates) {
+    entry.candidate.index = capped.length
+    capped.push(entry.candidate)
+    oopifTargetByIndex.set(entry.candidate.index, entry.target)
+  }
+
   let plans = planProbes(capped, viewportResult.viewport)
   /*
    * 子帧坐标换算（R2 / H29）：把子帧元素的**帧内坐标**换到**顶层视口坐标**。
@@ -339,6 +448,8 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   /** 处理单个探测点。抽成函数是为了让域作用域只包一层，而不是散在循环里。 */
   const probeOne = async (plan: Extract<ProbePlan, { outcome: 'planned' }>): Promise<void> => {
     const callStarted = now()
+    // OOPIF 候选必须发往它自己的子 target；其余走主 session
+    const sendOption = oopifTargetByIndex.has(plan.index) ? { target: oopifTargetByIndex.get(plan.index) } : targetOption
     let hitBackend: number | undefined
 
     // ① 优先用快照给的身份：省掉一次命中测试。
@@ -353,7 +464,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
         hit = await port.send<{ backendNodeId?: number }>(
           'DOM.getNodeForLocation',
           { x: plan.point.x, y: plan.point.y },
-          targetOption
+          sendOption
         )
       } catch {
         // 视口内但拿不到节点：H26 的 probe-failed，不与其他失效合并
@@ -380,7 +491,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     const ax = await port.send<{ nodes: RawAxNode[] }>(
       'Accessibility.getAXNodeAndAncestors',
       { backendNodeId: hitBackend },
-      targetOption
+      sendOption
     )
     const nodes = (ax.nodes ?? []).map(toAxLike)
     const hitNode = nodes.find((node) => node.backendDOMNodeId === hitBackend)
@@ -413,13 +524,36 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   let targetRects = new Map<number, Rect>()
   await port.withDomain('DOM', async () => {
     await port.withDomain('Accessibility', async () => {
+      // 主帧（含同源子帧）的候选
       for (const plan of plans) {
         if (plan.outcome !== 'planned') continue
+        if (oopifTargetByIndex.has(plan.index)) continue
         await probeOne(plan)
       }
     }, target)
     targetRects = await collectTargetRects()
   }, target)
+
+  /*
+   * OOPIF 的候选要发往**子 target**，而域是**按 target 计数**的
+   * （实测：不先在该子 target 上取域，会 `domain-not-acquired`）。
+   * 所以每个子 target 单独包一层作用域。
+   */
+  for (const child of new Set(oopifTargetByIndex.values())) {
+    const indices = [...oopifTargetByIndex.entries()]
+      .filter(([, handle]) => handle === child)
+      .map(([index]) => index)
+    const childPlans = plans.filter((plan) => plan.outcome === 'planned' && indices.includes(plan.index))
+    if (childPlans.length === 0) continue
+    await port.withDomain('DOM', async () => {
+      await port.withDomain('Accessibility', async () => {
+        for (const plan of childPlans) {
+          if (plan.outcome !== 'planned') continue
+          await probeOne(plan)
+        }
+      }, child)
+    }, child)
+  }
   const probeMs = now() - probeStarted
 
   /**
@@ -471,6 +605,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       excludedCandidates: extracted.otherDocumentTotal
     }
   })
+  if (oopifDropped.length > 0) map.warnings.push(`oopif-unresolved: ${oopifDropped.length}`)
   return {
     map,
     dsl: toDsl(map),
@@ -485,6 +620,11 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
       inViewportTotal: extracted.inViewportTotal,
       otherDocumentTotal: extracted.otherDocumentTotal,
       topRectUnverified: selfCheckFailed,
+      oopifUnresolved: oopifDropped.length,
+      oopifTargets: children.length,
+      oopifClickableTotal: oopifDebug.clickable,
+      oopifInViewportTotal: oopifDebug.inViewport,
+      oopifDocuments: oopifDebug.docs,
       probeMs: +probeMs.toFixed(1),
       maxCallMs: +maxCallMs.toFixed(2)
     }
@@ -495,6 +635,12 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
+
+
+
+
+
 
 
 

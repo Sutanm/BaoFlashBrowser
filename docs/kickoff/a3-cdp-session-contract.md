@@ -2126,3 +2126,62 @@ DOM.getContentQuads({ backendNodeId })  → 它在**父帧视口**里的 quad
 | 同源子帧条目 | `rect` = 帧内坐标；`frameId` 标明适用域；`topRect` = 顶层视口坐标（**自校验通过才有**） |
 | DSL 输出 | 优先用 `topRect`（Agent 要按它点）；只有帧内坐标时补 `@frame` 标记 |
 | 跨源 OOPIF | 仍未路由 |
+
+## 39. OOPIF（跨站点 iframe）打通（2026-12-12）
+
+### 39.1 先纠正一个前提：两个端口 ≠ OOPIF
+
+第一版用 `127.0.0.1:A` 嵌 `127.0.0.1:B` 测"跨源"，结果 `children()` 仍是 0。
+原因：**站点隔离按"站点"（scheme + 可注册域）划分，不是按 origin**——
+两个端口是同一站点、同一进程，不产生 OOPIF。
+
+改用真实外部站点（`https://example.com`）才得到真正的 OOPIF：
+
+| 事实 | 数据 |
+| --- | --- |
+| `children()` | **1 个，`type=iframe`** |
+| 该 target 的 `targetId` | **等于**该帧的 `frameId`（同值） |
+| 主 session 的 `snapshot.documents` | **只有 1 份**——跨站点子帧的文档**不在里面** |
+
+⇒ OOPIF 的候选**根本不在主快照里**，必须**在子 session 上单独取快照**。
+
+### 39.2 实现
+
+```
+主快照（主帧 + 同源子帧）
+  → 对每个 children() 里的 iframe target：
+      DOM.getFrameOwner({ frameId: target.targetId })   → iframe 元素
+      DOM.getContentQuads                                → 它在父帧里的位置
+      子 session 上 DOMSnapshot.captureSnapshot          → 该帧自己的候选
+      顶层 rect = 帧内 rect + iframe 左上角
+  → 该帧的候选在**子 target** 上探测（AX 也要发到子 target）
+```
+
+### 39.3 一路修掉的四个问题（全是同一种毛病：子系统边界没对齐）
+
+| # | 问题 | 现象 | 修法 |
+| --- | --- | --- | --- |
+| 1 | 用两个端口冒充跨源 | `children()` 恒为 0，测不出 OOPIF | 换成真实跨站点站点 |
+| 2 | 子帧视口给成 `0×0` | 所有候选被视口过滤掉，**静默** | 子帧**不做视口过滤**（与 §37.2 同源子帧一致）；理由：拿不到可靠的帧内容区尺寸 |
+| 3 | 域只在主 session 取 | 探测子帧时 `domain-not-acquired` | 域是**按 target 计数**的，每个子 target 单独包一层 `withDomain` |
+| 4 | 误以为 `snapshot.documents` 含跨站点文档 | 以为能复用主快照 | 实测只有 1 份，必须子 session 单独取 |
+
+### 39.4 实测结果
+
+```json
+[
+  {"frame":"main",  "role":"button","name":"主帧按钮",   "rect":[0,283,69,23]},
+  {"frame":"oopif", "role":"link",  "name":"Learn more","rect":[249,612,87,20],"topRect":[323,612,87,20]}
+]
+```
+
+DSL：`#32 link "Learn more" 323,612 87x20`（用**顶层视口坐标**，Agent 可直接按它点）
+
+### 39.5 已知局限
+
+| # | 局限 |
+| --- | --- |
+| 1 | OOPIF 子帧**不做视口过滤**：帧内滚出可视区的元素也会进图 |
+| 2 | 子帧视口尺寸**未精确获取**（`getContentQuads` 给的是 iframe 在父帧的盒子，不等于内容区） |
+| 3 | 嵌套 OOPIF（OOPIF 里再套跨站点 iframe）未处理 |
+| 4 | `scope.documents` 只统计主快照的文档数，未把 OOPIF 文档计入 |
