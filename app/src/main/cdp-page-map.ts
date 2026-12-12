@@ -65,6 +65,23 @@ export interface PageMapEntry {
 
 export interface PageMap {
   entries: PageMapEntry[]
+  /**
+   * 本图的**覆盖范围**。
+   *
+   * 目前只纳入快照里的第 0 份 document（本 session 所在帧）；
+   * 子帧（iframe）里的可点元素**只计数、未纳入**——需要 H29 的帧路由才能并进来。
+   *
+   * 显式写在这里而不是只放进 stats：消费方必须能判断
+   * "这张图是不是完整覆盖了页面"，否则会把"子帧里没有可点的"当成事实。
+   */
+  scope: {
+    /** 快照里共有几份 document（主帧 + 每个子帧各一份）。 */
+    documents: number
+    /** 实际纳入地图的 document 数（当前恒为 1）。 */
+    includedDocuments: number
+    /** 因属于其它 document 而**未纳入**的可点元素数。 */
+    excludedCandidates: number
+  }
   /** 被丢弃的候选：`probe-failed` 与 `ax-truncated` 分开计数（H26 / H32）。 */
   dropped: {
     notRendered: number
@@ -145,6 +162,8 @@ export function assemblePageMap(
      * 折叠后留下来的那条若用"第一个候选的框"，描述的就是某个 span，不是按钮。
      */
     targetRects?: Map<number, Rect>
+    /** 覆盖范围（由观察层传入；缺省视为只覆盖单文档）。 */
+    scope?: { documents: number; includedDocuments: number; excludedCandidates: number }
   } = {}
 ): PageMap {
   const limit = options.limit ?? 300
@@ -216,7 +235,11 @@ export function assemblePageMap(
   if (dropped.axTruncated > 0) warnings.push(`ax-truncated: ${dropped.axTruncated}`)
   if (dropped.nonInteractiveRoot > 0) warnings.push(`non-interactive-root: ${dropped.nonInteractiveRoot}`)
 
-  return { entries, dropped, collapsed, warnings }
+  const scope = options.scope ?? { documents: 1, includedDocuments: 1, excludedCandidates: 0 }
+  if (scope.excludedCandidates > 0) {
+    warnings.push(`subframe-candidates-excluded: ${scope.excludedCandidates} (H29 未实现，子帧未纳入)`)
+  }
+  return { entries, scope, dropped, collapsed, warnings }
 }
 
 /** 名字截断：紧凑 DSL 用，超长会让地图失去"能读"的价值。 */
@@ -251,4 +274,5 @@ export function toDsl(map: PageMap): string {
     return parts.join(' ')
   }).join('\n')
 }
+
 

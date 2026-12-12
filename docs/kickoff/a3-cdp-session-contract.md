@@ -1963,3 +1963,52 @@ snapshot（含所有 document，各自带 frameId）
 | 1 | 子帧候选只计数（`otherDocumentTotal`）**尚未纳入地图**——需 H29 的帧路由 |
 | 2 | 按帧分组的 Page Map 结构（研究结论 ①）未做 |
 | 3 | `oversizeRatio = 0.8` 仍是估的，没有实测依据 |
+
+## 36. A1 收尾：oversize 阈值有据了，Page Map 自报覆盖范围（2026-12-12）
+
+### 36.1 `oversizeRatio = 0.8` 验证通过
+
+之前这个 0.8 是拍的。实测三站上"面积超过视口 80% 且被标 `isClickable`"的元素：
+
+| 站点 | 超阈值个数 | 都是什么 |
+| --- | --- | --- |
+| 4399 | 2 | `#document`（role=`RootWebArea`）、`BODY`（`generic`） |
+| 163 | 3 | `#document`、`BODY`、一个 `DIV`（`generic`，面积 6.84 倍视口） |
+| 百度 | 4 | `#document`、`BODY`、两个 `DIV`（`generic`，0.99 / 1.11 倍） |
+
+**全部是 `RootWebArea` 或无名 `generic` 容器——没有一个按钮/链接被它误杀。**
+
+⇒ 0.8 这个阈值可以保留，现在它有实测依据了。
+
+### 36.2 Page Map 现在自报覆盖范围
+
+研究结论 ① 说"每帧一块、且消费方必须知道元素属于哪个帧"。完整的帧路由要 H29，
+但**至少先让地图说清自己覆盖了什么**：
+
+```ts
+scope: {
+  documents: 2,          // 快照里有几份文档（主帧 + 子帧）
+  includedDocuments: 1,  // 实际纳入的（当前恒为 1）
+  excludedCandidates: 1  // 因属于其它文档而未纳入的可点元素数
+}
+```
+
+并自动产生警告：`subframe-candidates-excluded: 1 (H29 未实现，子帧未纳入)`。
+
+实测（带 iframe 的 fixture）：
+
+```
+scope: { documents: 2, includedDocuments: 1, excludedCandidates: 1 }
+warnings: ["non-interactive-root: 2", "subframe-candidates-excluded: 1 (H29 未实现，子帧未纳入)"]
+```
+
+**为什么值得单独做**：在此之前，"子帧里没有可点元素"和"我们没看子帧"在返回值里长得一样。
+现在消费方能分辨——这正是 A3 反复强调的"失效必须可区分"（R7）在覆盖范围上的体现。
+
+### 36.3 A1 的剩余项
+
+| # | 事项 | 状态 |
+| --- | --- | --- |
+| ① | 子帧候选纳入地图（H29 帧路由） | **未做**，需把 frameId 映射到 CDP session |
+| ② | 按帧分组的 Page Map 结构 | 部分：`scope` 已声明范围，条目尚未带帧 |
+| ③ | `oversizeRatio` | **已完成**，有实测依据 |

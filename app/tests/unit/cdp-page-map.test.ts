@@ -230,3 +230,27 @@ describe('紧凑 DSL（§5.1）', () => {
   })
 })
 
+
+describe('覆盖范围（scope）', () => {
+  const plan = (index: number, rect: [number, number, number, number]): ProbePlan =>
+    ({ index, outcome: 'planned', point: { x: rect[0], y: rect[1] }, rect })
+
+  it('默认视为只覆盖单文档', () => {
+    const map = assemblePageMap([plan(0, [0, 0, 5, 5])], [{ index: 0, hit: true, target: 9, role: 'button', name: 'A' }])
+    expect(map.scope).toEqual({ documents: 1, includedDocuments: 1, excludedCandidates: 0 })
+  })
+
+  it('有未纳入的子帧候选时，scope 与 warnings 都要说出来', () => {
+    const map = assemblePageMap([plan(0, [0, 0, 5, 5])], [{ index: 0, hit: true, target: 9, role: 'button', name: 'A' }], {
+      scope: { documents: 2, includedDocuments: 1, excludedCandidates: 7 }
+    })
+    expect(map.scope).toEqual({ documents: 2, includedDocuments: 1, excludedCandidates: 7 })
+    // 消费方必须能判断"这张图不完整"
+    expect(map.warnings.some((w) => w.startsWith('subframe-candidates-excluded:'))).toBe(true)
+  })
+
+  it('没有子帧时不多发警告', () => {
+    const map = assemblePageMap([], [], { scope: { documents: 1, includedDocuments: 1, excludedCandidates: 0 } })
+    expect(map.warnings).toHaveLength(0)
+  })
+})

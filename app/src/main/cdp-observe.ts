@@ -143,6 +143,10 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   )
   const snapshotMs = now() - snapshotStarted
 
+  const documentCount = Array.isArray((snapshot as { documents?: unknown[] }).documents)
+    ? ((snapshot as { documents?: unknown[] }).documents as unknown[]).length
+    : 0
+
   const extracted = extractCandidates(snapshot, {
     viewport: {
       width: viewportResult.viewport.width,
@@ -357,7 +361,15 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     return rects
   }
 
-  const map = assemblePageMap(plans, resolutions, { limit, targetRects })
+  const map = assemblePageMap(plans, resolutions, {
+    limit,
+    targetRects,
+    scope: {
+      documents: documentCount,
+      includedDocuments: 1,
+      excludedCandidates: extracted.otherDocumentTotal
+    }
+  })
   return {
     map,
     dsl: toDsl(map),
@@ -381,6 +393,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 export function isScriptContractViolation(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as ObservationScriptError).code === 'script-contract-violation')
 }
+
 
 
 
