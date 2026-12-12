@@ -15,11 +15,12 @@
 
 import type { ActionabilityInput } from './capability-action-checks'
 import type { ActionWorld } from './capability-actions'
+import { computeFrameOffsets } from './cdp-frame-offsets'
 
 /** 执行动作需要的最小 CDP 面（便于测试伪造）。 */
 export interface ActionCdpPort {
   send<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
-  withDomain<T>(domain: 'DOM' | 'Accessibility', run: () => Promise<T>): Promise<T>
+  withDomain<T>(domain: 'DOM' | 'Accessibility' | 'Page', run: () => Promise<T>): Promise<T>
 }
 
 /**
@@ -132,6 +133,13 @@ export function createActionWorld(deps: {
   port: ActionCdpPort
   sink: ActionInputSink
   now?: () => number
+  /**
+   * 已知**无法动作**的帧（跨站点子帧的 targetId）。
+   *
+   * 由调用方用 session.children() 算出来：OOPIF 是独立 target，
+   * 主 session 既取不到它的 AX，也不该假装取到了。
+   */
+  unsupportedFrames?: ReadonlySet<string>
 }): ActionWorld {
   const { port, sink } = deps
   const now = deps.now ?? (() => Date.now())
@@ -141,7 +149,12 @@ export function createActionWorld(deps: {
   }
 
   /** 取目标的当前状态；`null` 表示**节点已不存在**（要求重新观察）。 */
-  const probe = async (targetId: string): Promise<ActionabilityInput | null> => {
+
+  const probe = async (targetId: string, frameId?: string): Promise<ActionabilityInput | null> => {
+    // 跨站点子帧是独立 target：主 session 取不到它的节点，明确报"不支持"。
+    if (frameId !== undefined && deps.unsupportedFrames?.has(frameId) === true) {
+      return { frameUnsupported: true, rect: null, receivesEvents: false }
+    }
     const backendNodeId = Number(targetId)
     if (!Number.isFinite(backendNodeId)) return null
 
@@ -176,7 +189,7 @@ export function createActionWorld(deps: {
       }
     }
 
-    const rect = await readQuads()
+    const localRect = await readQuads()
 
     /*
      * `stable`：**取样两次比几何**。
@@ -184,12 +197,28 @@ export function createActionWorld(deps: {
      * 这是最便宜的真实做法——不必知道页面用 CSS 动画还是 JS 改布局，
      * 只要相隔一帧几何就变了，就该判"还在动"。
      * 代价是每个动作多一次 `getContentQuads` + 约一帧的等待（16 ms）。
+     *
+     * **必须在同一个坐标空间里比**：这里两次都取自 `getContentQuads`（同一来源）。
+     * 拿换算后的顶层 rect 去比新的帧内 rect，会永远判"在动"。
      */
     let animating = false
-    if (rect) {
+    if (localRect) {
       await new Promise((resolve) => setTimeout(resolve, 16))
-      animating = rectChanged(rect, await readQuads())
+      animating = rectChanged(localRect, await readQuads())
     }
+
+    /*
+     * 子帧：**不需要自己加偏移**。
+     *
+     * 实测（app/.tmp/a3-real/subframe-action-truth.cjs）：
+     * `DOM.getContentQuads` 对同源子帧内的节点返回的**已经是顶层视口坐标**
+     * （真值 [64,180]，quads 也是 [64,180]）；而 `DOMSnapshot.layout.bounds`
+     * 给的是帧内坐标（[40,60]）。两者来源不同、坐标空间不同。
+     *
+     * 之前在这里又加了一次 iframe 偏移，结果整整差了 (24,120)＝iframe 自己的位置，
+     * 点击落在几百像素之外。**同一种坐标系混淆的第三次**。
+     */
+    const rect = localRect
 
     // 命中测试：这个点上最顶层是不是自己或自己的子孙。
     let receivesEvents = false
@@ -225,6 +254,12 @@ export function createActionWorld(deps: {
       visibility: 'visible',
       animating,
       receivesEvents,
+      /*
+       * 子帧目标无法判 receives-events：`DOM.getNodeForLocation` **只在根文档里解析**，
+       * 同一个 session 也看不到 iframe 内部（命中会停在 `<iframe>` 元素上）。
+       * 与其报一个假的 not-receiving，不如如实标成跳过 —— 回执里看得见。
+       */
+      ...(frameId === undefined ? {} : { skipChecks: ['receives-events'] as const }),
       disabled,
       editable,
       inert: inertFromAxChain(chain)
@@ -282,5 +317,9 @@ export function createActionWorld(deps: {
     }
   }
 }
+
+
+
+
 
 

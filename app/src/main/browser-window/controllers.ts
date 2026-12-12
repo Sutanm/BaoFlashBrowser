@@ -126,16 +126,23 @@ export function pageAddressWorld() {
 export async function performPageAction(
   tabId: number,
   action: { name: PageActionName } & Record<string, unknown>,
-  target?: { targetId?: string }
+  target?: { targetId?: string; frameId?: string }
 ) {
   const { contents, identity } = resolveTabPage(tabId)
   currentDocument(identity)
   const session = await openCdpSession(contents, identity)
   try {
-    const world = createActionWorld({ port: session, sink: contents })
+    /*
+     * 跨站点子帧是独立 target：主 session 既取不到它的 AX，也不该假装取到了。
+     * 用 children() 把它们标出来，动作层据此报 rame-unsupported，
+     * 而不是退化成 not-found（那会让人以为是元素没了）。
+     */
+    const unsupportedFrames = new Set(session.children().map((child) => child.targetId))
+    const world = createActionWorld({ port: session, sink: contents, unsupportedFrames })
     const { name, ...params } = action
     return await runPageAction(name, params, world, {
       ...(target?.targetId === undefined ? {} : { targetId: target.targetId }),
+      ...(target?.frameId === undefined ? {} : { frameId: target.frameId }),
       ...(params.force === true ? { force: true } : {})
     })
   } finally {
@@ -324,6 +331,7 @@ export function refreshAllWindows(): void {
     controller.refreshProjection()
   }
 }
+
 
 
 

@@ -27,7 +27,7 @@ export interface ActionWorld {
    * 取目标的当前状态。返回 `null` 表示目标**已经不存在**（不是"不可见"，是没了）。
    * 这个区分很重要：前者应当要求重新观察，后者只是这次点不到。
    */
-  probe(targetId: string): Promise<ActionabilityInput | null>
+  probe(targetId: string, frameId?: string): Promise<ActionabilityInput | null>
   click(point: { x: number; y: number }, options: { button: 'left' | 'right' | 'middle'; clickCount: number }): Promise<void>
   type(text: string, options: { clear: boolean }): Promise<void>
   key(keys: string): Promise<void>
@@ -63,6 +63,8 @@ function failed(code: ActionFailureCode, startedAt: number, now: number, skipped
 export interface RunActionOptions {
   /** 目标短引用的 targetId（用于向 world 取状态）。 */
   targetId?: string
+  /** 目标所在帧；子帧的坐标要换算到顶层视口，由 world 负责。 */
+  frameId?: string
   force?: boolean
 }
 
@@ -86,10 +88,15 @@ export async function runPageAction(
     return runWithoutTarget(name, params, world, startedAt)
   }
 
-  const state = await world.probe(options.targetId)
+  const state = await world.probe(options.targetId, options.frameId)
   if (state === null) {
     // 目标不存在 ≠ 目标不可见：前者要求重新观察。
     return failed('not-found', startedAt, world.now(), [], [])
+  }
+  if (state.frameUnsupported === true) {
+    // 该帧里的元素暂时无法动作（跨站点子帧需要独立的 target）。
+    // **明确报出来**，不要退化成 not-found——那会让人以为是元素没了。
+    return failed('frame-unsupported', startedAt, world.now(), [], [])
   }
 
   const checks = runActionabilityChecks(
@@ -165,3 +172,4 @@ async function runWithoutTarget(
     passedChecks: []
   }
 }
+

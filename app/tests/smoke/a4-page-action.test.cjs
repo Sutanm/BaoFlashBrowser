@@ -20,12 +20,14 @@ const BODY = `
 <button id="disabled" disabled>禁用的按钮</button>
 <div inert><button id="inertBtn">inert 里的按钮</button></div>
 <button id="moving" style="animation: bao-slide 0.6s linear infinite">一直在动的按钮</button>
+<iframe src="/a4-inner" style="width:420px;height:140px;border:0"></iframe>
 `
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 test('A4 页面动作：观察、点击、回执与失败可分辨', async (t) => {
-  const server = await startFixtureServer({ '/a4': page('A4 动作', BODY) })
+  const innerBody = '<button id="innerBtn">子帧按钮</button><script>document.getElementById("innerBtn").onclick=function(){this.textContent="子帧已点击"}</script>'
+  const server = await startFixtureServer({ '/a4': page('A4 动作', BODY), '/a4-inner': page('内层', innerBody) })
   const launched = await launchApp()
   t.after(async () => {
     await launched.close()
@@ -158,7 +160,35 @@ test('A4 页面动作：观察、点击、回执与失败可分辨', async (t) =
     assert.equal(typeof movingResult.receipt.effective, 'boolean', '回执必须给出 effective')
     assert.ok(Array.isArray(movingResult.receipt.passedChecks), '回执必须给出通过项')
   }
+
+  /* ---------- ⑦ 子帧：坐标换算到顶层后真的点到了 iframe 里面 ---------- */
+  const frameEntry = observed.map.entries.find((item) => item.name === '子帧按钮')
+  assert.ok(frameEntry, '地图里应当有 iframe 里的按钮')
+  assert.ok(frameEntry.frameId, '子帧条目必须带 frameId（否则消费方不知道坐标系）')
+  const frameRef = observed.refs[observed.map.entries.indexOf(frameEntry)]
+  const frameClick = await app.evaluate(async (_electron, payload) => {
+    const result = await globalThis.__baoPageAction({
+      context: { actor: 'agent', profileId: 'shared' },
+      target: payload.ref,
+      action: { name: 'page.click' }
+    })
+    return result.ok ? { receipt: result.receipt } : { error: result.code }
+  }, { ref: frameRef })
+  assert.ok(frameClick.receipt, '子帧点击不该被拒：' + JSON.stringify(frameClick.error))
+  assert.equal(frameClick.receipt.effective, true, '子帧点击应当生效：' + JSON.stringify(frameClick.receipt) + ' ref=' + JSON.stringify(frameRef) + ' entry=' + JSON.stringify({rect: frameEntry.rect, topRect: frameEntry.topRect, frameId: frameEntry.frameId}))
+  if (frameClick.receipt.topRect !== undefined) {
+    assert.ok(frameClick.receipt.topRect, 'topRect 应当已换算到顶层')
+  }
+  await waitFor(async () => {
+    const text = await app.evaluate(({ webContents }, viewId) => {
+      return webContents.fromId(viewId).executeJavaScript(
+        'document.querySelector("iframe").contentDocument.getElementById("innerBtn").textContent'
+      )
+    }, tab.viewId)
+    return text === '子帧已点击'
+  }, { message: 'iframe 里的按钮文本应当变成「子帧已点击」' })
 })
+
 
 
 

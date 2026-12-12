@@ -30,6 +30,7 @@ export type ActionFailureCode =
   | 'not-inert'
   | 'no-effect'
   | 'address-stale'
+  | 'frame-unsupported'
   | 'timeout'
 
 interface FailureMeta {
@@ -53,6 +54,8 @@ export const ACTION_FAILURE_TEXT: Record<ActionFailureCode, FailureMeta> = {
   'no-effect': { text: '动作已发出但页面没有反应', retriable: false },
   // 短引用失效：必须重新观察，不是重试。
   'address-stale': { text: '短引用已失效，需要重新观察', retriable: false },
+  // 跨站点子帧里的元素暂时无法动作：需要为该帧建立独立的 target，属已知局限。
+  'frame-unsupported': { text: '目标所在帧暂不支持动作', retriable: false },
   'timeout': { text: '等待检查通过超时', retriable: true }
 }
 
@@ -111,7 +114,7 @@ export function describeActions(): ActionDescriptor[] {
       targetKind: 'target-ref',
       advanced: ['timeoutMs', 'force', 'clickCount'],
       receipt: ['hitTarget', 'occludedBy', ...BASE_RECEIPT],
-      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'no-effect', 'address-stale', 'timeout']),
+      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'no-effect', 'address-stale', 'frame-unsupported', 'timeout']),
       danger: 'write',
       confirm: false
     },
@@ -131,7 +134,7 @@ export function describeActions(): ActionDescriptor[] {
       targetKind: 'target-ref',
       advanced: ['timeoutMs', 'force', 'clear'],
       receipt: ['hitTarget', 'typedLength', ...BASE_RECEIPT],
-      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'not-editable', 'no-effect', 'address-stale', 'timeout']),
+      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'not-editable', 'no-effect', 'address-stale', 'frame-unsupported', 'timeout']),
       danger: 'write',
       confirm: false
     },
@@ -184,4 +187,5 @@ export function describeActions(): ActionDescriptor[] {
 export function describeAction(name: string): ActionDescriptor | undefined {
   return describeActions().find((action) => action.name === name)
 }
+
 

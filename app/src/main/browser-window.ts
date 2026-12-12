@@ -3383,7 +3383,13 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
             tab.id,
             invocation.action as { name: typeof invocation.action.name } & Record<string, unknown>,
             invocation.target && typeof invocation.target === 'object' && 'targetId' in invocation.target
-              ? { targetId: String((invocation.target as { targetId?: unknown }).targetId ?? '') }
+              ? {
+                  targetId: String((invocation.target as { targetId?: unknown }).targetId ?? ''),
+                  // 子帧目标要带上 frameId：坐标换算与"该帧能不能动作"都靠它。
+                  ...(typeof (invocation.target as { frameId?: unknown }).frameId === 'string'
+                    ? { frameId: (invocation.target as { frameId: string }).frameId }
+                    : {})
+                }
               : undefined
           )
           return { ok: true, state: state(), receipt }

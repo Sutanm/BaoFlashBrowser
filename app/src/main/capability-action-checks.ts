@@ -51,6 +51,18 @@ export interface ActionabilityInput {
   inert?: boolean
   /** 本次动作是否要求可编辑（`page.type` 要，`page.click` 不要）。 */
   needsEditable?: boolean
+  /**
+   * 该目标所在的帧暂时无法动作（例如跨站点子帧需要独立的 CDP target）。
+   * 单独一个字段而不是塞进 `display: 'none'`：这是"做不了"，不是"看不见"。
+   */
+  frameUnsupported?: boolean
+  /**
+   * 明确跳过的检查（不是"通过"，是"做不到"）。
+   *
+   * 例如子帧目标：`DOM.getNodeForLocation` 只在根文档解析，看不到 iframe 内部，
+   * 所以 receives-events 在子帧里无法判定。跳过的项会出现在回执的 skippedChecks 里。
+   */
+  skipChecks?: readonly ActionabilityCheck[]
 }
 
 export interface CheckOutcome {
@@ -87,6 +99,10 @@ export function runActionabilityChecks(
 
   for (const check of order) {
     // force 只能跳这两项：它们描述"此刻不方便"，不描述"根本不能用"。
+    if (input.skipChecks?.includes(check) === true) {
+      skipped.push(check)
+      continue
+    }
     const skippable = check === 'stable' || check === 'receives-events'
     if (force && skippable) {
       skipped.push(check)
@@ -123,3 +139,4 @@ function passes(check: ActionabilityCheck, input: ActionabilityInput): boolean {
       return input.receivesEvents === true
   }
 }
+
