@@ -14,7 +14,7 @@ const suites = {
     'overlay-prewarm-hidden', 'overlay-prewarm-policy',
     'tab-discard', 'tab-duplicate-ruffle', 'session-restore', 'data-cleanup',
     'link-target', 'downloads', 'toolbar-pins', 'flash', 'isolation', 'engine-rules', 'tearoff', 'shell-crash-heal', 'heartbeat',
-    'devtools-dock-scroll', 'omnibox', 'zoom', 'cdp-hub', 'a3-observation', 'a3-page-map'].map((name) => `tests/smoke/${name}.test.cjs`),
+    'devtools-dock-scroll', 'omnibox', 'zoom', 'cdp-hub', 'a3-observation', 'a3-page-map', 'a4-page-action'].map((name) => `tests/smoke/${name}.test.cjs`),
   data: ['tests/data/settings-store.test.cjs', 'tests/data/session-store.test.cjs'],
   packaged: ['tests/smoke/packaged.test.cjs']
 }
@@ -182,6 +182,7 @@ if (jobs === 1) {
 runPool(files, args, env, jobs).then((failed) => {
   process.exit(failed === 0 ? 0 : 1)
 })
+
 
 
 

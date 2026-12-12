@@ -16,8 +16,13 @@ import type { PasswordSavePromptService } from '../password-save-prompt'
 import type { FillScheduler } from '../password-fill'
 import type { CapabilityInvocation } from '../../shared/capability'
 import type { PageObservation } from './controllers'
+import type { ActionReceipt } from '../capability-actions'
 
-export type WindowCapabilityResult = BrowserResult & { observation?: PageObservation }
+export type WindowCapabilityResult = BrowserResult & {
+  observation?: PageObservation
+  /** 页面动作的回执（A4 第一刀）；只有动作类返回。 */
+  receipt?: ActionReceipt
+}
 
 /**
  * 一次两阶段引擎切换的候选状态。
@@ -339,3 +344,4 @@ export interface BrowserWindowOptions {
    */
   passwordFill?: FillScheduler
 }
+

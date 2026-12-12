@@ -55,7 +55,9 @@ import { isTabGroupColor, tabGroupName } from '../shared/tab-groups'
 import type { TabGroup } from '../shared/tab-groups'
 import { nextZoomLevel, zoomLevelOfFactor } from '../shared/zoom'
 import type { ZoomDirection } from '../shared/zoom'
-import { captureTabPage, controllers, invalidatePageObservations, invokePageObservation, observeTabPageMap, openTabCdpSession, readTabFrameTree, recheckObservedTarget, refreshAllWindows, resolveDurablePageTarget, validateObservedTarget } from './browser-window/controllers'
+import { describeActions } from './capability-descriptors'
+import { pageAddressWorld } from './browser-window/controllers'
+import { captureTabPage, controllers, invalidatePageObservations, invokePageObservation, observeTabPageMap, openTabCdpSession, performPageAction, readTabFrameTree, recheckObservedTarget, refreshAllWindows, resolveDurablePageTarget, validateObservedTarget } from './browser-window/controllers'
 import { CdpHubError } from './cdp-hub'
 import { createEngineSwitch } from './browser-window/engine-switch'
 import { createWindowFavicons, faviconForUrl, faviconProjection } from './browser-window/favicons'
@@ -3325,7 +3327,9 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
       tab: (id) => (snapshot && snapshot.tabId === id ? snapshot : undefined),
       blockedByLease: (id) => activityLeases.blocksDiscard(id),
       // 外壳元素表随指认 UI 落地；在那之前任何 ShellRef 都会被判为"不存在"，这是对的。
-      shellElement: () => false
+      shellElement: () => false,
+      // 页面短引用的有效性（A3）：缺了这三个钩子，所有 TargetRef 都会被判 observation-stale。
+      ...pageAddressWorld()
     }
   }
 
@@ -3361,6 +3365,31 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
         } catch (error) {
           if (!(error instanceof CdpHubError)) throw error
           return { ok: false, code: 'capability-denied', message: `页面观察失败（${error.code}）` }
+        }
+      }
+      /*
+       * 页面动作（A4 第一刀）。
+       *
+       * 目标已经过 `validateTargetRef`（策略 `target: 'target-ref'`），
+       * 所以这里直接把短引用交给执行器；回执如实返回，**不把失败改成 ok:false**——
+       * "动作没生效"是业务结果，不是调用被拒。调用被拒才是 `ok: false`。
+       */
+      case 'page.click':
+      case 'page.type':
+      case 'page.key':
+      case 'page.scroll': {
+        try {
+          const receipt = await performPageAction(
+            tab.id,
+            invocation.action as { name: typeof invocation.action.name } & Record<string, unknown>,
+            invocation.target && typeof invocation.target === 'object' && 'targetId' in invocation.target
+              ? { targetId: String((invocation.target as { targetId?: unknown }).targetId ?? '') }
+              : undefined
+          )
+          return { ok: true, state: state(), receipt }
+        } catch (error) {
+          if (!(error instanceof CdpHubError)) throw error
+          return { ok: false, code: 'capability-denied', message: `页面动作失败（${error.code}）` }
         }
       }
       case 'tab.activate':
@@ -4117,6 +4146,13 @@ if (!app.isPackaged) {
   }))
   /** 统一能力层的调用记录（A1-c 的诊断面：断言外壳动作真的过了能力入口）。 */
   globals.__baoCapabilityCalls = () => capabilityCalls.list()
+/** 页面动作走**真实能力链路**（策略 + 调用记录 + 执行器），供 CLI 探针与 smoke 使用。 */
+globals.__baoDescribeActions = () => describeActions()
+globals.__baoPageAction = (invocation: Parameters<WindowController['runCapability']>[0]) => {
+  const controller = [...controllers.values()][0]
+  if (!controller) throw new Error('没有可用窗口')
+  return controller.runCapability(invocation)
+}
   globals.__baoOpenCdpSession = openTabCdpSession
   globals.__baoReadTabFrameTree = readTabFrameTree
   globals.__baoCaptureTabPage = captureTabPage
@@ -4133,5 +4169,8 @@ if (!app.isPackaged) {
    */
   globals.__baoTearoffDiagnostics = diagnostics
 }
+
+
+
 
 

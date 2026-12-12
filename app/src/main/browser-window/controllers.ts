@@ -7,6 +7,9 @@ import { parseDurableTargetSpec } from '../cdp-durable-address'
 import { findSnapshotElementIds } from '../cdp-snapshot-candidates'
 import type { CapabilityDecision } from '../capability-contract'
 import { makeObservationId, toTargetRefs } from '../capability-page-map'
+import { createActionWorld } from '../cdp-action-world'
+import { runPageAction } from '../capability-actions'
+import type { PageActionName } from '../../shared/capability'
 import type { ObservationIdentity } from '../capability-page-map'
 import { DEFAULT_PROFILE_ID, capabilityFailureText } from '../../shared/capability'
 import type { TargetProducer, TargetRef } from '../../shared/capability'
@@ -86,6 +89,59 @@ const observationsPerTab = 8
 tabRegistry.subscribe(({ tabId, from, to }) => {
   if (!to || from?.bindingId !== to.bindingId || from?.navigationId !== to.navigationId) observations.delete(tabId)
 })
+
+/**
+ * 把"页面短引用是否还有效"的判定暴露给窗口侧的能力世界。
+ *
+ * 为什么必须补：`validateTargetRef` 在 `world.observation` 缺失时**直接判失效**
+ * （`if (!world.observation || ...) fail('observation-stale')`）。
+ * 也就是说能力世界不实现这三个钩子，任何 `TargetRef` 都走不通——
+ * A3 产出短引用之后一直是调试钩子在用，能力链路这边没接。
+ *
+ * `frame` 恒为 true 的理由：观察批次在导航/重建时会被 `tabRegistry.subscribe` 清掉，
+ * 而 `observedTarget` 又会核对 target 是否属于该批次；帧级存在性在观察时已经确认过一次。
+ */
+export function pageAddressWorld() {
+  return {
+    observation: (tabId: number, id: string): boolean =>
+      (observations.get(tabId)?.get(id)?.expiresAt ?? 0) > performance.now(),
+    frame: (): boolean => true,
+    observedTarget: (target: TargetRef): boolean => {
+      const batch = observations.get(target.tabId)?.get(target.observationId)
+      return target.kind === 'ax' &&
+        batch?.producer === target.producedBy &&
+        batch.targets.has(pageMapTargetKey(target.targetId, target.frameId))
+    }
+  }
+}
+
+/**
+ * 执行一次页面动作（A4 第一刀）。
+ *
+ * 调用方（分发器）已经过 `validateCapabilityCall` → `validateTargetRef`，
+ * 所以这里**不重复校验代际**；这里只负责：开 session、建真实世界、跑一次动作。
+ *
+ * **不重试**：重试归 Runtime。
+ */
+export async function performPageAction(
+  tabId: number,
+  action: { name: PageActionName } & Record<string, unknown>,
+  target?: { targetId?: string }
+) {
+  const { contents, identity } = resolveTabPage(tabId)
+  currentDocument(identity)
+  const session = await openCdpSession(contents, identity)
+  try {
+    const world = createActionWorld({ port: session, sink: contents })
+    const { name, ...params } = action
+    return await runPageAction(name, params, world, {
+      ...(target?.targetId === undefined ? {} : { targetId: target.targetId }),
+      ...(params.force === true ? { force: true } : {})
+    })
+  } finally {
+    await session.close()
+  }
+}
 
 export function invalidatePageObservations(tabId: number, contents: WebContents): void {
   observations.delete(tabId)
@@ -268,6 +324,7 @@ export function refreshAllWindows(): void {
     controller.refreshProjection()
   }
 }
+
 
 
 
