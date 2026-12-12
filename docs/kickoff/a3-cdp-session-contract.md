@@ -2231,3 +2231,61 @@ A2 的真正价值在 **`snapshot` 模式**——那里跳过了命中测试，
 | 2 | 只对**主帧**判定；子帧与 OOPIF 未做 |
 | 3 | 用"完全覆盖"判据，部分覆盖不算（保守，方向安全） |
 | 4 | `opacity 0.8` 阈值沿用 browser-use 的做法，未单独标定 |
+
+## 41. 接通产品：Page Map 产出合同里的短引用（2026-12-12）
+
+### 41.1 为什么不是"再包一层 API"
+
+项目里已经有**统一能力合同**（`shared/capability.ts` + `main/capability-contract.ts`）：
+`TargetRef` 带 `tabId` / `bindingId` / `navigationId` / `observationId` / `targetId` / `producedBy`，
+并有唯一校验入口 `validateTargetRef`。**这正是 A3 地址模型该长的样子**，
+所以不是新造接口，而是让 Page Map 产出这个类型。
+
+新增 `capability-page-map.ts`：
+
+```
+toTargetRefs(map, identity, { producedBy, observationId }) → TargetRef[]
+makeObservationId(identity, sequence) → "obs:<tabId>:<bindingId>:<navigationId>:<seq>"
+```
+
+三条取舍：
+
+| 决定 | 理由 |
+| --- | --- |
+| `targetId` = `backendNodeId` 的字符串 | 它在**同一文档、同一绑定内**唯一——这正是短引用的语义；导航/重建后 `navigationId`/`bindingId` 变化，引用随之失效 |
+| `kind` 一律 `'ax'` | 目标是经 Accessibility 祖先链解析出来的，即使回退成 `non-interactive` 也是 AX 节点，**不谎称 dom** |
+| 主帧条目不写 `frameId` | 语义是"当前主帧"；写了就得保证它非空，反而容易出错 |
+
+### 41.2 实测
+
+`observeTabPageMap` 现在同时返回 `refs` 与 `observationId`。带 iframe 的 fixture：
+
+```json
+{"kind":"ax","tabId":1,"bindingId":2,"navigationId":4,"frameId":"2D9A…",
+ "observationId":"obs:1:2:4:1","targetId":"29","producedBy":"agent"}
+{"kind":"ax","tabId":1,"bindingId":2,"navigationId":4,
+ "observationId":"obs:1:2:4:1","targetId":"13","producedBy":"agent"}
+```
+
+第二条是主帧，**不带 `frameId`**。
+
+### 41.3 测试把"能过校验"当成验收点
+
+8 条单测里最关键的四条：
+
+| 断言 | 意义 |
+| --- | --- |
+| 转出来的引用**能通过 `validateTargetRef`** | 否则 Agent 拿到的引用第一步就判失效 |
+| `navigationId` 变化后被拒 | 短引用确实会随导航失效——这是它存在的理由 |
+| `observation` 失效后被拒 | 同上 |
+| refs 与 entries **等长同序** | 按位置对照时错位会**静默**给出错误引用 |
+
+smoke 也加了同样的等长/同序/身份断言。
+
+### 41.4 还没做的
+
+| # | 事项 |
+| --- | --- |
+| 1 | `page.observe` 还没登记进 `CapabilityAction`——合同的注释写着"只登记真的要做"，可以登记了，但还需要执行器 |
+| 2 | **没有点击/输入能力消费这些引用**：A3 只产出了地址，还没有"按地址动作"的一侧（属 A4） |
+| 3 | 短引用的**存活期**没有显式管理（什么时候该整批失效、失效后如何重取） |

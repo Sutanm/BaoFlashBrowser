@@ -1,6 +1,8 @@
 import type { WindowController } from './types'
 import { CdpHubError, openCdpSession } from '../cdp-hub'
 import { observePageMap } from '../cdp-observe'
+import { makeObservationId, toTargetRefs } from '../capability-page-map'
+import type { TargetProducer } from '../../shared/capability'
 import { OBSERVATION_WORLD_ID } from '../cdp-observation-scripts'
 import { tabRegistry } from '../tab-registry'
 import type { TabIdentitySnapshot } from '../tab-registry'
@@ -54,7 +56,10 @@ export async function captureTabPage(tabId: number) {
  * `executeJavaScriptInIsolatedWorld`，只有 `WebContents` 有——见契约 §17.1）。
  * CDP 那部分由 hub 的会话承担，域在编排层用 `withDomain` 短持有（H16）。
  */
-export async function observeTabPageMap(tabId: number, options: { limit?: number; mode?: 'snapshot' | 'probe'; occlusion?: 'auto' | 'on' | 'off' } = {}) {
+/** 观察序号：同一次文档（binding+navigation）内的多批引用要能区分开。 */
+let observationSequence = 0
+
+export async function observeTabPageMap(tabId: number, options: { limit?: number; mode?: 'snapshot' | 'probe'; occlusion?: 'auto' | 'on' | 'off'; producedBy?: TargetProducer } = {}) {
   const { contents, identity } = resolveTabPage(tabId)
   const session = await openCdpSession(contents, identity)
   try {
@@ -66,7 +71,18 @@ export async function observeTabPageMap(tabId: number, options: { limit?: number
       ...(options.mode === undefined ? {} : { mode: options.mode }),
       ...(options.occlusion === undefined ? {} : { occlusion: options.occlusion })
     })
-    return { identity: currentDocument(identity), map: result.map, dsl: result.dsl, stats: result.stats }
+    const snapshot = currentDocument(identity)
+    /*
+     * 顺带产出**合同里的短引用**：Page Map 说明"看见了什么"，
+     * 而 Agent / Workflow / 人共同使用需要带代际、带产出者、可校验的地址。
+     * 校验统一走 `validateTargetRef`，这里只负责产出。
+     */
+    const observationId = makeObservationId(snapshot, ++observationSequence)
+    const refs = toTargetRefs(result.map, snapshot, {
+      producedBy: options.producedBy ?? 'agent',
+      observationId
+    })
+    return { identity: snapshot, map: result.map, dsl: result.dsl, stats: result.stats, refs, observationId }
   } finally {
     await session.close()
   }
@@ -86,5 +102,7 @@ export function refreshAllWindows(): void {
     controller.refreshProjection()
   }
 }
+
+
 
 

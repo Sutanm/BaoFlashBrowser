@@ -56,6 +56,22 @@ test('A3 Page Map：真内核端到端', { timeout: 180_000 }, async (context) =
   assert.equal(typeof result.dsl, 'string')
   assert.ok(result.dsl.length > 0, 'DSL 不应为空')
 
+  // 短引用（A3 地址模型）：与地图等长、同序，且带完整文档身份
+  assert.equal(result.refs.length, result.map.entries.length, 'refs 必须与 entries 等长')
+  assert.deepEqual(
+    result.refs.map((ref) => ref.targetId),
+    result.map.entries.map((entry) => String(entry.target)),
+    'refs 必须与 entries 同序'
+  )
+  for (const ref of result.refs) {
+    assert.equal(ref.kind, 'ax')
+    assert.equal(ref.producedBy, 'agent')
+    assert.equal(ref.observationId, result.observationId)
+    assert.equal(ref.tabId, result.identity.tabId)
+    assert.equal(ref.bindingId, result.identity.bindingId)
+    assert.equal(ref.navigationId, result.identity.navigationId)
+  }
+
   // 每个条目必须带身份、角色、几何
   for (const entry of result.map.entries) {
     assert.equal(typeof entry.target, 'number', 'target 必须是 backendNodeId')
@@ -105,6 +121,7 @@ test('A3 Page Map：真内核端到端', { timeout: 180_000 }, async (context) =
   console.log(`[A3] 丢弃 notRendered=${result.map.dropped.notRendered} outOfViewport=${result.map.dropped.outOfViewport} probeFailed=${result.map.dropped.probeFailed} axTruncated=${result.map.dropped.axTruncated}`)
   console.log('[A3] DSL 前 5 行:\n' + result.dsl.split('\n').slice(0, 5).join('\n'))
 })
+
 
 
 
