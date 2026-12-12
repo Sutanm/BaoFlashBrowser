@@ -743,3 +743,49 @@ frameFailure  = oopif-keyboard-unsupported
 | 审计 | 记录"这次输入走的是 OOPIF 通道" |
 
 未做这一步之前，OOPIF 里的表单**只能点击、不能输入**——这是当前明确的边界。
+
+### 10.13 OOPIF 键盘：按调研方案试了，**仍然静默失败**（2026-12-12）
+
+按 §10.12 的结论动手：给 `Input.insertText` / `Input.dispatchKeyEvent` 开受限例外
+（必须带子会话 target，由 hub 强制 `child-session-required`），OOPIF 的 `page.type` 走子会话。
+
+#### 结果：回执说成功，文本没进去
+
+fixture：外层 `127.0.0.1`，内层 `localhost`（不同 host ⇒ 真 OOPIF）。
+内层在 `input` 事件里 `postMessage` 把值传回外层，用来**证明文字真的落进去了**。
+
+```
+oopif: true
+role: textbox
+effective: true        ← 回执说成功
+innerValue: null       ← 但内层从未收到输入
+```
+
+**这就是 browser-use 记录的那种"静默失败"**，而我们的回执**在撒谎**。
+
+#### 为什么这条特别值得记
+
+- 如果只看到 `effective: true`，就会以为 OOPIF 键盘通了；
+- 真正的证据是"内层收到了值"，而它没有；
+- 说明 **`effective` 只能表示"命令发出去了"，不能表示"生效了"** ——
+  这正是 `no-effect` 那条局限（§10.6 第 3 条）在真实场景里的复现。
+
+#### 处理
+
+**回退**（回到 §10.12 的护栏状态）：
+
+| 项 | 状态 |
+| --- | --- |
+| `Input.*` 的受限例外 | 已撤回（无验证通过的生产者，按 H31 不挂空权限） |
+| OOPIF 的 `page.type` | 明确拒绝：`frame-unsupported` + `oopif-keyboard-unsupported` |
+| OOPIF 的 `page.click` | 仍可用（点击通道已验证） |
+
+#### 下一步的正确顺序
+
+1. **先做"效果验证"**（`no-effect` 的检测）：动作前后对比状态。
+   没有它，OOPIF 键盘"通没通"永远只能靠猜——这次就吃了这个亏；
+2. 再做 OOPIF 键盘，并用**同样的 postMessage 式检验**判定成败。
+   候选路径仍是"子会话 `Input.*`"（业界有成功报告），但必须先能观测到结果。
+
+> 这一轮的实际产出是**否掉了一个看起来成功的假象**，不是功能。
+> 记在这里，避免下次有人只看到 `effective: true` 就宣布 OOPIF 键盘可用。
