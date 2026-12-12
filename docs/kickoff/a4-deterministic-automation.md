@@ -43,7 +43,20 @@
 
 - `ActionPolicy.target` 增加 `'target-ref'`；
 - `page.click` / `page.type` / `page.key` / `page.scroll`；
-- 执行器：`validateTargetRef` → 重查 → 失效则按 `addressRecovery` 决策 → Input 动作 → `ActionReceipt`；
+- 执行器：`validateTargetRef` → 重查 → 失效则按 `addressRecovery` 决策 → **动作前检查** → Input 动作 → `ActionReceipt`；
+- **动作前检查照 Playwright 的六项清单**，不自创（见 §6.6）：
+
+  | 检查 | 判据 |
+  | --- | --- |
+  | `visible` | 非空包围盒、非 `visibility:hidden`、非 `display:none`（**与 opacity 无关**） |
+  | `stable` | 不在动画中 / 动画已结束 |
+  | `receives-events` | 该点命中自己或自己的子孙（≈ 已有遮挡判定） |
+  | `enabled` | 未禁用 |
+  | `editable` | 可编辑（仅输入类动作） |
+  | `not-inert` | 不在 `inert` 子树内 |
+
+- **失败码由"哪一项没过"派生**，不再另立一套；
+- 提供 `force`（跳过非必要检查），并在回执里**标明跳过了哪些检查**；
 - **每个动作自带描述符**（见 §6），并附反向校验与一个 CLI 探针；
 - **端到端**：一次 `observe` → 一次真实点击 → 回执与审计可见；
 - **端到端（可驱动性）**：CLI 探针只读描述符就能列出动作、校验参数、执行并打印回执。
@@ -53,12 +66,21 @@
 - `Predicate` 闭集：`element-exists` / `text-matches` / `dom-quiet` / `network-idle` /
   **`pixel-matches`** / `region-stable`；
 - `wait` 与 `assert` **共用同一谓词**；
+- `pixel-matches` 的参数不是一个布尔，而是 **`{ algorithm, threshold, confidence }`**：
+
+  | 参数 | 含义 |
+  | --- | --- |
+  | `algorithm` | `template` / `multiscale-template` / `feature` 等；**未指定时按顺序轮转**直到超时 |
+  | `threshold` | 脚本设的筛子，**默认 0.7**（Airtest 默认值，且与本项目 A3 实测的相似度阈值同值） |
+  | `confidence` | 算法给出的分，**只读回填到回执**，不参与判定 |
+
 - **硬要求**：`pixel-matches` 第一版哪怕只做"整块平均色"也必须实现一个，
   因为它决定视觉是"谓词实现"还是"新功能"；
 - **端到端**：点击后等到某个条件成立，其中包含一个视觉条件。
 
 > **招牌演示点**：Flash/游戏页 `observe`（surface 标记）→ 指针点击 →
 > `waitFor(pixel-matches)` → `assert` → 报告。
+
 
 ### 第三刀 · 流程骨架
 
@@ -112,7 +134,7 @@ provider 共享平台（上层知识共享）、录制 → 轨迹编译、积木
 包格式 / 安装卸载 / 版本回滚 / 授权 / 启停（手动、定时、事件）/ 隔离 /
 审计 / **调试面**（单步、当前步骤、局部重跑、失败现场）。
 
-## 5. 七个生死点（定了就难改）
+## 5. 八个生死点（定了就难改）
 
 1. **重试归属**：动作只做一次、不重试；等待/退避/预算/轨迹全在 Runtime。
    否则双重重试 → 重复点击/重复提交。
@@ -124,6 +146,8 @@ provider 共享平台（上层知识共享）、录制 → 轨迹编译、积木
 6. **人机冲突先定**：ADR-0004 已裁决游戏连续性优先；自动化遇到有人在玩的标签要让。
 7. **能力必须自描述**：每个动作带一份可机器读取的描述符（参数/回执/失败码/危险等级），
    UI 与积木都从它生成。没有描述符 = 后补 UI 必然改接口，见 §6。
+8. **`visible` 与 `opaque` 不得混用**：前者是"有没有渲染面"，后者是"能不能挡住别人"。
+   混用会漏掉 `opacity:0` 的可点元素，或判不出透明浮层遮挡，见 §6.6。
 
 ## 6. 能力自描述（决定"先能力后 UI"是否安全）
 
@@ -139,26 +163,46 @@ provider 共享平台（上层知识共享）、录制 → 轨迹编译、积木
 
 ### 6.2 描述符的字段
 
+**`params` 用 JSON Schema，不自创结构**——这样积木、表单、CLI 都能直接套现成校验器，
+也与 MCP 的 `inputSchema` 口径一致（缺 schema 不得解释为"无参数"）。
+
 ```ts
 {
   name: 'page.click',
-  params: [
-    { name: 'target', type: 'TargetRef', required: true },
-    { name: 'button', type: 'enum', values: ['left', 'right', 'middle'], default: 'left' },
-    { name: 'timeoutMs', type: 'number', range: [0, 600000], default: 5000, advanced: true }
-  ],
-  receipt: ['hitTarget', 'occludedBy', 'elapsedMs', 'effective'],
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['target'],
+    properties: {
+      target:     { type: 'object', description: 'TargetRef' },
+      button:     { enum: ['left', 'right', 'middle'], default: 'left' },
+      timeoutMs:  { type: 'number', minimum: 0, maximum: 600000, default: 5000 },
+      force:      { type: 'boolean', default: false, description: '跳过非必要检查' }
+    }
+  },
+  // 哪些字段不适合暴露给最终用户（积木/表单据此隐藏）
+  advanced: ['timeoutMs', 'force'],
+  receipt: ['hitTarget', 'occludedBy', 'elapsedMs', 'effective', 'skippedChecks', 'confidence'],
   failures: [
-    { code: 'not-found', text: '没有找到目标', retriable: true },
-    { code: 'not-clickable', text: '目标被遮挡或不可点', retriable: false },
-    { code: 'no-effect', text: '点击已发出但页面没有反应', retriable: false }
+    { code: 'not-found',      text: '没有找到目标',            retriable: true },
+    { code: 'not-visible',    text: '目标没有渲染面',          retriable: true },
+    { code: 'not-stable',     text: '目标仍在动画中',          retriable: true },
+    { code: 'not-receiving',  text: '目标被遮挡，点击打不到',  retriable: false },
+    { code: 'not-enabled',    text: '目标已禁用',              retriable: false },
+    { code: 'no-effect',      text: '点击已发出但页面没有反应', retriable: false }
   ],
   danger: 'write',      // read | write | destructive
   confirm: false        // 是否需要人确认
 }
 ```
 
-`advanced: true` 表示该参数不适合暴露给最终用户（只给调试面或高级用户）——
+**失败码必须带 `text` 与 `retriable`。** 这不是形式主义：MCP 的错误通道
+**按设计是无类型的**，而 IETF 的批评正是"类型声明不等于契约、
+对 schema 的符合性是声明方自证"。我们这两条（反向校验 + 带类型的失败通道）
+补的就是这个缺口。
+
+
+`advanced` 列出的字段不适合暴露给最终用户（只给调试面或高级用户）——
 积木与表单据此决定是否显示。
 
 ### 6.3 防遗漏的三条机制
@@ -191,6 +235,34 @@ provider 共享平台（上层知识共享）、录制 → 轨迹编译、积木
 
 **裁决建议**：默认"当前动作结束后"；允许调用方显式选"立即"。
 UI 的取消按钮语义、轨迹的最后一条记录都依赖这条。
+
+### 6.6 `visible` 与 `opaque` 是两个判据，不得混用
+
+这是最容易写错的一处，必须在实现前说清：
+
+| 词 | 判据 | 回答的问题 | 来源 |
+| --- | --- | --- | --- |
+| **visible** | 非空包围盒 + 非 `visibility:hidden` + 非 `display:none`。**与 `opacity` 无关**（`opacity:0` 仍算 visible） | 这个元素**有没有渲染面** | Playwright actionability |
+| **opaque** | 背景非全透明 **且** `opacity ≥ 0.8` | 它**能不能挡住别人** | 本项目 A3 遮挡判定 |
+
+混用的后果：
+
+- 拿 `visible` 判遮挡 → 透明浮层挡住点击却判不出来；
+- 拿 `opaque` 判可见 → 一个 `opacity:0` 但仍可点的元素被判成"看不见"，直接漏掉目标。
+
+所以：**动作前检查用 `visible`，遮挡/覆盖判定用 `opaque`**，两者各有独立失败码
+（`not-visible` 与 `not-receiving`）。
+
+### 6.7 参考的外部实现（各地做法与默认值）
+
+| 项 | 来源 | 我们采用什么 |
+| --- | --- | --- |
+| 动作前六项检查、`force` 逃生舱、`opacity:0` 仍 visible | [Playwright Auto-waiting](https://playwright.dev/python/docs/actionability) | 检查清单与 `force` 语义 |
+| 图像识别：多算法轮转、`threshold` 与 `confidence` 分离、默认阈值 0.7 | [Airtest 图像脚本](https://airtest.doc.io.netease.com/IDEdocs/airtest_framework/3_airtest_image/) · [兼容性](https://airtest.doc.io.netease.com/tutorial/9_Improved_compatibility/) | `pixel-matches` 的参数形态与默认值 |
+| 工具用 JSON Schema 自描述；缺 schema 不得解释为无参数 | [MCP tools 规范](https://github.com/mcpdesc/mcpdesc-specification/blob/24d46b5ec5d74c0a052968a035ab65f8c86fa25f/spec/draft/sections/09-tools.md) | `inputSchema` |
+| 「类型声明不等于契约；schema 符合性由声明方自证；错误通道无类型」 | [Bounded Capabilities for Agent Tool Interfaces](https://datatracker.ietf.org/doc/html/draft-pelov-bounded-agent-capabilities-00) | **反向校验测试 + 带类型的失败通道**（我们补的正是这个缺口） |
+| 先产出候选动作、再执行（observe → act） | [Stagehand](https://docs.stagehand.dev/v4/first-steps/ai-rules) | 试运行 / 预检的交互形态 |
+
 
 ## 7. 退出条件
 
@@ -226,6 +298,7 @@ A4 **不与** Userscript 平台合并，但两者**共享同一套能力内核�
 | 最后 | 脚本调用动作（能力），必须在治理面就位后 |
 
 判断依据见 [缺口讨论稿](../discussions/2026-12-12-automation-consumer-and-interop-gaps.md) §B。
+
 
 
 
