@@ -63,7 +63,8 @@ test('A4 页面动作：观察、点击、回执与失败可分辨', async (t) =
   assert.ok(clickDescriptor, 'page.click 必须有描述符')
   assert.equal(clickDescriptor.targetKind, 'target-ref', '点击必须吃短引用')
   assert.equal(clickDescriptor.danger, 'write')
-  for (const code of ['not-found', 'not-visible', 'not-receiving', 'no-effect']) {
+  // 注意：no-effect 尚未实现（需比较动作前后状态，属第二刀），因此**不在**声明里。
+  for (const code of ['not-found', 'not-visible', 'not-receiving', 'address-stale']) {
     const failure = clickDescriptor.failures.find((item) => item.code === code)
     assert.ok(failure, `缺少失败码 ${code}`)
     assert.ok(failure.text.length > 0, `${code} 缺文案`)
@@ -188,6 +189,7 @@ test('A4 页面动作：观察、点击、回执与失败可分辨', async (t) =
     return text === '子帧已点击'
   }, { message: 'iframe 里的按钮文本应当变成「子帧已点击」' })
 })
+
 
 
 
