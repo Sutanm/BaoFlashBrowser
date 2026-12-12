@@ -132,6 +132,7 @@ ADR 状态：**已接受** / **部分收口** / **提案**；被推翻时新增 
 | [`kickoff/a3-page-map.md`](kickoff/a3-page-map.md) | **A3 立项文档（未验收）**：范围、十条硬规则、CDP 复用清单、Page Map v1 口径、坐标平面、执行与回执、验收、开工前待确认 |
 | [`kickoff/a3-cdp-session-contract.md`](kickoff/a3-cdp-session-contract.md) | **A3 ↔ A2 hub 接口契约（提案）**：`acquireDomain` / `send` / `withVisualLock` 三个增量方法、域引用计数规则、7 组测试 |
 | [`reports/2026-12-11-a3-page-map-assessment.md`](reports/2026-12-11-a3-page-map-assessment.md) | **A3 技术评估与实测报告**：CDP 八项能力实证、T1/T2 成本数据、外部调研与六次自我推翻的留痕 |
+| [`reports/2026-12-12-a3-acceptance.md`](reports/2026-12-12-a3-acceptance.md) | **A3 观察链路验收记录**：交付清单、验收证据（单元 971 / smoke 45 文件 0 失败）、明确未做项、8 次测量教训 |
 | [`kickoff/p-series-password.md`](kickoff/p-series-password.md) | **P 系列立项（待批）**：密码自动捕获与填充。P1 捕获/填充 → P2 保险库 → P3 门禁；不占 CDP、不依赖 M3，老站点支持为硬需求 |
 | [`kickoff/dev-environment.md`](kickoff/dev-environment.md) | 换机器 / 新成员：运行时获取与校验、重建内核的慢路径、已知坑 |
 

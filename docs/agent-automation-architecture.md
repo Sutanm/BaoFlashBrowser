@@ -806,7 +806,7 @@ M0–M3 是项目对外和验收使用的唯一里程碑；A0–A6 只表达 Age
 | A0 · 文档与合同收敛 | **初次完成（2026-11-24）；最近裁决回填（2026-11-25）** | M2 | 本文成为 SSOT，旧 F 区归档 |
 | A1 · 浏览器能力底座 | **M2 内达成（2026-11-26；2026-11-29 复核）** | M2 | 六条退出条件已核对；明确延期项随首个消费者落地 |
 | A2 · CDP Hub | 已验收（2026-12-08） | M3 首个基础闸门 | M2 本机功能验收通过，A1 达到退出条件 |
-| A3 · Page Map 与坐标 | 未开始 | M3 | A2 通过 OOPIF/生命周期探针，Userscript 平台已验收并提供样例验证结果 |
+| A3 · Page Map 与坐标 | 进行中（观察主体完成，待接入产品） | M3 | A2 通过 OOPIF/生命周期探针，Userscript 平台已验收并提供样例验证结果 |
 | A4 · 确定性自动化 | 未开始 | M3 | A1–A3 可用，Userscript 平台已交付并验收 |
 | A5 · Agent Host | 未开始 | M3 | A1–A4 可用，权限与停止入口完成 |
 | A6 · 工作流编译与视觉增强 | 未开始 | M3 后续增量 | A4/A5 的真实任务闭环通过 |
@@ -866,6 +866,22 @@ A1 退出条件：UI 已通过统一 Capability API 调用关键标签动作；�
 - 短期 `TargetRef`、持久化 `DurableTargetSpec` 与统一校验入口；
 - Coordinate Plane；
 - 普通表单、复杂 iframe、Canvas/Flash 三类 fixture。
+
+**现状（2026-12-12）**：观察链路主体完成，实现与逐条实测记录见
+[A3 CDP 会话契约](kickoff/a3-cdp-session-contract.md)（§1–§40），数据模型见
+[A3 Page Map](kickoff/a3-page-map.md)。
+
+| 子项 | 状态 |
+| --- | --- |
+| DOMSnapshot + Accessibility | 完成：一次快照出候选（∪ 脚本补足），逐候选取 AX 祖先链解析目标 |
+| frame / 同源 iframe | 完成：快照的多份 document 全部收录，条目带 `frameId` |
+| OOPIF（跨站点 iframe） | 完成：子 target 单独取快照，坐标经 `getFrameOwner` + `getContentQuads` 逐层换算 |
+| Coordinate Plane | 完成：子帧条目同时给帧内 `rect` 与顶层 `topRect`（**自校验通过才输出**） |
+| 遮挡判定 | 完成：按绘制次序判完全覆盖；默认仅在页面已滚动时开启 |
+| Shadow DOM | **未做** |
+| `DurableTargetSpec` / 统一校验入口 | **未做**（A3 的地址模型部分） |
+| 三类 fixture | 部分：有 iframe/OOPIF/遮挡 fixture；**Canvas/Flash 未做** |
+| 接入产品 | **未做**：目前只挂在调试钩子 `__baoObservePageMap` 上，没有正式调用方 |
 
 ### A4：确定性自动化
 
