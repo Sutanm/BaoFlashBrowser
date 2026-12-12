@@ -75,11 +75,13 @@ describe('页面动作的自描述', () => {
     }
   })
 
-  it('targetKind 与动作语义一致：click/type 需要目标，key/scroll 不需要', () => {
+  it('targetKind 与动作语义一致：click/type 吃短引用，key/scroll 吃标签', () => {
     expect(describeAction('page.click')?.targetKind).toBe('target-ref')
     expect(describeAction('page.type')?.targetKind).toBe('target-ref')
-    expect(describeAction('page.key')?.targetKind).toBe('none')
-    expect(describeAction('page.scroll')?.targetKind).toBe('none')
+    // key/scroll 作用于页面但不针对元素：目标是**标签**，不是「没有目标」。
+    // 登记成 none 会让分发器拿不到 tabId，直接 unknown-tab（实测踩过）。
+    expect(describeAction('page.key')?.targetKind).toBe('browser')
+    expect(describeAction('page.scroll')?.targetKind).toBe('browser')
   })
 
   it('写类动作标了 write 危险等级', () => {
@@ -128,3 +130,4 @@ describe('失败码不得成为摆设', () => {
     }
   })
 })
+

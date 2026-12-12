@@ -58,6 +58,18 @@ export type ActionInputEvent = MouseActionEvent | WheelActionEvent | KeyActionEv
 
 /** 发输入事件的最小面（`WebContents` 的子集）。 */
 export interface ActionInputSink {
+  /**
+   * 编辑命令：**优先于模拟键击**。
+   *
+   * 为什么：Ctrl+A / Backspace 走的是**键盘路径**，会经过输入法；用户正在组合拼音时，
+   * 那一串键会打断甚至吞掉未提交的音节（外部实例见 orca #44331）。
+   * `selectAll` / `delete` / `insertText` 是编辑命令，作用于 DOM 选区，不经键路。
+   */
+  /** `insertText` 需要文档持有焦点；否则会静默 no-op（外部实例：orca #44331 同源问题）。 */
+  focus?(): void
+  insertText?(text: string): void | Promise<void>
+  selectAll?(): void
+  delete?(): void
   sendInputEvent(event: ActionInputEvent): void
   /** 页面缩放；缺省 1。 */
   getZoomFactor?(): number
@@ -69,6 +81,7 @@ interface AxProperty {
 }
 
 interface AxNode {
+  role?: { value?: string }
   backendDOMNodeId?: number
   ignored?: boolean
   properties?: AxProperty[]
@@ -243,7 +256,17 @@ export function createActionWorld(deps: {
 
     const disabled = propertyBoolean(self, 'disabled') === true
     // `readonly` 也算不可编辑：能聚焦但改了没用。
-    const editable = propertyBoolean(self, 'editable') === true && propertyBoolean(self, 'readonly') !== true
+    /*
+     * `editable` 判定不能只看布尔值：AX 里文本输入框的 `editable` 属性值是**空字符串**，
+     * `propertyBoolean` 会读成 undefined，于是普通文本框被误判成"不可编辑"
+     * ——实测踩过：`page.type` 直接报 not-editable，而元素完全正常。
+     * 正确判据：属性**存在**即视为可编辑，再用 `readonly` 排除只读。
+     */
+    const readonly = propertyBoolean(self, 'readonly') === true
+    const hasEditableProp = (self.properties ?? []).some((property) => property.name === 'editable')
+    const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton'])
+    const roleEditable = EDITABLE_ROLES.has(self.role?.value ?? '')
+    const editable = !readonly && (hasEditableProp || roleEditable)
 
     return {
       rect,
@@ -266,6 +289,23 @@ export function createActionWorld(deps: {
   })
 
   return {
+    /**
+     * 用 `DOM.focus` 显式聚焦目标节点。
+     *
+     * 为什么不能依赖"先点一下"：点击可能落在 padding/border 上，或页面自己的
+     * focus 逻辑把焦点夺走，于是 `insertText` 静默写进了 body。实测过这个坑。
+     */
+    async focus(targetId) {
+      const backendNodeId = Number(targetId)
+      if (!Number.isFinite(backendNodeId)) return false
+      try {
+        await port.withDomain('DOM', () => port.send('DOM.focus', { backendNodeId }))
+        return true
+      } catch {
+        sink.focus?.()
+        return false
+      }
+    },
     probe,
     now,
     async click(point, options) {
@@ -277,12 +317,30 @@ export function createActionWorld(deps: {
       }
     },
     async type(text, options) {
-      // 清空走一次全选 + 删除，避免依赖 DOM 操作（动作层不碰页面 DOM）。
+      /*
+       * 清空与输入都优先走**编辑命令**：
+       * - `selectAll` + `delete` 作用于 DOM 选区，不经输入法键路；
+       * - `insertText` 能一次写入任意文本（含中文），不必逐字发 `char`。
+       * 两者都不可用时才退回模拟键击，并在注释里说明这是降级路径。
+       */
+      // 先拿 frame 焦点再动编辑命令：没有 document.hasFocus() 时 selectAll/insertText 会静默无效。
+      sink.focus?.()
       if (options.clear) {
-        sink.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: ['control'] })
-        sink.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: ['control'] })
-        sink.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
-        sink.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+        if (sink.selectAll && sink.delete) {
+          sink.selectAll()
+          sink.delete()
+        } else {
+          // 降级：模拟 Ctrl+A + Backspace（会经过输入法，仅在无编辑命令时使用）
+          sink.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: ['control'] })
+          sink.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: ['control'] })
+          sink.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
+          sink.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+        }
+      }
+      // 先确保文档有焦点，否则 insertText 会静默无效。
+      if (sink.insertText) {
+        await sink.insertText(text)
+        return
       }
       for (const char of text) {
         sink.sendInputEvent({ type: 'char', keyCode: char })
@@ -297,13 +355,38 @@ export function createActionWorld(deps: {
         .map((part) => part.toLowerCase())
         .filter((part): part is KeyModifier => (allowed as readonly string[]).includes(part))
       sink.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+      /*
+       * 可打印字符要补一个 `char` 事件：keyDown 只表示"按下了这个键"，
+       * 真正插入字符靠 char（浏览器里 keypress 的等价物）。
+       * 组合键（有修饰键）不发 char —— Ctrl+A 之类不该产生字符。
+       */
+      if (modifiers.length === 0 && keyCode.length === 1) {
+        sink.sendInputEvent({ type: 'char', keyCode })
+      }
       sink.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
     },
-    async scroll(deltaX, deltaY) {
+    async scroll(point, deltaX, deltaY) {
+      /*
+       * 滚轮事件的坐标决定"滚谁"：给 (0,0) 只会滚到页面左上角所在的容器，
+       * 滚动容器或子帧里的目标就滚不动。所以优先用目标中心，CDP 不可用时退回视口中心。
+       */
+      let center = point
+      if (!center) {
+        try {
+          const metrics = await port.withDomain('Page', () =>
+            port.send<{ layoutViewport?: { clientWidth?: number; clientHeight?: number } }>('Page.getLayoutMetrics'))
+          const width = metrics.layoutViewport?.clientWidth ?? 0
+          const height = metrics.layoutViewport?.clientHeight ?? 0
+          if (width > 0 && height > 0) center = { x: Math.round(width / 2), y: Math.round(height / 2) }
+        } catch {
+          center = undefined
+        }
+      }
+      const dip = center ? toDip(center) : { x: 0, y: 0 }
       sink.sendInputEvent({
         type: 'mouseWheel',
-        x: 0,
-        y: 0,
+        x: dip.x,
+        y: dip.y,
         deltaX: Math.round(deltaX),
         deltaY: Math.round(deltaY),
         canScroll: true

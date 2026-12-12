@@ -31,7 +31,9 @@ export interface ActionWorld {
   click(point: { x: number; y: number }, options: { button: 'left' | 'right' | 'middle'; clickCount: number }): Promise<void>
   type(text: string, options: { clear: boolean }): Promise<void>
   key(keys: string): Promise<void>
-  scroll(deltaX: number, deltaY: number): Promise<void>
+  scroll(point: { x: number; y: number } | undefined, deltaX: number, deltaY: number): Promise<void>
+  /** 聚焦目标节点（page.type 用）。返回是否成功；失败时实现方会自己降级。 */
+  focus?(targetId: string): Promise<boolean>
   now(): number
 }
 
@@ -133,6 +135,15 @@ export async function runPageAction(
       break
     }
     case 'page.type': {
+      /*
+       * 先真点一下目标再输入。
+       *
+       * 实测：只做 `DOM.focus` 时节点确实成了 `activeElement`，但编辑命令
+       * （`selectAll` / `insertText`）仍静默无效——它们要的是**frame 级编辑焦点**，
+       * 这只能靠一次真实点击拿到。Playwright 的 `fill` 也这么做。
+       */
+      await world.click(point, { button: 'left', clickCount: 1 })
+      if (options.targetId !== undefined) await world.focus?.(options.targetId)
       const text = typeof params.text === 'string' ? params.text : ''
       const clear = params.clear !== false
       await world.type(text, { clear })
@@ -143,7 +154,7 @@ export async function runPageAction(
       break
     }
     case 'page.scroll': {
-      await world.scroll(Number(params.deltaX ?? 0), Number(params.deltaY ?? 0))
+      await world.scroll(point, Number(params.deltaX ?? 0), Number(params.deltaY ?? 0))
       break
     }
   }
@@ -172,7 +183,7 @@ async function runWithoutTarget(
       break
     }
     case 'page.scroll': {
-      await world.scroll(Number(params.deltaX ?? 0), Number(params.deltaY ?? 0))
+      await world.scroll(undefined, Number(params.deltaX ?? 0), Number(params.deltaY ?? 0))
       break
     }
     default:
@@ -186,5 +197,8 @@ async function runWithoutTarget(
     passedChecks: []
   }
 }
+
+
+
 
 

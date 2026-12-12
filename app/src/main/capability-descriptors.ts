@@ -67,7 +67,7 @@ export interface ActionDescriptor {
    * 目标从哪来。'target-ref' 表示目标在 invocation.target 上（由统一校验入口校验），
    * **不是** inputSchema 的一个参数——否则 UI 会以为它可以随便填。
    */
-  targetKind: 'target-ref' | 'none'
+  targetKind: 'target-ref' | 'browser' | 'none'
   /** 回执里会出现的字段名。 */
   receipt: string[]
   failures: { code: ActionFailureCode; text: string; retriable: boolean }[]
@@ -142,7 +142,7 @@ export function describeActions(): ActionDescriptor[] {
           },
         }
       },
-      targetKind: 'none',
+      targetKind: 'browser',
       advanced: [],
       receipt: ['keyCount', ...BASE_RECEIPT],
       failures: failures(['not-found', 'not-visible', 'not-enabled', 'address-stale']),
@@ -160,7 +160,7 @@ export function describeActions(): ActionDescriptor[] {
           deltaX: { type: 'number', minimum: -100000, maximum: 100000, default: 0 },
         }
       },
-      targetKind: 'none',
+      targetKind: 'browser',
       advanced: ['deltaX'],
       receipt: ['scrolledX', 'scrolledY', ...BASE_RECEIPT],
       failures: failures(['not-found', 'not-visible', 'address-stale']),
@@ -174,6 +174,7 @@ export function describeActions(): ActionDescriptor[] {
 export function describeAction(name: string): ActionDescriptor | undefined {
   return describeActions().find((action) => action.name === name)
 }
+
 
 
 

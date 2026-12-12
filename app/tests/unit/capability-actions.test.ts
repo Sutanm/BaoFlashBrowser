@@ -142,7 +142,8 @@ describe('执行器', () => {
   it('page.type 可编辑时输入', async () => {
     const { world, calls } = fakeWorld({ probe: { ...good, editable: true } })
     const receipt = await runPageAction('page.type', { text: 'hi' }, world, { targetId: '42' })
-    expect(calls).toEqual(['type'])
+    // 先点一下目标再输入：编辑命令需要 frame 级编辑焦点，只能靠真实点击拿到。
+    expect(calls).toEqual(['click', 'type'])
     expect(receipt.effective).toBe(true)
   })
 
@@ -174,3 +175,5 @@ describe('执行器', () => {
     expect(receipt.failure?.code).toBe('address-stale')
   })
 })
+
+

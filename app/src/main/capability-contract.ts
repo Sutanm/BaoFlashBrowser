@@ -115,8 +115,10 @@ const POLICIES: Record<CapabilityActionName, ActionPolicy> = {
   // 页面动作：click/type 吃短引用；key/scroll 不需要目标（作用于焦点 / 视口）。
   'page.click': { target: 'target-ref', actors: ALL_ACTORS },
   'page.type': { target: 'target-ref', actors: ALL_ACTORS },
-  'page.key': { target: 'none', actors: ALL_ACTORS },
-  'page.scroll': { target: 'none', actors: ALL_ACTORS },
+  // key/scroll 作用于页面但不针对元素：目标必须是**标签**，不是「没有目标」。
+  // 登记成 'none' 会让分发器拿不到 tabId，直接报 unknown-tab（实测踩过）。
+  'page.key': { target: 'browser', actors: ALL_ACTORS },
+  'page.scroll': { target: 'browser', actors: ALL_ACTORS },
   'tab.keepAwake': { target: 'browser', actors: ALL_ACTORS },
   'tab.zoom': { target: 'browser', actors: ALL_ACTORS },
   'tab.tearoff': { target: 'browser', actors: ['human-ui'] },

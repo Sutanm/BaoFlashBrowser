@@ -42,6 +42,8 @@ const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; 
   // 注意：**不放行 DOM.requestNode** —— H24 之后观察链路走命中测试 + AX 祖先链，
   // 不再需要 objectId，它已无合法生产者（H31）；留着只会成为重开 Runtime.* 的口子。
   ['DOM.getFrameOwner', { methodClass: 'observe', domain: 'DOM' }],
+  // 聚焦指定节点：page.type 用它保证输入落到目标上，而不是依赖调用方先点一下。
+  ['DOM.focus', { methodClass: 'observe', domain: 'DOM' }],
   // 取 iframe 元素在父帧里的权威几何：子帧坐标换到顶层要用它（R2：每层取权威值，不累加自算）
   // DOMSnapshot 不需要 enable，故不带 domain；但它已移出在线观察路径（H20）
   ['DOMSnapshot.captureSnapshot', { methodClass: 'observe' }],
@@ -115,6 +117,7 @@ export function classifyMethod(method: string): Classification {
 export function allowedMethods(): string[] {
   return [...ALLOWED.keys()].sort()
 }
+
 
 
 

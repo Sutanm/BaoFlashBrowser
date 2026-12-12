@@ -188,6 +188,26 @@ test('A4 页面动作：观察、点击、回执与失败可分辨', async (t) =
     }, tab.viewId)
     return text === '子帧已点击'
   }, { message: 'iframe 里的按钮文本应当变成「子帧已点击」' })
+
+  /* ---------- ⑧ type 走编辑命令 + 显式聚焦：中文能一次写入 ---------- */
+  const fieldEntry = observed.map.entries.find((item) => item.role === 'textbox')
+  if (fieldEntry) {
+    const fieldRef = observed.refs[observed.map.entries.indexOf(fieldEntry)]
+    const typed = await app.evaluate(async (_electron, payload) => {
+      const result = await globalThis.__baoPageAction({
+        context: { actor: 'agent', profileId: 'shared' },
+        target: payload.ref,
+        action: { name: 'page.type', text: '中文输入测试' }
+      })
+      return result.ok ? { receipt: result.receipt } : { error: result.code }
+    }, { ref: fieldRef })
+    assert.ok(typed.receipt, '输入不该被拒：' + JSON.stringify(typed.error))
+    assert.equal(typed.receipt.effective, true, '输入应当生效：' + JSON.stringify(typed.receipt))
+    const value = await app.evaluate(({ webContents }, viewId) => {
+      return webContents.fromId(viewId).executeJavaScript('document.getElementById("field").value')
+    }, tab.viewId)
+    assert.equal(value, '中文输入测试', ' 中文应当被完整写入，实际=' + JSON.stringify(value))
+  }
 })
 
 
