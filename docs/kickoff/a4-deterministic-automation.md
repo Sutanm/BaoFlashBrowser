@@ -587,3 +587,64 @@ Playwright 的 `fill` 也是这么做的。现在 `page.type` 会先点一下再
 
 > 判断依据：子会话单步成功、端到端失败，两者之间只多了"路由选择"这一层，
 > 所以最可疑的是路由键（`frameId` ↔ `targetId`）在时间上不一致。
+
+### 10.10 OOPIF 卡点的调研（2026-12-12，先调研未改代码）
+
+#### 一、否掉了一个假设：路由键没问题
+
+本地实测 `app/.tmp/a3-real/oopif-route-keys.cjs`：
+
+| 检查 | 结果 |
+| --- | --- |
+| 观察写进 `TargetRef.frameId` | `591D0CBE…` |
+| 动作时 `children()` 的 `targetId` | `591D0CBE…` → **一致** |
+| 主 session `Page.getFrameTree` 的子帧列表 | **空** |
+
+所以"frameId 在观察与动作之间变了"**不成立**（§10.9 的怀疑作废）。
+
+#### 二、`Page.getFrameTree` 不列 OOPIF，是协议行为不是 bug
+
+外部证据一致：
+
+- [browser-use `session.py`](https://github.com/browser-use/browser-use/blob/85ddbfed/browser_use/browser/session.py#10)：
+  对每个会话单独取 `Page.getFrameTree`，并给帧记 `frameTargetId`（"能访问这个帧的 target"），
+  OOPIF 的 `frame.parentId` 指向**另一个 target** 里的父帧；
+- [hyperagent CDP 深潜](https://github.com/hyperbrowserai/hyperagent/blob/a7ec1f45e2f7b99ea505218b0516d156da7597b5/docs/cdp-overview.md)：
+  `getFrameTree` 只覆盖加载时存在的帧（含同源 iframe），**OOPIF 要靠 `Target.setAutoAttach` 发现**，
+  `backendNodeId` 用 `DOM.getFrameOwner(frameId)` 取，session **独立**；
+- [Playwright 报错说明](https://errors.standardbeagle.com/microsoft/playwright/this-frame-does-not-have-a-separate-cdp-session-i/)：
+  OOPIF 有自己的 target/session，同进程帧共用父会话。
+
+⇒ 我们的做法（`children()` 发现 OOPIF、按 targetId 路由）**方向与业界一致**。
+
+#### 三、新的首要嫌疑：父会话上的 `DOM.getFrameOwner`
+
+按 §10.9 的实现顺序，OOPIF 分支里**唯一还在主会话上做的调用**是：
+
+```ts
+port.withDomain('DOM', () => port.send('DOM.getFrameOwner', { frameId }))   // 取 iframe 元素的几何
+```
+
+而子会话上的 AX 与 quads **已被单独证实可用**。所以最可能失败的就是这一步：
+跨进程帧的 owner 节点虽然在父文档里，但父会话的 DOM 代理未必认这个 `frameId`
+（Chromium 侧 frame ownership 校验很严，见
+[chromium-bidi 的 frame ownership 校验提交](https://chromium.googlesource.com/chromium/src/+/a708acf0d9371becda4f00bff8ac0f3480cc0356)）。
+
+#### 四、另一个可选路径（不依赖 `getFrameOwner`）
+
+父帧里 `<iframe>` 元素的几何**已经可以从主快照拿到**——A3 的观察本来就为每个 OOPIF 记录了
+`topRect`（带自校验）。动作层可以：
+
+1. 先用观察记录里的 `topRect` 作候选偏移（零额外 RPC）；
+2. 用一次 `getNodeForLocation`（顶层坐标）验证该点确实落在**该 iframe 元素**上；
+3. 验证通过才用它，否则报 `frame-unsupported`。
+
+这条路把"取 owner 几何"换成"用已验证过的旧几何 + 一次校验"，与 A3 `topRect` 的自校验思路一致。
+
+#### 五、下一步（调研结论）
+
+| 顺序 | 动作 | 成本 |
+| --- | --- | --- |
+| 1 | 给 `ActionabilityInput` 加 `frameFailure?: string`，把 AX 失败 / `!self` / owner 几何失败分开带出 | 小 |
+| 2 | 若确认是 `getFrameOwner` 失败 → 改走"观察时的 `topRect` + 命中校验" | 中 |
+| 3 | 键盘另议：OOPIF 键盘输入在业界仍是难题（见 §11.2 的 Claude issue） | 大 |
