@@ -225,3 +225,48 @@ describe('OOPIF 键盘输入的护栏', () => {
     expect(receipt.effective).toBe(true)
   })
 })
+
+describe('效果验证（no-effect）', () => {
+  /**
+   * 这条是被真实失败逼出来的：OOPIF 那次 `effective: true` 但文本没进去（§10.13）。
+   * 对文本输入框，"输完值没变"就是没生效的硬证据。
+   */
+  function worldWithValues(before: string | undefined, after: string | undefined, calls: string[]) {
+    let reads = 0
+    const world: ActionWorld = {
+      probe: async () => {
+        reads += 1
+        const value = reads === 1 ? before : after
+        return { rect: [0, 0, 10, 10] as const, receivesEvents: true, editable: true, ...(value === undefined ? {} : { value }) }
+      },
+      click: async () => { calls.push('click') },
+      type: async () => { calls.push('type') },
+      key: async () => { calls.push('key') },
+      scroll: async () => { calls.push('scroll') },
+      now: () => 1000
+    }
+    return world
+  }
+
+  it('值没变 ⇒ 判 no-effect（不可重试）', async () => {
+    const calls: string[] = []
+    const receipt = await runPageAction('page.type', { text: 'hello' }, worldWithValues('', '', calls), { targetId: '1' })
+    expect(calls).toContain('type')
+    expect(receipt.effective).toBe(false)
+    expect(receipt.failure?.code).toBe('no-effect')
+    expect(receipt.failure?.retriable).toBe(false)
+  })
+
+  it('值变了 ⇒ 正常生效', async () => {
+    const calls: string[] = []
+    const receipt = await runPageAction('page.type', { text: 'hello' }, worldWithValues('', 'hello', calls), { targetId: '1' })
+    expect(receipt.effective).toBe(true)
+    expect(receipt.failure).toBeUndefined()
+  })
+
+  it('读不到 value 时不判 no-effect（看不见 ≠ 没生效）', async () => {
+    const calls: string[] = []
+    const receipt = await runPageAction('page.type', { text: 'hello' }, worldWithValues(undefined, undefined, calls), { targetId: '1' })
+    expect(receipt.effective).toBe(true)
+  })
+})

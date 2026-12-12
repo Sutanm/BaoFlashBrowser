@@ -124,10 +124,12 @@ describe('失败码不得成为摆设', () => {
    * `no-effect`（点了但页面没反应）需要"比较动作前后状态"才能判，
    * 属第二刀与 `assert` 一起做。在此之前**不该声明**——否则调用方会以为这个码会出现。
    */
-  it('no-effect 尚未实现，描述符里不得声明', () => {
-    for (const action of describeActions()) {
-      expect(action.failures.map((f) => f.code), `${action.name} 声明了未实现的 no-effect`).not.toContain('no-effect')
-    }
-  })
+    it('no-effect 只在 page.type 上声明（它现在真的有实现）', () => {
+      expect(describeAction('page.type')?.failures.map((f) => f.code)).toContain('no-effect')
+      // 其它动作还没有效果验证，就不该声明——声明了等于骗调用方
+      for (const name of ['page.click', 'page.key', 'page.scroll'] as const) {
+        expect(describeAction(name)?.failures.map((f) => f.code), name).not.toContain('no-effect')
+      }
+    })
 })
 

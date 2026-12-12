@@ -123,7 +123,7 @@ export function describeActions(): ActionDescriptor[] {
       targetKind: 'target-ref',
       advanced: ['force', 'clear'],
       receipt: ['hitTarget', 'typedLength', ...BASE_RECEIPT],
-      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'not-editable', 'address-stale', 'frame-unsupported']),
+      failures: failures(['not-found', 'not-visible', 'not-stable', 'not-receiving', 'not-enabled', 'not-editable', 'no-effect', 'address-stale', 'frame-unsupported']),
       danger: 'write',
       confirm: false
     },
@@ -174,6 +174,7 @@ export function describeActions(): ActionDescriptor[] {
 export function describeAction(name: string): ActionDescriptor | undefined {
   return describeActions().find((action) => action.name === name)
 }
+
 
 
 

@@ -140,6 +140,13 @@ export async function runPageAction(
     }
     case 'page.type': {
       /*
+       * **效果验证**：记下输入前的 AX value，输完再读一次。
+       *
+       * 为什么必须做：OOPIF 那次 `effective: true` 但文本根本没进去（§10.13）。
+       * 对文本输入框来说，"值没变"就是"没生效"的硬证据。
+       */
+      const valueBefore = state.value
+      /*
        * **OOPIF 的键盘输入不能走这里。**
        *
        * 实测与外部对照（orca #29000）：
@@ -166,6 +173,20 @@ export async function runPageAction(
       const text = typeof params.text === 'string' ? params.text : ''
       const clear = params.clear !== false
       await world.type(text, { clear })
+      // 回读：等一小段让页面处理输入，再比一次 value。
+      let valueAfter: string | undefined
+      if (options.targetId !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        const recheck = await world.probe(options.targetId, options.frameId)
+        valueAfter = recheck?.value
+      }
+      /*
+       * 只有**两次都读到了值**才敢判 no-effect：
+       * 读不到（比如 AX 不提供 value）时不能把"看不见"当成"没生效"。
+       */
+      if (valueBefore !== undefined && valueAfter !== undefined && text.length > 0 && valueBefore === valueAfter) {
+        return failed('no-effect', startedAt, world.now(), checks.skipped, checks.passed)
+      }
       break
     }
     case 'page.key': {

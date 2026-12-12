@@ -70,6 +70,9 @@ export interface ActionabilityInput {
    * （orca #29000 的对照表）。所以 `page.type` 必须在动手前知道这件事。
    */
   oopif?: boolean
+  /** AX 的 value（文本输入框的内容）。page.type 用它做**效果验证**：
+   *  输完再读一次，值没变就是没生效——这正是 OOPIF 那次没能发现的失败。 */
+  value?: string
   /**
    * 明确跳过的检查（不是"通过"，是"做不到"）。
    *
@@ -153,4 +156,5 @@ function passes(check: ActionabilityCheck, input: ActionabilityInput): boolean {
       return input.receivesEvents === true
   }
 }
+
 

@@ -90,6 +90,8 @@ interface AxProperty {
 }
 
 interface AxNode {
+  /** AX 的 value（文本输入框内容、下拉选中值等）。 */
+  value?: { value?: unknown }
   role?: { value?: string }
   backendDOMNodeId?: number
   ignored?: boolean
@@ -365,6 +367,7 @@ export function createActionWorld(deps: {
       editable,
       inert: inertFromAxChain(chain),
       ...(oopif ? { oopif: true } : {}),
+      ...(typeof self.value?.value === 'string' ? { value: self.value.value } : {}),
       // OOPIF 的遮挡判定做不到：如实跳过，回执里看得见。
       ...(oopif ? { skipChecks: ['receives-events'] as const } : {})
     }
@@ -481,6 +484,7 @@ export function createActionWorld(deps: {
     }
   }
 }
+
 
 
 
