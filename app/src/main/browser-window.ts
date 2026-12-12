@@ -55,7 +55,8 @@ import { isTabGroupColor, tabGroupName } from '../shared/tab-groups'
 import type { TabGroup } from '../shared/tab-groups'
 import { nextZoomLevel, zoomLevelOfFactor } from '../shared/zoom'
 import type { ZoomDirection } from '../shared/zoom'
-import { captureTabPage, controllers, observeTabPageMap, openTabCdpSession, readTabFrameTree, refreshAllWindows } from './browser-window/controllers'
+import { captureTabPage, controllers, invalidatePageObservations, invokePageObservation, observeTabPageMap, openTabCdpSession, readTabFrameTree, refreshAllWindows, validateObservedTarget } from './browser-window/controllers'
+import { CdpHubError } from './cdp-hub'
 import { createEngineSwitch } from './browser-window/engine-switch'
 import { createWindowFavicons, faviconForUrl, faviconProjection } from './browser-window/favicons'
 import { currentTheme, fail, nextNoticeId, safe } from './browser-window/helpers'
@@ -63,7 +64,7 @@ import { bookmarkUpdateFailure, createInternalUi, expandedProjection } from './b
 import { recordClosedSessionWindow, releaseSessionHold, scheduleSessionSave, sessionIsQuitting, setSessionRestorePending } from './browser-window/session'
 import { authorizeShellCommand, toCapabilityInvocation, uiContext } from './browser-window/shell-commands'
 import { createTabTransfer, injectAdoptFault } from './browser-window/tearoff'
-import type { BrowserWindowOptions, Tab, WindowController } from './browser-window/types'
+import type { BrowserWindowOptions, Tab, WindowCapabilityResult, WindowController } from './browser-window/types'
 
 export { registerBrowserIpc } from './browser-window/ipc'
 export { clearStoredSession, flushSession, holdSession, sessionRestorePending } from './browser-window/session'
@@ -1234,8 +1235,15 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     contents.on('did-start-navigation', (details) => {
       // 任何主帧导航（含重定向、fragment、pushState）都推进版本：引擎切换准备期间旧页仍可
       // 交互，提交前必须能发现"用户已经导航过"，否则会把他的新页面换回快照里的旧地址。
-      if (!live() || !details.isMainFrame) return
+      if (!live()) return
+      if (!details.isMainFrame) {
+        invalidatePageObservations(tab.id, contents)
+        return
+      }
       advanceNavigation(tab)
+    })
+    contents.on('did-frame-navigate', (_event, _url, _status, _text, isMainFrame) => {
+      if (!isMainFrame && live()) invalidatePageObservations(tab.id, contents)
     })
     contents.on('did-navigate', (_event, url) => {
       if (!live()) return
@@ -3125,6 +3133,7 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
 
   const controller: WindowController = {
     window,
+    runCapability,
     resolveCdpPage(tabId) {
       const tab = tabs.find((entry) => entry.id === tabId)
       if (tab?.host !== controller || tab.internal) return undefined
@@ -3328,7 +3337,8 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
    * 接上。UI 不再直接改状态，而是走这里——这就是架构 §5 规则 6「人类与自动化共用同一条执行
    * 路径」的落点。
    */
-  async function runCapability(invocation: CapabilityInvocation): Promise<BrowserResult> {
+  async function runCapability(invocation: CapabilityInvocation): Promise<WindowCapabilityResult> {
+    if (closing) return fail('window-closed')
     const world = await capabilityWorld(invocation)
     const decision = validateCapabilityCall(invocation, world)
     capabilityCalls.append(invocation, decision)
@@ -3342,6 +3352,17 @@ export async function createBrowserWindow(options: BrowserWindowOptions): Promis
     // 分发一律**幂等**：能力动作携带的是"要变成什么"（value / index），不是"翻转一下"。
     // UI 与自动化共用这条路径时，翻转语义在重试下会变成两次翻转。
     switch (invocation.action.name) {
+      case 'page.observe': {
+        try {
+          const observation = await observeTabPageMap(tab.id, {
+            ...invocation.action, producedBy: invocation.context.actor
+          }, world.tab(tab.id))
+          return { ok: true, state: state(), observation }
+        } catch (error) {
+          if (!(error instanceof CdpHubError)) throw error
+          return { ok: false, code: 'capability-denied', message: `页面观察失败（${error.code}）` }
+        }
+      }
       case 'tab.activate':
         select(tab)
         return { ok: true, state: state() }
@@ -4100,7 +4121,8 @@ if (!app.isPackaged) {
   globals.__baoReadTabFrameTree = readTabFrameTree
   globals.__baoCaptureTabPage = captureTabPage
   /** A3：在真页面上跑一次完整观察，产出 Page Map（端到端验证用）。 */
-  globals.__baoObservePageMap = observeTabPageMap
+  globals.__baoObservePageMap = invokePageObservation
+  globals.__baoValidateObservedTarget = validateObservedTarget
   /**
    * 拖动期跟随会话（拖出 / 实时拖出共用）。没有会话时为 `null`。
    *

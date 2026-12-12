@@ -14,6 +14,10 @@ import type { BrowserHint } from '../../shared/browser'
 import type { PasswordCaptureService } from '../password-capture'
 import type { PasswordSavePromptService } from '../password-save-prompt'
 import type { FillScheduler } from '../password-fill'
+import type { CapabilityInvocation } from '../../shared/capability'
+import type { PageObservation } from './controllers'
+
+export type WindowCapabilityResult = BrowserResult & { observation?: PageObservation }
 
 /**
  * 一次两阶段引擎切换的候选状态。
@@ -255,6 +259,7 @@ export interface WindowController extends TabHost {
   refreshBookmarks(): void
   /** Resolve only the committed external page view owned by this window. */
   resolveCdpPage(tabId: number): WebContents | undefined
+  runCapability(invocation: CapabilityInvocation): Promise<WindowCapabilityResult>
   /**
    * 冒烟诊断：每个标签的**实际**视图、绑定代际与未提交候选。
    *

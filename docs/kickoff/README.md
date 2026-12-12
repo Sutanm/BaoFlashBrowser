@@ -11,7 +11,7 @@
 | M0 · 可复现的运行时 | [`m0-reproducible-runtime.md`](m0-reproducible-runtime.md) | 已通过（无独立建档，依据见该文件） |
 | M1 · 浏览器薄切片 | [`m1-browser-slice.md`](m1-browser-slice.md) | **已验收**（2026-11-23） |
 | M2 · 测试版 | [`m2-beta.md`](m2-beta.md) | **本机功能验收完成，内部工程验收待独立复建与依赖校验** |
-| M3 · 专项能力 | [`m3-specialized-capabilities.md`](m3-specialized-capabilities.md) | **A2 CDP Hub 已验收（2026-12-08）、Userscript（脚本）平台已验收（2026-12-10）；下一项 A3 Page Map 待立项，M3 待整体验收** |
+| M3 · 专项能力 | [`m3-specialized-capabilities.md`](m3-specialized-capabilities.md) | **A2 CDP Hub 已验收（2026-12-08），Userscript（脚本）平台已验收（2026-12-10），A3 Page Map 已立项（2026-12-11）。A3 与 M3 待整体验收。** |
 
 各阶段以验收记录中的范围、提交标识和证据为准。M2 本机功能验收通过且 A1 达到退出条件后，可先立项 M3 的 A2。M2 剩余的独立复建与依赖校验须在 M3 整体验收前完成。可信签名、签名公开包验收和对外发布评审归入项目开发完成后的正式发布阶段。
 
@@ -24,9 +24,7 @@
 
 A0–A6 不是新的里程碑编号，不能用“A1 完成”替代“M2 验收”。
 
-M3 内已验收 A2 与 Userscript 平台。下一项 **A3 Page Map 与坐标已立项（2026-12-11，未验收）**：
-合同见 [`a3-page-map.md`](a3-page-map.md)，实测依据见
-[技术评估报告](../reports/2026-12-11-a3-page-map-assessment.md)（含可交互演示）。
+A3 Page Map 与坐标已立项，`page.observe` 已接入主进程能力层。整体验收状态与范围见 [A3 观察链路验收记录](../reports/2026-12-12-a3-acceptance.md)；合同见 [A3 Page Map](a3-page-map.md)，实测与演示见 [技术评估报告](../reports/2026-12-11-a3-page-map-assessment.md)。
 
 ## 与环境相关的文档
 

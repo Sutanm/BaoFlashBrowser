@@ -3,8 +3,8 @@ import type { BrowserWindow, Event, Extension, IpcMainEvent, IpcMainInvokeEvent,
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { ExtensionActionState, ExtensionChange, ExtensionStatus } from '../shared/extensions'
 import {
@@ -96,7 +96,7 @@ export function extensionStatus(): ExtensionStatus {
   return status
 }
 
-async function install(): Promise<boolean> {
+async function install(recoverManifest = false): Promise<boolean> {
   const archive = join(app.getAppPath(), 'vendor', 'violentmonkey', 'Violentmonkey-mv3-v2.50.0.zip')
   const file = await stat(archive)
   if (!file.isFile() || file.size !== releaseSize) return false
@@ -115,7 +115,11 @@ async function install(): Promise<boolean> {
     // 哈希校验的是**内置官方 ZIP**（`releaseHash`）；适配发生在解包后的暂存目录，
     // 因此官方原件与它的 SHA-256 都不受影响。
     await adaptInstalledManifest(unpacked)
-    await rename(unpacked, installed)
+    if (recoverManifest) {
+      await rename(join(unpacked, 'manifest.json'), join(installed, 'manifest.json'))
+    } else {
+      await rename(unpacked, installed)
+    }
   } finally {
     await rm(staging, { recursive: true, force: true })
   }
@@ -130,25 +134,31 @@ async function install(): Promise<boolean> {
  * `crx_file::id_util` 对 unpacked 扩展用路径生成），所以就地改写不会改变 ID——
  * 用户脚本与 GM 数据都挂在同一个 ID 下（`probe-extension-id-stability.cjs` 实测）。
  *
- * 返回是否真的写盘；清单缺失或不可解析时**不阻断安装**：让后续 `loadExtension()`
- * 用它自己的错误报告失败，比在这里吞掉更好诊断。
+ * 清单先写到同卷的暂存目录并同步到磁盘，再原子替换。
  */
-async function adaptInstalledManifest(directory: string): Promise<boolean> {
+async function adaptInstalledManifest(directory: string): Promise<void> {
   const file = join(directory, 'manifest.json')
-  let manifest: unknown
-  try {
-    manifest = JSON.parse(await readFile(file, 'utf8'))
-  } catch (error) {
-    console.warn('[extensions] Violentmonkey 清单不可读，跳过权限适配。', error)
-    return false
-  }
-  if (!isPlainObject(manifest)) return false
+  const manifest: unknown = JSON.parse(await readFile(file, 'utf8'))
+  if (!isPlainObject(manifest) || manifest.manifest_version !== 3 || typeof manifest.version !== 'string' ||
+      typeof manifest.name !== 'string') throw new SyntaxError('Invalid Violentmonkey manifest')
   const removed = unadaptedPermissions(manifest)
-  if (removed.length === 0) return false
+  if (removed.length === 0) return
   const { manifest: adapted } = adaptExtensionManifest(manifest)
-  await writeFile(file, serializeManifest(adapted), 'utf8')
+  const staging = await mkdtemp(join(dirname(directory), 'violentmonkey-manifest-'))
+  try {
+    const next = join(staging, 'manifest.json')
+    const handle = await open(next, 'wx')
+    try {
+      await handle.writeFile(serializeManifest(adapted), 'utf8')
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(next, file)
+  } finally {
+    await rm(staging, { recursive: true, force: true })
+  }
   console.info(`[extensions] Violentmonkey 清单已适配：移除未实现的权限 ${removed.join(', ')}`)
-  return true
 }
 
 /**
@@ -160,19 +170,21 @@ async function adaptInstalledManifest(directory: string): Promise<boolean> {
  */
 async function migrateInstalled(): Promise<void> {
   const { installed } = storage()
-  if (!existsSync(join(installed, 'manifest.json'))) return
   try {
     await adaptInstalledManifest(installed)
   } catch (error) {
-    // 迁移失败只影响警告：仍然照常加载，避免把用户的扩展整体弄坏。
-    console.warn('[extensions] Violentmonkey 清单迁移失败，继续使用现有清单。', error)
+    const missing = !existsSync(join(installed, 'manifest.json'))
+    if (!(error instanceof SyntaxError) && !missing) throw error
+    if (!await install(true)) throw error
+    console.info('[extensions] 已使用经过校验的内置发行包恢复 Violentmonkey 清单。')
   }
 }
 
 async function enable(canContinue: () => boolean): Promise<boolean> {
   const paths = storage()
-  // 加载前先迁移：已安装目录可能来自改造前的版本，清单里还留着四条未实现的权限。
-  await migrateInstalled()
+  if (existsSync(paths.installed)) await migrateInstalled()
+  else if (!await install()) return false
+  if (!canContinue()) return false
   const [en, zh] = await Promise.all(['en', 'zh_CN'].map(locale =>
     readFile(join(paths.installed, '_locales', locale, 'messages.json'), 'utf8').then(text => JSON.parse(text))))
   translations = { en, zh }
@@ -222,7 +234,6 @@ export async function setViolentmonkeyEnabled(
       return 'changed'
     }
     if (!canContinue()) return 'unavailable'
-    if (!existsSync(join(storage().installed, 'manifest.json')) && !await install()) return 'unavailable'
     return await enable(canContinue) ? 'changed' : 'unavailable'
   } catch (error) {
     console.warn('[extensions] Violentmonkey state change failed', error)

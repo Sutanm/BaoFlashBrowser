@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { assemblePageMap, planProbes, toDsl } from '../../src/main/cdp-page-map'
-import type { MapCandidate, ProbePlan, ProbeResolution } from '../../src/main/cdp-page-map'
+import { assemblePageMap, pageMapTargetKey, planProbes, toDsl } from '../../src/main/cdp-page-map'
+import type { MapCandidate, ProbePlan, ProbeResolution, TargetGeometry } from '../../src/main/cdp-page-map'
 import type { ViewportInfo } from '../../src/main/cdp-observation-scripts'
 
 /**
@@ -147,15 +147,34 @@ describe('组装与去重（H28 / H30）', () => {
   it('H24：目标几何取自**目标自己**，不是候选的框', () => {
     // 候选是按钮内某个 span 的框，目标的框是整颗按钮
     const plans = [plan(0, [120, 340, 30, 20])]
-    const targetRects = new Map([[226, [100, 330, 80, 40] as [number, number, number, number]]])
-    const map = assemblePageMap(plans, [hit(0, 226)], { targetRects })
+    const targetGeometry = new Map<string, TargetGeometry>([[pageMapTargetKey(226), { rect: [100, 330, 80, 40] }]])
+    const map = assemblePageMap(plans, [hit(0, 226)], { targetGeometry })
     expect(map.entries[0].rect).toEqual([100, 330, 80, 40])
   })
 
   it('H24：拿不到目标几何时退回候选框，不丢条目', () => {
     const plans = [plan(0, [120, 340, 30, 20])]
-    const map = assemblePageMap(plans, [hit(0, 226)], { targetRects: new Map() })
+    const map = assemblePageMap(plans, [hit(0, 226, { matchedCandidate: true })])
     expect(map.entries[0].rect).toEqual([120, 340, 30, 20])
+  })
+
+  it('保留不同帧的同号目标，各自使用解析后目标的几何', () => {
+    const plans: ProbePlan[] = [
+      plan(0, [0, 0, 5, 5]),
+      { index: 1, outcome: 'planned', point: { x: 12, y: 12 }, rect: [10, 10, 5, 5], frameId: 'oopif' }
+    ]
+    const targetGeometry = new Map<string, TargetGeometry>([
+      [pageMapTargetKey(7), { rect: [0, 0, 20, 20] }],
+      [pageMapTargetKey(7, 'oopif'), { rect: [5, 5, 30, 30], topRect: [100, 200, 30, 30] }]
+    ])
+    const map = assemblePageMap(plans, [hit(0, 7), hit(1, 7, { matchedCandidate: false })], { targetGeometry })
+    expect(map.collapsed).toBe(0)
+    expect(map.entries.map(({ frameId, rect, topRect }) => ({ frameId, rect, topRect }))).toEqual([
+      { frameId: undefined, rect: [0, 0, 20, 20], topRect: undefined },
+      { frameId: 'oopif', rect: [5, 5, 30, 30], topRect: [100, 200, 30, 30] }
+    ])
+    expect(toDsl(map)).toContain('#oopif:7')
+    expect(assemblePageMap(plans, [hit(0, 7), hit(1, 7, { matchedCandidate: false })]).entries).toHaveLength(1)
   })
 
   it('命中落到文档根时不入图，单独计数（否则一条根节点会吞掉几十个候选）', () => {

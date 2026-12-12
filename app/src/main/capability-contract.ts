@@ -56,8 +56,7 @@ export interface CapabilityTabSnapshot {
  *
  * `tab` / `blockedByLease` / `shellElement` 是 M2 就必须给的三项；其余是可选的，
  * **缺端口时按失效处理（fail-closed）**：拿不到证据就不能假装引用仍然有效。
- * 页面侧端口（observation/frame/surface/capture）在 A2/A3 接入，今天没有生产者，
- * 因此页面短引用在 M2 一律被拒绝——这是诚实的，不是能力缺失的妥协。
+ * A3 的页面短引用提供 observation/frame 端口。surface/capture 随对应的观察能力接入。
  */
 export interface CapabilityWorld {
   tab(tabId: number): CapabilityTabSnapshot | undefined
@@ -66,6 +65,7 @@ export interface CapabilityWorld {
   /** 外壳元素是否存在于当前外壳元素表（架构 §6.5 规则 5）。 */
   shellElement(elementId: string): boolean
   observation?(tabId: number, observationId: string): boolean
+  observedTarget?(ref: TargetRef): boolean
   frame?(tabId: number, frameId: string): boolean
   surface?(tabId: number, surfaceId: string): boolean
   capture?(surfaceId: string, captureId: string): { transformVersion: number } | undefined
@@ -107,6 +107,7 @@ const POLICIES: Record<CapabilityActionName, ActionPolicy> = {
   'tab.pin': { target: 'browser', actors: ALL_ACTORS },
   'tab.mute': { target: 'browser', actors: ALL_ACTORS },
   'tab.setEngine': { target: 'browser', actors: ALL_ACTORS },
+  'page.observe': { target: 'browser', actors: ALL_ACTORS },
   'tab.keepAwake': { target: 'browser', actors: ALL_ACTORS },
   'tab.zoom': { target: 'browser', actors: ALL_ACTORS },
   'tab.tearoff': { target: 'browser', actors: ['human-ui'] },
@@ -142,8 +143,7 @@ function isProducer(value: unknown): boolean {
 /**
  * 页面短引用的统一校验入口（架构 §6.4）。
  *
- * A3 的 Page/Automation 能力接入后直接调它；今天它的消费者是合同 harness 与将来的指认校验，
- * 所以「看起来没人调用」是阶段态，不是死代码——**它是被要求先固化的那个入口**。
+ * A3 的生产校验提供当前观察与帧事实；纯合同测试可独立注入这些事实。
  */
 export function validateTargetRef(ref: TargetRef, world: CapabilityWorld): CapabilityDecision {
   if (!ref || typeof ref !== 'object') return fail('invalid-target')
@@ -167,6 +167,7 @@ export function validateTargetRef(ref: TargetRef, world: CapabilityWorld): Capab
 
   if (!world.observation || !world.observation(ref.tabId, ref.observationId)) return fail('observation-stale')
   if (ref.frameId !== undefined && (!world.frame || !world.frame(ref.tabId, ref.frameId))) return fail('frame-stale')
+  if (world.observedTarget && !world.observedTarget(ref)) return fail('invalid-target')
 
   if (kind === 'surface' || kind === 'visual') {
     if (!world.surface || !world.surface(ref.tabId, ref.surfaceId)) return fail('surface-stale')

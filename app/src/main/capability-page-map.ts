@@ -7,8 +7,8 @@
  * 所以本文件只负责**产出**符合合同的 `TargetRef`，校验由那一个入口统一做。
  *
  * 关键取舍：
- * - `targetId` 用 CDP 的 `backendNodeId`（字符串化）。它在**同一文档、同一绑定内**唯一，
- *   这正是短引用的语义——导航或重建后 `navigationId` / `bindingId` 变化，引用随之失效；
+ * - `targetId` 保存字符串化的 CDP `backendNodeId`，与 `frameId` 一起标识目标。
+ *   不同进程的编号可以重复。导航或重建会使原批次引用失效；
  * - `kind` 一律 `'ax'`：Page Map 的目标是**经 Accessibility 祖先链解析出来的**，
  *   即使回退成 `non-interactive` 也是 AX 节点，不谎称 dom；
  * - `frameId` 只在子帧条目上出现；主帧条目不带，语义是"当前主帧"。

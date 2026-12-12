@@ -18,6 +18,8 @@
 import type { Rect } from './cdp-page-map'
 import type { OcclusionNode } from './cdp-occlusion'
 
+export const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'])
+
 /** 快照里允许出现的候选（带 `backendNodeId`，暂不使用，留给后续省掉命中测试）。 */
 export interface SnapshotCandidate {
   index: number
@@ -63,6 +65,8 @@ export interface ExtractOptions {
    * 跨源 OOPIF 才是独立 target，需按 frameId 路由（尚未实现）。
    */
   onlyDocumentIndex?: number | null
+  /** The current CDP target is a child frame, where script-based candidate collection is unavailable. */
+  childTarget?: boolean
 }
 
 export interface ExtractResult {
@@ -141,6 +145,8 @@ interface RawSnapshot {
      * 按字符串判断会永远拿不到——这一点被合成测试掩盖过，已改为按索引解析。
      */
     frameId?: number
+    scrollOffsetX?: number
+    scrollOffsetY?: number
     nodes?: {
       nodeName?: number[]
       isClickable?: { index?: number[] }
@@ -165,23 +171,25 @@ const toFinite = (value: unknown): number => (typeof value === 'number' && Numbe
  * 实测一次探测的成本主要来自 RPC 次数（每候选 2 次 + 每目标 1 次），
  * 把"每目标 1 次"降到 0，是这条链路上最划算的一步。
  */
-export function extractNodeBounds(snapshot: unknown, devicePixelRatio: number): Map<number, Rect> {
+export function extractNodeBounds(snapshot: unknown, devicePixelRatio: number, firstDocument = 0): Map<number, Rect> {
   const bounds = new Map<number, Rect>()
   if (typeof snapshot !== 'object' || snapshot === null) return bounds
   const raw = snapshot as RawSnapshot
   const dpr = devicePixelRatio > 0 ? devicePixelRatio : 1
-  // 遍历**所有** document：backendNodeId 全局唯一，所以子帧的几何也可以合并进同一张表
-  for (const doc of raw.documents ?? []) {
+  // 同一份 CDP 快照只覆盖同一 target 内的文档；OOPIF 各自建表。
+  for (const doc of (raw.documents ?? []).slice(firstDocument)) {
     const nodes = doc?.nodes
     const layout = doc?.layout
     if (!nodes?.backendNodeId || !layout?.nodeIndex || !layout.bounds) continue
+    const scrollX = toFinite(doc.scrollOffsetX) / dpr
+    const scrollY = toFinite(doc.scrollOffsetY) / dpr
     for (let i = 0; i < layout.nodeIndex.length; i++) {
       const nodeIdx = layout.nodeIndex[i]
       const backendNodeId = nodes.backendNodeId[nodeIdx]
       if (typeof backendNodeId !== 'number') continue
       const b = layout.bounds[i]
       if (!Array.isArray(b) || b.length < 4) continue
-      bounds.set(backendNodeId, [toFinite(b[0]) / dpr, toFinite(b[1]) / dpr, toFinite(b[2]) / dpr, toFinite(b[3]) / dpr])
+      bounds.set(backendNodeId, [toFinite(b[0]) / dpr - scrollX, toFinite(b[1]) / dpr - scrollY, toFinite(b[2]) / dpr, toFinite(b[3]) / dpr])
     }
   }
   return bounds
@@ -242,7 +250,9 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
 
     for (let i = 0; i < layout.nodeIndex.length; i++) {
       const nodeIdx = layout.nodeIndex[i]
-      if (!clickable.has(nodeIdx)) continue
+      const tag = tagAt(nodeIdx)
+      const childFrame = docIndex > 0 || options.childTarget
+      if (!clickable.has(nodeIdx) && !(childFrame && INTERACTIVE_TAGS.has(tag.toUpperCase()))) continue
       if (!collected) { otherDocumentTotal++; dropped.otherDocument++; continue }
 
       const bounds = layout.bounds?.[i]
@@ -256,9 +266,9 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
       if (w <= 0 || h <= 0) { dropped.zeroSize++; continue }
 
       // 文档坐标 → 视口坐标
-      const vx = x - viewport.scrollX
-      const vy = y - viewport.scrollY
-      const intersects = vx + w > 0 && vy + h > 0 && vx < viewport.width && vy < viewport.height
+      const vx = x - (childFrame ? toFinite(doc.scrollOffsetX) / dpr : viewport.scrollX)
+      const vy = y - (childFrame ? toFinite(doc.scrollOffsetY) / dpr : viewport.scrollY)
+      const intersects = childFrame || (vx + w > 0 && vy + h > 0 && vx < viewport.width && vy < viewport.height)
       if (!intersects) { dropped.outOfViewport++; continue }
 
       if (viewportArea > 0 && w * h > viewportArea * oversizeRatio) { dropped.oversize++; continue }
@@ -268,8 +278,8 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
 
       picked.push({
         index: 0,
-        tag: tagAt(nodeIdx),
-        rect: [x, y, w, h],
+        tag,
+        rect: [vx, vy, w, h],
         backendNodeId,
         documentIndex: docIndex,
         // frameId 是 StringIndex（指向 strings），不是帧 ID 字符串

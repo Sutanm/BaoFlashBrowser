@@ -1,6 +1,6 @@
 # M3 立项与验收：专项能力
 
-**状态：M3 已立项。A2 CDP Hub 已验收（2026-12-08），Userscript（脚本）平台已验收（2026-12-10）；下一项 A3 Page Map 与坐标待立项（须先用脚本样例实测冻结范围），M3 待整体验收。**
+**状态：M3 已立项。A2 CDP Hub 已验收（2026-12-08），Userscript（脚本）平台已验收（2026-12-10），A3 Page Map 与坐标已立项（2026-12-11）。A3 与 M3 待整体验收。**
 
 M2 本机功能验收通过且 A1 达到退出条件后，可先立项 M3 的 A2。M2 剩余的独立复建与依赖校验须在 M3 整体验收前完成。可信签名、签名公开包验收和对外发布评审安排在项目开发完成后的正式发布阶段。历史范围包括后台出帧、视觉、脚本包、密码、扩展和下载增强。Agent/自动化的现行范围与依赖顺序见[权威架构 §18](../agent-automation-architecture.md#18-交付顺序)。
 
@@ -317,9 +317,9 @@ Userscript 平台单独确定交付范围和验收证据。现有的 [Violentmon
 | 项 | 内容 |
 | --- | --- |
 | 验收日期 | **未整体验收**。已验收工作流：A2 CDP Hub（2026-12-08）、Userscript 平台（2026-12-10） |
-| 立项范围 | 已立项：A2 CDP Hub、Userscript 平台（独立专项）。未立项：A3 Page Map 与坐标、A4、A5、A6 及其他专项 |
+| 立项范围 | 已立项：A2 CDP Hub、Userscript 平台（独立专项）、A3 Page Map 与坐标。A4、A5、A6 及其他专项待立项。 |
 | 构建/提交标识 | 应用 `60611d2`（扩展 API 系列 0026–0033 收尾）；运行时 `A2666889004BF8CFEC0E2941448C3ECA65622CB2CF62E51011E3822D6D006087` / 279,448,064 B |
-| 验收结果 | 已验收：A2 CDP Hub（本页《A2 验收结论》）、Userscript 平台（本页《Userscript 专项验收（2026-12-09）》及[扩展 API 系列验收结论](../reports/2026-12-10-extension-apis-acceptance.md)）。未开始：A3 |
+| 验收结果 | A2 CDP Hub 与 Userscript 平台已验收。A3 已交付观察链路与短引用，待整体验收。见[扩展 API 系列验收结论](../reports/2026-12-10-extension-apis-acceptance.md)及[A3 观察链路验收记录](../reports/2026-12-12-a3-acceptance.md)。 |
 | 证据链接 | [A2 验收结论](#a2-验收结论) · [扩展 API 系列验收结论](../reports/2026-12-10-extension-apis-acceptance.md) · [脚本平台探针](../../app/scripts/verify-violentmonkey-platform.cjs) |
 | 遗留事项 | ①**A3 Page Map 与坐标已于 2026-12-11 立项**（见 [A3 立项文档](a3-page-map.md)，实测依据见 [技术评估报告](../reports/2026-12-11-a3-page-map-assessment.md)），未验收；②M2 独立复建与依赖校验须在 M3 整体验收前完成并回填 [M2 收尾记录](m2-beta.md#5-收尾记录)；③`identity` 真实账号验证待具备云服务时补做；④授权窗口的静态内容脚本隔离属独立内核项 |
 

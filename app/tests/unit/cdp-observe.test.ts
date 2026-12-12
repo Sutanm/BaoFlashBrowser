@@ -165,7 +165,8 @@ describe('观察编排（A1：候选来自快照）', () => {
         { tag: 'I', rect: [70, 20, 30, 30] }
       ]),
       hit: () => 11,
-      ax: (backend) => buttonChain(backend, 14)
+      ax: (backend) => buttonChain(backend, 14),
+      quads: () => ({ quads: [[10, 20, 100, 20, 100, 50, 10, 50]] })
     })
     const result = await observePageMap({ runScript: viewportOnly, port })
     expect(result.map.entries).toHaveLength(1)

@@ -14,7 +14,7 @@
  */
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { launchApp, page, startFixtureServer, waitForTabLabel } = require('./helpers.cjs')
+const { launchApp, page, startFixtureServer, waitFor, waitForTabLabel } = require('./helpers.cjs')
 
 /** 页面里刻意放几种形态：普通按钮、带内联子元素的按钮、链接、被遮挡的按钮、纯文本。 */
 const BODY = `
@@ -71,6 +71,11 @@ test('A3 Page Map：真内核端到端', { timeout: 180_000 }, async (context) =
     assert.equal(ref.bindingId, result.identity.bindingId)
     assert.equal(ref.navigationId, result.identity.navigationId)
   }
+  assert.equal(await app.evaluate(() => globalThis.__baoCapabilityCalls().at(-1).action), 'page.observe')
+  const ref = result.refs[0]
+  const validate = (target) => app.evaluate((_electron, target) => globalThis.__baoValidateObservedTarget(target), target)
+  assert.deepEqual(await validate(ref), { ok: true, tabId: tab.id })
+  assert.equal((await validate({ ...ref, targetId: '9999999' })).code, 'invalid-target')
 
   // 每个条目必须带身份、角色、几何
   for (const entry of result.map.entries) {
@@ -120,6 +125,68 @@ test('A3 Page Map：真内核端到端', { timeout: 180_000 }, async (context) =
   console.log(`[A3] DSL ${Buffer.byteLength(result.dsl, 'utf8')} 字节 / ${result.map.entries.length} 行`)
   console.log(`[A3] 丢弃 notRendered=${result.map.dropped.notRendered} outOfViewport=${result.map.dropped.outOfViewport} probeFailed=${result.map.dropped.probeFailed} axTruncated=${result.map.dropped.axTruncated}`)
   console.log('[A3] DSL 前 5 行:\n' + result.dsl.split('\n').slice(0, 5).join('\n'))
+
+  await address.fill(server.baseUrl + '/pagemap#next')
+  await address.press('Enter')
+  await waitFor(async () => (await validate(ref)).code === 'navigation-stale')
+})
+
+test('A3 Page Map：跨站子帧目标保留帧身份与自身几何', { timeout: 180_000 }, async (context) => {
+  const child = await startFixtureServer({
+    '/child': page('Child fixture', `<div style="height:80px"></div>
+      <button style="width:180px;height:40px;text-align:left"><span>子帧按钮</span></button>
+      <div style="height:200px"></div>`),
+    '/next': page('Next child', '<button>新的子帧文档</button>')
+  })
+  const childUrl = child.baseUrl.replace('127.0.0.1', 'localhost') + '/child'
+  const top = await startFixtureServer({ '/top': page('Frame fixture',
+    `<button>主帧按钮</button><iframe src="${childUrl}" style="display:block;width:300px;height:100px"></iframe>`) })
+  const launched = await launchApp()
+  const { app, shell } = launched
+  context.after(async () => {
+    await launched.close()
+    await top.close()
+    await child.close()
+  })
+
+  const address = shell.getByRole('textbox', { name: '地址栏' })
+  await address.fill(top.baseUrl + '/top')
+  await address.press('Enter')
+  await waitForTabLabel(shell, 'Frame fixture')
+  const tab = await app.evaluate(() => globalThis.__baoEngineDiagnostics()[0].tabs[0])
+  await waitFor(() => app.evaluate(async ({ webContents }, { viewId, childUrl }) => {
+    const root = webContents.fromId(viewId)?.mainFrame
+    const child = root?.frames.find(frame => frame.url === childUrl)
+    return child && child.processId !== root.processId && await child.executeJavaScript('!!document.querySelector("button")')
+  }, { viewId: tab.viewId, childUrl }))
+
+  const liveRect = await app.evaluate(({ webContents }, { viewId, childUrl }) => {
+    const frame = webContents.fromId(viewId).mainFrame.frames.find(frame => frame.url === childUrl)
+    return frame.executeJavaScript(`(() => {
+      window.scrollTo(0, 60)
+      const { x, y, width, height } = document.querySelector('button').getBoundingClientRect()
+      return [x, y, width, height]
+    })()`)
+  }, { viewId: tab.viewId, childUrl })
+
+  const result = await app.evaluate((_electron, id) => globalThis.__baoObservePageMap(id), tab.id)
+  const index = result.map.entries.findIndex(entry => entry.name === '子帧按钮')
+  assert.ok(index >= 0, '应收录跨进程子帧中的按钮')
+  const entry = result.map.entries[index]
+  const ref = result.refs[index]
+  assert.ok(entry.frameId)
+  assert.equal(ref.frameId, entry.frameId)
+  assert.deepEqual(entry.rect.map(Math.round), liveRect.map(Math.round))
+  if (entry.topRect) assert.deepEqual(entry.topRect.slice(2), entry.rect.slice(2))
+  assert.match(result.dsl, new RegExp(`#${entry.frameId}:${entry.target} `))
+  assert.deepEqual(await app.evaluate((_electron, target) => globalThis.__baoValidateObservedTarget(target), ref),
+    { ok: true, tabId: tab.id })
+
+  await app.evaluate(({ webContents }, { viewId, next }) => webContents.fromId(viewId)
+    .executeJavaScript(`document.querySelector('iframe').src = ${JSON.stringify(next)}`),
+  { viewId: tab.viewId, next: new URL('/next', childUrl).href })
+  await waitFor(async () => (await app.evaluate((_electron, target) =>
+    globalThis.__baoValidateObservedTarget(target), ref)).code === 'observation-stale')
 })
 
 

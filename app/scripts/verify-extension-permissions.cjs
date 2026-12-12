@@ -259,8 +259,7 @@ async function main() {
     /*
      * 对照组：把**同一份官方发行包**解到别处（清单未适配），用同样的监听器加载一次。
      *
-     * 2026-12-10：四项权限（cookies / contextMenus / downloads / identity）全部由
-     * 内核实现并注册后，官方清单**不再产生任何警告**——这正是最初的目标。
+     * 正式内核识别四个权限名。原始清单也不产生警告，内置清单仍按产品策略剔除 identity。
      *
      * 但这样一来对照组的警告就为空了，无法再证明「监听器确实挂着」。所以下面
      * 另加一个**合成扩展**（声明一个绝不存在的权限）来守住这条通道。
@@ -282,7 +281,7 @@ async function main() {
       }
     }, control)
     assert.deepEqual(controlWarnings.warnings, [],
-      `四项权限均已实现，官方清单不该再有警告：${JSON.stringify(controlWarnings.warnings)}`)
+      `内核已识别官方清单中的权限名：${JSON.stringify(controlWarnings.warnings)}`)
 
     // 守住告警通道：声明一个绝不存在的权限，必须照常报出来。
     const synthetic = join(root, 'control-synthetic')
@@ -309,12 +308,33 @@ async function main() {
     assert.match(syntheticWarnings[0], /Permission 'bao-not-a-real-permission' is unknown\./,
       `合成权限应被报为 unknown：${syntheticWarnings[0]}`)
 
+    // 模拟旧版直接写清单时中断，验证从内置发行包恢复同一扩展身份和数据。
+    await browser.app.close()
+    await writeFile(join(installedDir, 'manifest.json'), '{"manifest_version":3,', 'utf8')
+    browser = await launchAppAt(browser.profilePath)
+    await restrictNetwork(browser.app)
+    const recoveredDashboard = await openViolentmonkeySettings(browser.app, browser.shell)
+    assert.equal(await extensionId(browser.app, recoveredDashboard), freshId)
+    assert.deepEqual((await installedManifest(browser.profilePath)).permissions, expectedPermissions)
+    const recoveredScripts = (await command(browser.app, recoveredDashboard, 'GetData', { sizes: false })).scripts
+    assert.deepEqual(recoveredScripts.map(script => script.props.id), scriptsBefore.map(script => script.props.id))
+    const recoveredAddress = browser.shell.getByRole('textbox', { name: '地址栏' })
+    await recoveredAddress.fill(fixture.baseUrl + '/permission')
+    await recoveredAddress.press('Enter')
+    await waitForTabLabel(browser.shell, 'VM permission acceptance')
+    const recoveredRuns = await waitFor(() => browser.app.evaluate(({ webContents }, url) => {
+      const view = webContents.getAllWebContents().find(contents => contents.getURL() === url)
+      return view?.executeJavaScript('document.documentElement.dataset.vmRuns ?? null')
+    }, fixture.baseUrl + '/permission'))
+    assert.ok(Number(recoveredRuns) > Number(runs), '恢复后 GM 计数应继续递增')
+
     console.log(JSON.stringify({
       fresh: { id: freshId, warnings: freshWarnings, manifest: freshManifest.permissions,
         contains: freshSurface.contains, runs: first },
       migrated: { id: restoredId, manifest: migratedManifest.permissions,
         contains: migratedSurface.contains, runs, scripts: scriptsAfter.length,
         reloadWarnings },
+      recovered: { runs: recoveredRuns, scripts: recoveredScripts.length },
       control: { id: controlWarnings.id, warnings: controlWarnings.warnings }
     }, null, 2))
     console.log('扩展权限警告验收通过：首次启用、旧安装迁移与重新加载均无 ExtensionLoadWarning。')

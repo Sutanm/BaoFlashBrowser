@@ -113,6 +113,7 @@ export type CapabilityAction =
   | { name: 'tab.pin'; value: boolean }
   | { name: 'tab.mute'; value: boolean }
   | { name: 'tab.setEngine'; engine: BrowserEngine }
+  | { name: 'page.observe'; limit?: number; mode?: 'snapshot' | 'probe'; occlusion?: 'auto' | 'on' | 'off' }
   | { name: 'tab.keepAwake'; value: boolean }
   /**
    * 页面缩放（Chromium 的 page zoom）：`in`/`out` 走预设档位，`reset` 回 100%。

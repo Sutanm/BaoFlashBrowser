@@ -21,8 +21,6 @@ export interface MapCandidate {
   documentIndex?: number
   /** 所属帧；子帧的 rect 是**帧内坐标**，不是顶层视口坐标（R1）。 */
   frameId?: string
-  /** 换算到**顶层视口**的矩形（子帧才有）；换算不出来时缺省。 */
-  topRect?: Rect
   /**
    * 候选自带的身份（`backendNodeId`）。
    *
@@ -40,7 +38,7 @@ export interface MapCandidate {
  * 是**三种不同的失效**，合并成 `not-found` 会让消费方无法判断该重观察还是该滚动。
  */
 export type ProbePlan =
-  | { index: number; outcome: 'planned'; point: { x: number; y: number }; rect: Rect; frameId?: string; topRect?: Rect }
+  | { index: number; outcome: 'planned'; point: { x: number; y: number }; rect: Rect; frameId?: string }
   | { index: number; outcome: 'not-rendered' }
   | { index: number; outcome: 'out-of-viewport' }
 
@@ -58,6 +56,8 @@ export type ProbeResolution =
       target: number
       role: string
       name: string
+      /** Whether the candidate's box belongs to the resolved node. */
+      matchedCandidate?: boolean
       /** 链路里没有交互型祖先，回退成了命中项本身（H27）。 */
       fallback?: 'non-interactive'
       /** AX 链被截断，该候选不可判（H32）。 */
@@ -75,10 +75,19 @@ export interface PageMapEntry {
   collapsedFrom: number
   /** 回退说明（H27）；正常解析为空。 */
   fallback?: 'non-interactive'
-  /** 所属帧。**有值且非主帧时，ect 是帧内坐标**（R1：几何必须带适用域）。 */
+  /** 所属子帧。带 `frameId` 时，`rect` 使用帧内坐标。 */
   frameId?: string
   /** 换算到**顶层视口**的矩形（子帧才有）；换算不出来时缺省。 */
   topRect?: Rect
+}
+
+export interface TargetGeometry {
+  rect: Rect
+  topRect?: Rect
+}
+
+export function pageMapTargetKey(target: number | string, frameId?: string): string {
+  return `${frameId ?? ''}:${target}`
 }
 
 export interface PageMap {
@@ -158,8 +167,7 @@ export function planProbes(candidates: MapCandidate[], viewport: ViewportInfo): 
         outcome: 'planned',
         point,
         rect: candidate.rect,
-        ...(candidate.frameId === undefined ? {} : { frameId: candidate.frameId }),
-        ...(candidate.topRect === undefined ? {} : { topRect: candidate.topRect })
+        ...(candidate.frameId === undefined ? {} : { frameId: candidate.frameId })
       }
     }
 
@@ -199,13 +207,12 @@ export function assemblePageMap(
      * **不能用候选的 rect 代替**：一个按钮里的 7 个候选各有自己的框，
      * 折叠后留下来的那条若用"第一个候选的框"，描述的就是某个 span，不是按钮。
      */
-    targetRects?: Map<number, Rect>
+    targetGeometry?: ReadonlyMap<string, TargetGeometry>
     /** 覆盖范围（由观察层传入；缺省视为只覆盖单文档）。 */
     scope?: { documents: number; includedDocuments: number; excludedCandidates: number }
   } = {}
 ): PageMap {
   const limit = options.limit ?? 300
-  const targetRects = options.targetRects
   const dropped = {
     notRendered: 0, outOfViewport: 0, probeFailed: 0, axTruncated: 0, nonInteractiveRoot: 0
   }
@@ -219,7 +226,7 @@ export function assemblePageMap(
   for (const resolution of resolutions) byIndex.set(resolution.index, resolution)
 
   // H28：按**目标身份**去重。同一个按钮里的多个候选会折叠成一条。
-  const merged = new Map<number, PageMapEntry>()
+  const merged = new Map<string, PageMapEntry>()
   let collapsed = 0
 
   for (const plan of plans) {
@@ -243,22 +250,26 @@ export function assemblePageMap(
       continue
     }
 
-    const existing = merged.get(resolution.target)
+    const key = pageMapTargetKey(resolution.target, plan.frameId)
+    const existing = merged.get(key)
     if (existing) {
       existing.collapsedFrom++
       collapsed++
       continue
     }
-    // 几何优先用**目标自己**的框；拿不到才退回候选的框
-    const targetRect = targetRects?.get(resolution.target) ?? plan.rect
-    merged.set(resolution.target, {
+    const geometry = options.targetGeometry?.get(key)
+    if (!geometry && resolution.matchedCandidate === false) {
+      dropped.probeFailed++
+      continue
+    }
+    merged.set(key, {
       target: resolution.target,
       role: resolution.role,
       name: resolution.name,
-      rect: targetRect,
+      rect: geometry?.rect ?? plan.rect,
       collapsedFrom: 1,
       ...(plan.frameId === undefined ? {} : { frameId: plan.frameId }),
-      ...(plan.topRect === undefined ? {} : { topRect: plan.topRect }),
+      ...(geometry?.topRect === undefined ? {} : { topRect: geometry.topRect }),
       ...(resolution.fallback === undefined ? {} : { fallback: resolution.fallback })
     })
   }
@@ -295,7 +306,7 @@ function clipName(name: string): string {
  *
  * 每行：`#序号 角色 "名字" x,y 宽x高 [+折叠数] [~回退]`
  *
- * 用 backendNodeId 的后四位作序号：既能回指身份，又不会让每行变长。
+ * 主帧用 backendNodeId，子帧加 frameId 前缀，避免不同进程的节点编号撞号。
  * 实测口径：4399 的 345 个目标 → 约 11 KB（原始 `AXNode` JSON 是 173 KB）。
  */
 export function toDsl(map: PageMap): string {
@@ -307,7 +318,7 @@ export function toDsl(map: PageMap): string {
     // 子帧条目若换算不出来，退回帧内坐标（此时 `frameId` 已标明适用域，不违反 R1）。
     const rect = entry.topRect ?? entry.rect
     const parts = [
-      `#${entry.target}`,
+      `#${entry.frameId === undefined ? entry.target : pageMapTargetKey(entry.target, entry.frameId)}`,
       entry.role || 'unknown',
       JSON.stringify(clipName(entry.name)),
       `${Math.round(rect[0])},${Math.round(rect[1])}`,

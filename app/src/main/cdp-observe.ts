@@ -12,10 +12,10 @@
 import type { CdpChildTarget, CdpDomain } from './cdp-hub'
 import { resolveTargetFromAx } from './cdp-ax-target'
 import type { AxLikeNode } from './cdp-ax-target'
-import { assemblePageMap, planProbes, toDsl } from './cdp-page-map'
-import type { MapCandidate, PageMap, ProbePlan, ProbeResolution, Rect } from './cdp-page-map'
+import { assemblePageMap, pageMapTargetKey, planProbes, toDsl } from './cdp-page-map'
+import type { MapCandidate, PageMap, ProbePlan, ProbeResolution, Rect, TargetGeometry } from './cdp-page-map'
 import { buildObservationScript, CANDIDATE_LIMIT, parseObservationResult } from './cdp-observation-scripts'
-import { extractCandidates, extractNodeBounds, extractOcclusionNodes } from './cdp-snapshot-candidates'
+import { extractCandidates, extractNodeBounds, extractOcclusionNodes, INTERACTIVE_TAGS } from './cdp-snapshot-candidates'
 import { computeFrameOffsets } from './cdp-frame-offsets'
 import { findOccluded } from './cdp-occlusion'
 import type { ObservationScriptError } from './cdp-observation-scripts'
@@ -187,9 +187,10 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   )
   const snapshotMs = now() - snapshotStarted
 
-  const documentCount = Array.isArray((snapshot as { documents?: unknown[] }).documents)
-    ? ((snapshot as { documents?: unknown[] }).documents as unknown[]).length
-    : 0
+  const { documents, strings } = snapshot as { documents?: { frameId?: number }[]; strings?: string[] }
+  const documentCount = documents?.length ?? 0
+  const rootFrameIndex = documents?.[0]?.frameId
+  const rootFrameId = rootFrameIndex === undefined ? undefined : strings?.[rootFrameIndex]
 
   const extracted = extractCandidates(snapshot, {
     viewport: {
@@ -253,7 +254,6 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
    * 优先级：标签本身就像可交互的（A/BUTTON/INPUT/SELECT/TEXTAREA）排 0，其余排 1。
    * 同优先级内保持原有顺序（快照在前），排序是**稳定**的，结果仍可重放。
    */
-  const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'])
   const rankOf = (candidate: MapCandidate): number =>
     INTERACTIVE_TAGS.has(candidate.tag.toUpperCase()) ? 0 : 1
   candidatePool = candidatePool.map((candidate, at) => ({ candidate, at }))
@@ -272,6 +272,8 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
    * 所以子帧必须**单独取一份快照**，并且用**子 target** 去探测。
    * 子帧视口尺寸取 iframe 元素的 quad（近似，但那是唯一可用且权威的值）。
    */
+  const childBounds = new Map<CdpChildTarget, Map<number, Rect>>()
+  const frameOffsets = new Map<string, { x: number; y: number }>()
   const oopifCandidates: { candidate: MapCandidate; target: CdpChildTarget }[] = []
   const oopifDebug = { clickable: 0, inViewport: 0, docs: 0 }
   const oopifDropped: string[] = []
@@ -279,7 +281,6 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   for (const child of children) {
     if (child.type !== 'iframe' && child.type !== 'page') continue
     let ownerOffset: { x: number; y: number } | undefined
-    let ownerSize: { width: number; height: number } | undefined
     try {
       await port.withDomain('DOM', async () => {
         const owner = await port.send<{ backendNodeId?: number }>(
@@ -294,17 +295,18 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
         const left = Math.min(...xs)
         const top = Math.min(...ys)
         ownerOffset = { x: left, y: top }
-        ownerSize = { width: Math.max(...xs) - left, height: Math.max(...ys) - top }
       }, target)
     } catch {
       // 拿不到 iframe 位置：该帧候选仍可收录，但只有帧内坐标
     }
-    if (!ownerOffset) oopifDropped.push(child.attachmentId)
+    if (ownerOffset) frameOffsets.set(child.targetId, ownerOffset)
+    else oopifDropped.push(child.attachmentId)
     try {
       const subSnap = await port.send<Record<string, unknown>>(
         'DOMSnapshot.captureSnapshot',
         { computedStyles: [], includePaintOrder: false },
         { target: child })
+      childBounds.set(child, extractNodeBounds(subSnap, viewportResult.viewport.devicePixelRatio))
       const subExtracted = extractCandidates(subSnap, {
         viewport: {
           /*
@@ -323,15 +325,13 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
           devicePixelRatio: viewportResult.viewport.devicePixelRatio
         },
         limit: candidateLimit,
-        onlyDocumentIndex: 0
+        onlyDocumentIndex: 0,
+        childTarget: true
       })
       oopifDebug.clickable += subExtracted.clickableTotal
       oopifDebug.inViewport += subExtracted.inViewportTotal
       oopifDebug.docs += Array.isArray((subSnap as { documents?: unknown[] }).documents) ? ((subSnap as { documents?: unknown[] }).documents as unknown[]).length : 0
       for (const candidate of subExtracted.candidates) {
-        const topRect: Rect | undefined = ownerOffset
-          ? [candidate.rect[0] + ownerOffset.x, candidate.rect[1] + ownerOffset.y, candidate.rect[2], candidate.rect[3]]
-          : undefined
         oopifCandidates.push({
           candidate: {
             index: 0,
@@ -339,8 +339,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
             rect: candidate.rect,
             documentIndex: 1,
             frameId: child.targetId,
-            backendNodeId: candidate.backendNodeId,
-            ...(topRect === undefined ? {} : { topRect })
+            backendNodeId: candidate.backendNodeId
           },
           target: child
         })
@@ -381,7 +380,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     }
   }
 
-  let plans = planProbes(capped, viewportResult.viewport)
+  const plans = planProbes(capped, viewportResult.viewport)
   /*
    * 子帧坐标换算（R2 / H29）：把子帧元素的**帧内坐标**换到**顶层视口坐标**。
    *
@@ -396,7 +395,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
    */
   let selfCheckFailed = 0
   const subframeIds = [...new Set(
-    capped.filter((candidate) => (candidate.documentIndex ?? 0) > 0)
+    capped.filter((candidate) => (candidate.documentIndex ?? 0) > 0 && !oopifTargetByIndex.has(candidate.index))
       .map((candidate) => candidate.frameId)
       .filter((frameId): frameId is string => typeof frameId === 'string')
   )]
@@ -435,44 +434,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
           }
         }, target)
 
-        const offsets = computeFrameOffsets({ frameId: rootFrameId }, ownerOffsets, parents)
-        /*
-         * **自校验**：算出来的 `topRect` 只有经过命中测试确认才输出。
-         *
-         * 理由是实测里出现过两个 fixture 结论不一致的情况——
-         * 一个与页面真值完全吻合，另一个的偏移明显不对。
-         * 与其猜原因，不如让每个子帧条目自己证明一次：
-         * 用 `topRect` 的中心做顶层命中，命中项必须是这个元素本身。
-         * 不通过就**不发 `topRect`**（宁缺勿错，R1 要求几何必须可信）。
-         */
-        await port.withDomain('DOM', async () => {
-          for (const candidate of capped) {
-            if ((candidate.documentIndex ?? 0) <= 0 || candidate.frameId === undefined) continue
-            const offset = offsets.get(candidate.frameId)
-            if (!offset) continue
-            const topRect: Rect = [
-              candidate.rect[0] + offset.x,
-              candidate.rect[1] + offset.y,
-              candidate.rect[2],
-              candidate.rect[3]
-            ]
-            const backend = candidate.backendNodeId
-            if (backend === undefined) continue
-            try {
-              const hit = await port.send<{ backendNodeId?: number }>(
-                'DOM.getNodeForLocation',
-                { x: Math.round(topRect[0] + topRect[2] / 2), y: Math.round(topRect[1] + topRect[3] / 2) },
-                targetOption
-              )
-              if (hit.backendNodeId === backend) candidate.topRect = topRect
-              else selfCheckFailed++
-            } catch {
-              selfCheckFailed++
-            }
-          }
-        }, target)
-        // plans 需要重建，才能带上 topRect
-        plans = planProbes(capped, viewportResult.viewport)
+        for (const [frameId, offset] of computeFrameOffsets({ frameId: rootFrameId }, ownerOffsets, parents)) {
+          frameOffsets.set(frameId, offset)
+        }
       }
     } catch {
       // 帧树拿不到就只给帧内坐标——比给错坐标好
@@ -489,7 +453,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
   /** 同一份快照里所有节点的几何：目标几何直接查这里，省掉每目标一次 `getContentQuads`。 */
   const snapshotBounds = mode === 'snapshot'
     ? extractNodeBounds(snapshot, viewportResult.viewport.devicePixelRatio)
-    : new Map<number, Rect>()
+    : extractNodeBounds(snapshot, viewportResult.viewport.devicePixelRatio, 1)
   const resolutions: ProbeResolution[] = []
 
   const probeStarted = now()
@@ -508,9 +472,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 
     // ② 没有身份（脚本补足的候选）才做命中测试
     if (hitBackend === undefined) {
-      let hit: { backendNodeId?: number } | undefined
+      let hit: { backendNodeId?: number; frameId?: string } | undefined
       try {
-        hit = await port.send<{ backendNodeId?: number }>(
+        hit = await port.send<{ backendNodeId?: number; frameId?: string }>(
           'DOM.getNodeForLocation',
           { x: plan.point.x, y: plan.point.y },
           sendOption
@@ -521,7 +485,8 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
         maxCallMs = Math.max(maxCallMs, now() - callStarted)
         return
       }
-      hitBackend = hit?.backendNodeId
+      // A root hit can land inside an iframe. Its backend ID belongs to that frame.
+      if (!rootFrameId || !hit?.frameId || hit.frameId === rootFrameId) hitBackend = hit?.backendNodeId
       if (hitBackend === undefined) {
         resolutions.push({ index: plan.index, hit: false })
         maxCallMs = Math.max(maxCallMs, now() - callStarted)
@@ -558,6 +523,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
         target: resolved.backendNodeId,
         role: resolved.role,
         name: resolved.name,
+        matchedCandidate: resolved.backendNodeId === candidateByIndex.get(plan.index)?.backendNodeId,
         ...(resolved.fallback === null ? {} : { fallback: resolved.fallback })
       })
     } else if (resolved.kind === 'truncated') {
@@ -570,7 +536,10 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
 
   // 域按作用域持有（H16）：观察一结束就释放，不在会话期间常驻——
   // 实测 AX 域长持有会让渲染进程内存持续上涨（比对照组多 5.6 MB / 20 s）。
-  let targetRects = new Map<number, Rect>()
+  const targetGeometry = new Map<string, TargetGeometry>()
+  const geometryAttempts = new Set<string>()
+  const planByIndex = new Map(plans.map(plan => [plan.index, plan]))
+  let groupStart = 0
   await port.withDomain('DOM', async () => {
     await port.withDomain('Accessibility', async () => {
       // 主帧（含同源子帧）的候选
@@ -580,7 +549,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
         await probeOne(plan)
       }
     }, target)
-    targetRects = await collectTargetRects()
+    await collectTargetGeometry(target, snapshotBounds)
   }, target)
 
   /*
@@ -589,10 +558,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
    * 所以每个子 target 单独包一层作用域。
    */
   for (const child of new Set(oopifTargetByIndex.values())) {
-    const indices = [...oopifTargetByIndex.entries()]
-      .filter(([, handle]) => handle === child)
-      .map(([index]) => index)
-    const childPlans = plans.filter((plan) => plan.outcome === 'planned' && indices.includes(plan.index))
+    const childPlans = plans.filter((plan) => plan.outcome === 'planned' && oopifTargetByIndex.get(plan.index) === child)
     if (childPlans.length === 0) continue
     await port.withDomain('DOM', async () => {
       await port.withDomain('Accessibility', async () => {
@@ -601,53 +567,79 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
           await probeOne(plan)
         }
       }, child)
+      await collectTargetGeometry(child, childBounds.get(child))
     }, child)
+  }
+  // Verify top-level geometry against the resolved node and its frame.
+  if (frameOffsets.size > 0) {
+    await port.withDomain('DOM', async () => {
+      const verified = new Set<string>()
+      for (const resolution of resolutions) {
+        if (!resolution.hit || resolution.truncated) continue
+        const plan = planByIndex.get(resolution.index)
+        const frameId = plan?.outcome === 'planned' ? plan.frameId : undefined
+        if (frameId === undefined) continue
+        const offset = frameOffsets.get(frameId)
+        const key = pageMapTargetKey(resolution.target, frameId)
+        const geometry = targetGeometry.get(key)
+        if (!offset || !geometry || verified.has(key)) continue
+        verified.add(key)
+        const [left, top, width, height] = geometry.rect
+        const topRect: Rect = [left + offset.x, top + offset.y, width, height]
+        try {
+          const hit = await port.send<{ backendNodeId?: number; frameId?: string }>(
+            'DOM.getNodeForLocation',
+            { x: Math.round(topRect[0] + width / 2), y: Math.round(topRect[1] + height / 2) },
+            targetOption
+          )
+          if (hit.backendNodeId === resolution.target && hit.frameId === frameId) {
+            geometry.topRect = topRect
+            continue
+          }
+        } catch {
+          // Retain the frame-local rectangle when top-level hit testing cannot confirm it.
+        }
+        selfCheckFailed++
+      }
+    }, target)
   }
   const probeMs = now() - probeStarted
 
-  /**
-   * H24 的最后一步：**目标几何取自目标自己**。
-   *
-   * 不能拿候选的 rect 代替——一个按钮里的 7 个候选各有自己的框，
-   * 折叠后留下那条若用"第一个候选的框"，描述的就是某个 span，不是按钮。
-   * 代价是**每个唯一目标**一次调用（不是每个候选）。
-   */
-  async function collectTargetRects(): Promise<Map<number, Rect>> {
-    const rects = new Map<number, Rect>()
-    const targets = new Set<number>()
-    for (const resolution of resolutions) {
-      if (resolution.hit && resolution.truncated !== true) targets.add(resolution.target)
-    }
-    for (const target of targets) {
-      // 快照里已经有这个目标的几何 ⇒ 不必再发一次 getContentQuads
-      const cached = snapshotBounds.get(target)
-      if (cached) {
-        rects.set(target, cached)
-        continue
+  async function collectTargetGeometry(sessionTarget: CdpChildTarget | undefined, bounds?: ReadonlyMap<number, Rect>) {
+    for (; groupStart < resolutions.length; groupStart++) {
+      const resolution = resolutions[groupStart]
+      if (!resolution.hit || resolution.truncated || resolution.role === 'RootWebArea' || resolution.role === 'WebArea') continue
+      const plan = planByIndex.get(resolution.index)
+      if (plan?.outcome !== 'planned') continue
+      const key = pageMapTargetKey(resolution.target, plan.frameId)
+      if (geometryAttempts.has(key)) continue
+      geometryAttempts.add(key)
+      let rect = bounds?.get(resolution.target)
+      // Quads from the root session are not frame-local for same-process descendants.
+      if (!rect && (plan.frameId === undefined || sessionTarget !== target)) {
+        try {
+          const { quads } = await port.send<{ quads?: number[][] }>(
+            'DOM.getContentQuads', { backendNodeId: resolution.target }, { target: sessionTarget })
+          const quad = quads?.[0]
+          if (quad && quad.length >= 8) {
+            const xs = [quad[0], quad[2], quad[4], quad[6]]
+            const ys = [quad[1], quad[3], quad[5], quad[7]]
+            const left = Math.min(...xs)
+            const top = Math.min(...ys)
+            rect = [left, top, Math.max(...xs) - left, Math.max(...ys) - top]
+          }
+        } catch {
+          // The confirmed candidate box is still usable if layout changed during observation.
+        }
       }
-      try {
-        const quads = await port.send<{ quads?: number[][] }>(
-          'DOM.getContentQuads',
-          { backendNodeId: target },
-          targetOption
-        )
-        const quad = quads.quads?.[0]
-        if (!quad || quad.length < 8) continue
-        const xs = [quad[0], quad[2], quad[4], quad[6]]
-        const ys = [quad[1], quad[3], quad[5], quad[7]]
-        const left = Math.min(...xs)
-        const top = Math.min(...ys)
-        rects.set(target, [left, top, Math.max(...xs) - left, Math.max(...ys) - top])
-      } catch {
-        // 拿不到（例如 display:none 后返回空数组）就退回候选框
-      }
+      if (!rect && resolution.matchedCandidate) rect = plan.rect
+      if (rect) targetGeometry.set(key, { rect })
     }
-    return rects
   }
 
   const map = assemblePageMap(plans, resolutions, {
     limit,
-    targetRects,
+    targetGeometry,
     scope: {
       documents: documentCount,
       includedDocuments: documentCount,

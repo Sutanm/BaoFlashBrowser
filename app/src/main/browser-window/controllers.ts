@@ -1,19 +1,30 @@
 import type { WindowController } from './types'
+import type { WebContents } from 'electron'
 import { CdpHubError, openCdpSession } from '../cdp-hub'
 import { observePageMap } from '../cdp-observe'
 import { makeObservationId, toTargetRefs } from '../capability-page-map'
-import type { TargetProducer } from '../../shared/capability'
+import type { ObservationIdentity } from '../capability-page-map'
+import { DEFAULT_PROFILE_ID, capabilityFailureText } from '../../shared/capability'
+import type { TargetProducer, TargetRef } from '../../shared/capability'
+import { validateTargetRef } from '../capability-contract'
+import { pageMapTargetKey } from '../cdp-page-map'
 import { OBSERVATION_WORLD_ID } from '../cdp-observation-scripts'
 import { tabRegistry } from '../tab-registry'
 import type { TabIdentitySnapshot } from '../tab-registry'
 
 export const controllers = new Map<number, WindowController>()
 
-function resolveTabPage(tabId: number) {
+function resolveTabController(tabId: number) {
   const identity = tabRegistry.snapshot(tabId)
   if (!identity) throw new CdpHubError('binding-stale')
   const controller = [...controllers.values()].find(({ window }) => window.id === identity.windowId)
-  const contents = controller?.resolveCdpPage(tabId)
+  if (!controller) throw new CdpHubError('unavailable')
+  return { controller, identity }
+}
+
+function resolveTabPage(tabId: number) {
+  const { controller, identity } = resolveTabController(tabId)
+  const contents = controller.resolveCdpPage(tabId)
   if (!contents || contents.isDestroyed() || contents.isCrashed()) throw new CdpHubError('unavailable')
   return { contents, identity }
 }
@@ -58,9 +69,46 @@ export async function captureTabPage(tabId: number) {
  */
 /** 观察序号：同一次文档（binding+navigation）内的多批引用要能区分开。 */
 let observationSequence = 0
+interface ObservationBatch {
+  expiresAt: number
+  producer: TargetProducer
+  targets: Set<string>
+}
+const observations = new Map<number, Map<string, ObservationBatch>>()
+const frameRevisions = new WeakMap<WebContents, number>()
+const observationLifetimeMs = 60_000
+const observationsPerTab = 8
 
-export async function observeTabPageMap(tabId: number, options: { limit?: number; mode?: 'snapshot' | 'probe'; occlusion?: 'auto' | 'on' | 'off'; producedBy?: TargetProducer } = {}) {
+tabRegistry.subscribe(({ tabId, from, to }) => {
+  if (!to || from?.bindingId !== to.bindingId || from?.navigationId !== to.navigationId) observations.delete(tabId)
+})
+
+export function invalidatePageObservations(tabId: number, contents: WebContents): void {
+  observations.delete(tabId)
+  frameRevisions.set(contents, (frameRevisions.get(contents) ?? 0) + 1)
+}
+
+type ObservationOptions = { limit?: number; mode?: 'snapshot' | 'probe'; occlusion?: 'auto' | 'on' | 'off'; producedBy?: TargetProducer }
+export type PageObservation = Awaited<ReturnType<typeof observeTabPageMap>>
+
+/** Main-process entry through the same capability policy and call log as tab actions. */
+export async function invokePageObservation(tabId: number, { producedBy = 'agent', ...options }: ObservationOptions = {}) {
+  const { controller, identity } = resolveTabController(tabId)
+  const result = await controller.runCapability({
+    context: { actor: producedBy, profileId: DEFAULT_PROFILE_ID },
+    target: { tabId, expectedBindingId: identity.bindingId, expectedNavigationId: identity.navigationId },
+    action: { ...options, name: 'page.observe' }
+  })
+  if (!result.ok) throw new Error(result.message)
+  if (!result.observation) throw new Error('page.observe returned no observation')
+  return result.observation
+}
+
+export async function observeTabPageMap(tabId: number, options: ObservationOptions = {}, expected?: ObservationIdentity) {
   const { contents, identity } = resolveTabPage(tabId)
+  if (expected && expected.bindingId !== identity.bindingId) throw new CdpHubError('binding-stale')
+  if (expected && expected.navigationId !== identity.navigationId) throw new CdpHubError('navigation-stale')
+  const frameRevision = frameRevisions.get(contents)
   const session = await openCdpSession(contents, identity)
   try {
     currentDocument(identity)
@@ -72,19 +120,75 @@ export async function observeTabPageMap(tabId: number, options: { limit?: number
       ...(options.occlusion === undefined ? {} : { occlusion: options.occlusion })
     })
     const snapshot = currentDocument(identity)
+    if (frameRevision !== frameRevisions.get(contents)) throw new CdpHubError('navigation-stale')
     /*
      * 顺带产出**合同里的短引用**：Page Map 说明"看见了什么"，
      * 而 Agent / Workflow / 人共同使用需要带代际、带产出者、可校验的地址。
      * 校验统一走 `validateTargetRef`，这里只负责产出。
      */
     const observationId = makeObservationId(snapshot, ++observationSequence)
-    const refs = toTargetRefs(result.map, snapshot, {
-      producedBy: options.producedBy ?? 'agent',
-      observationId
+    const producer = options.producedBy ?? 'agent'
+    const refs = toTargetRefs(result.map, snapshot, { producedBy: producer, observationId })
+    const now = performance.now()
+    const batches = observations.get(tabId) ?? new Map<string, ObservationBatch>()
+    for (const [id, batch] of batches) {
+      if (batch.expiresAt <= now) batches.delete(id)
+    }
+    if (batches.size >= observationsPerTab) batches.delete(batches.keys().next().value!)
+    batches.set(observationId, {
+      expiresAt: now + observationLifetimeMs,
+      producer,
+      targets: new Set(result.map.entries.map(entry => pageMapTargetKey(entry.target, entry.frameId)))
     })
+    observations.set(tabId, batches)
     return { identity: snapshot, map: result.map, dsl: result.dsl, stats: result.stats, refs, observationId }
   } finally {
     await session.close()
+  }
+}
+
+interface FrameTree {
+  frame: { id: string }
+  childFrames?: FrameTree[]
+}
+
+function hasFrame(tree: FrameTree | undefined, frameId: string): boolean {
+  return tree?.frame?.id === frameId || (tree?.childFrames?.some(child => hasFrame(child, frameId)) ?? false)
+}
+
+/** Check a minted short reference against the current document and live frame tree. */
+export async function validateObservedTarget(ref: TargetRef) {
+  const check = (frameExists: boolean) => validateTargetRef(ref, {
+    tab: (tabId) => {
+      const snapshot = tabRegistry.snapshot(tabId)
+      return snapshot && { ...snapshot, loading: false, flashContent: false }
+    },
+    blockedByLease: () => false,
+    shellElement: () => false,
+    observation: (tabId, id) => (observations.get(tabId)?.get(id)?.expiresAt ?? 0) > performance.now(),
+    frame: () => frameExists,
+    observedTarget: target => {
+      const batch = observations.get(target.tabId)?.get(target.observationId)
+      return target.kind === 'ax' && batch?.producer === target.producedBy &&
+        batch.targets.has(pageMapTargetKey(target.targetId, target.frameId))
+    }
+  })
+  const initial = check(true)
+  if (!initial.ok) return initial
+  let session
+  try {
+    if (ref.frameId === undefined) {
+      resolveTabPage(ref.tabId)
+      return check(true)
+    }
+    session = await openTabCdpSession(ref.tabId)
+    const { frameTree } = await session.getFrameTree() as { frameTree?: FrameTree }
+    return check(hasFrame(frameTree, ref.frameId) || session.children().some(child => child.targetId === ref.frameId))
+  } catch {
+    const current = check(false)
+    return current.ok ? { ok: false as const, code: 'observation-stale' as const, message: capabilityFailureText['observation-stale'] } : current
+  } finally {
+    await session?.close()
   }
 }
 
