@@ -364,6 +364,7 @@ export function createActionWorld(deps: {
       disabled,
       editable,
       inert: inertFromAxChain(chain),
+      ...(oopif ? { oopif: true } : {}),
       // OOPIF 的遮挡判定做不到：如实跳过，回执里看得见。
       ...(oopif ? { skipChecks: ['receives-events'] as const } : {})
     }
@@ -480,6 +481,7 @@ export function createActionWorld(deps: {
     }
   }
 }
+
 
 
 

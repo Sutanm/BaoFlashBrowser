@@ -176,4 +176,52 @@ describe('执行器', () => {
   })
 })
 
+describe('OOPIF 键盘输入的护栏', () => {
+  /**
+   * 外部实测（orca #29000）：焦点在跨站点 iframe 里时 `webContents.insertText`
+   * 会把**渲染进程打崩**；而主会话发出的键也不会路由进 OOPIF。
+   * 所以 `page.type` 在 OOPIF 上必须**拒绝**，不能冒险插入。
+   */
+  it('OOPIF 上的 page.type 明确拒绝，且不产生任何副作用', async () => {
+    const calls: string[] = []
+    const world: ActionWorld = {
+      probe: async () => ({
+        rect: [0, 0, 10, 10] as const,
+        receivesEvents: true,
+        editable: true,
+        oopif: true,
+        skipChecks: ['receives-events'] as const
+      }),
+      click: async () => { calls.push('click') },
+      type: async () => { calls.push('type') },
+      key: async () => { calls.push('key') },
+      scroll: async () => { calls.push('scroll') },
+      now: () => 1000
+    }
+    const receipt = await runPageAction('page.type', { text: 'x' }, world, { targetId: '42' })
+    expect(calls).toEqual([])
+    expect(receipt.effective).toBe(false)
+    expect(receipt.failure?.code).toBe('frame-unsupported')
+    expect(receipt.frameFailure).toBe('oopif-keyboard-unsupported')
+  })
 
+  it('OOPIF 上的 page.click 仍然放行（点击通道是好的）', async () => {
+    const calls: string[] = []
+    const world: ActionWorld = {
+      probe: async () => ({
+        rect: [0, 0, 10, 10] as const,
+        receivesEvents: true,
+        oopif: true,
+        skipChecks: ['receives-events'] as const
+      }),
+      click: async () => { calls.push('click') },
+      type: async () => { calls.push('type') },
+      key: async () => { calls.push('key') },
+      scroll: async () => { calls.push('scroll') },
+      now: () => 1000
+    }
+    const receipt = await runPageAction('page.click', {}, world, { targetId: '42' })
+    expect(calls).toEqual(['click'])
+    expect(receipt.effective).toBe(true)
+  })
+})

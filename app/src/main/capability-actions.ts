@@ -140,6 +140,21 @@ export async function runPageAction(
     }
     case 'page.type': {
       /*
+       * **OOPIF 的键盘输入不能走这里。**
+       *
+       * 实测与外部对照（orca #29000）：
+       * - 主会话发出的键**不会路由进 OOPIF**（输入按窗口的 frame tree 焦点路由）；
+       * - `webContents.insertText` 在焦点位于跨站点 iframe 时会把**渲染进程打崩**。
+       *
+       * 所以这里**拒绝**，而不是冒险插入。正路是把 `Input.insertText` 发到
+       * **OOPIF 自己的会话**——那需要给 A2 的"禁 Input.*"裁决开一个受限例外。
+       */
+      if (state.oopif === true) {
+        const receipt = failed('frame-unsupported', startedAt, world.now(), checks.skipped, checks.passed)
+        receipt.frameFailure = 'oopif-keyboard-unsupported'
+        return receipt
+      }
+      /*
        * 先真点一下目标再输入。
        *
        * 实测：只做 `DOM.focus` 时节点确实成了 `activeElement`，但编辑命令

@@ -63,6 +63,14 @@ export interface ActionabilityInput {
    */
   frameFailure?: string
   /**
+   * 目标是否在跨站点子帧（OOPIF）里。
+   *
+   * 需要它是因为**键盘输入对 OOPIF 是另一套通道**：主会话的键不路由进 OOPIF，
+   * 而 `webContents.insertText` 在焦点位于跨站点 iframe 时实测会**崩溃渲染进程**
+   * （orca #29000 的对照表）。所以 `page.type` 必须在动手前知道这件事。
+   */
+  oopif?: boolean
+  /**
    * 明确跳过的检查（不是"通过"，是"做不到"）。
    *
    * 例如子帧目标：`DOM.getNodeForLocation` 只在根文档解析，看不到 iframe 内部，

@@ -695,3 +695,51 @@ point: {...}
 | OOPIF **键盘输入** | 业界公开的难题（见 §11.2 的 Claude issue：点击能到、键入到不了）。`page.type` 对 OOPIF 仍不可靠 |
 | OOPIF 的遮挡/裁剪判定 | 命中测试不可用，只能跳过 |
 
+
+### 10.12 OOPIF 键盘输入：能自动化，但通道不同（2026-12-12 调研 + 护栏）
+
+#### 结论：能，但**不是**主会话的输入通道
+
+[orca #29000 的 Electron 实测对照](https://github.com/stablyai/orca/pull/29000/files)：
+
+| 方式 | 到达 | 结果 |
+| --- | --- | --- |
+| `webContents.sendInputEvent` key/char（同站点 iframe 内有焦点） | 该 iframe | ✅ |
+| **CDP key / `insertText` 发到 OOPIF 自己的会话** | 该 iframe | ✅ |
+| **`webContents.insertText`，焦点在跨站点 iframe 里** | — | 💥 **渲染进程崩溃** |
+
+[browser-use 的 JetBlue 记录](https://browser-use.com/skills/jetblue.md)（支付卡 PAN/CVV 在 TokenEx OOPIF 里）：
+向**顶层会话**发 `Input.dispatchKeyEvent` **不会路由进 OOPIF**，`type_text()` 与页面会话 CDP 按键
+**都静默失败**；**有效做法是附加到 OOPIF 会话**。
+
+原因见 [orca 的焦点隔离文档](https://github.com/stablyai/orca/blob/136dc46477b22981afc4cb574b2b29982ce405fe/docs/reference/agent-browser-focus-isolation.md)：
+**Chromium 按窗口 frame tree 的焦点路由输入，而不是按命令来自哪个 debugger。**
+
+#### 这条结论直接命中我们的实现，所以先加了护栏
+
+我们的 `page.type` 走 `webContents.insertText`。对 OOPIF 目标它原本会：
+probe 通过 → 点击聚焦 → `insertText` → **按上表可能崩渲染进程**。
+
+已加护栏：`ActionabilityInput.oopif` 标记 + `page.type` 在 OOPIF 上直接拒绝：
+
+```
+failure.code  = frame-unsupported
+frameFailure  = oopif-keyboard-unsupported
+副作用         = 无（不点击、不插入）
+```
+
+`page.click` 在 OOPIF 上**仍放行**（点击通道是好的，§10.11 已验证）。
+
+#### 要做 OOPIF 键盘，需要一次架构裁决
+
+必须允许 **`Input.insertText` / `Input.dispatchKeyEvent` 发到 OOPIF 的会话**。
+而 A2 已裁决「禁 `Input.*`」（与 `sendInputEvent` 选路重复）。所以需要开一个**受限例外**：
+
+| 约束 | 内容 |
+| --- | --- |
+| 只允许两个方法 | `Input.insertText` / `Input.dispatchKeyEvent` |
+| **必须带子会话 target** | 主会话使用一律拒绝——那正是"静默失败"的那条路 |
+| 参数白名单 | 文本长度、事件类型、修饰键枚举 |
+| 审计 | 记录"这次输入走的是 OOPIF 通道" |
+
+未做这一步之前，OOPIF 里的表单**只能点击、不能输入**——这是当前明确的边界。
