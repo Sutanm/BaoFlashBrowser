@@ -367,6 +367,7 @@ export function createActionWorld(deps: {
       editable,
       inert: inertFromAxChain(chain),
       ...(oopif ? { oopif: true } : {}),
+      ...(oopif && localRect ? { localRect } : {}),
       ...(typeof self.value?.value === 'string' ? { value: self.value.value } : {}),
       // OOPIF 的遮挡判定做不到：如实跳过，回执里看得见。
       ...(oopif ? { skipChecks: ['receives-events'] as const } : {})
@@ -405,6 +406,35 @@ export function createActionWorld(deps: {
         sink.sendInputEvent({ type: 'mouseDown', x, y, button, clickCount: i + 1 })
         sink.sendInputEvent({ type: 'mouseUp', x, y, button, clickCount: i + 1 })
       }
+    },
+    /**
+     * OOPIF 专用输入：**全部发到该帧自己的会话**。
+     *
+     * 关键一步：用**子会话的 `Input.dispatchMouseEvent`** 在**帧内坐标**上点击，
+     * 让该帧的渲染进程自己收到点击并取得 frame 级焦点；
+     * 主会话的 `sendInputEvent` 可能只命中 `<iframe>` 元素，焦点留在父帧。
+     */
+    async typeInFrame(frame: string, targetId: string, text: string, options: { clear: boolean; point?: { x: number; y: number } }) {
+      if (!port.sendFor) throw new Error('no-frame-routing')
+      const send = (method: string, params: Record<string, unknown>) => port.sendFor!(frame, method, params)
+      if (options.point) {
+        const base = { x: Math.round(options.point.x), y: Math.round(options.point.y), button: 'left', clickCount: 1 }
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base })
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base })
+      }
+      const backendNodeId = Number(targetId)
+      if (Number.isFinite(backendNodeId)) {
+        await port.withDomainFor!(frame, 'DOM', () => send('DOM.focus', { backendNodeId }))
+      }
+      const key = (type: 'keyDown' | 'keyUp', k: string, code: string, vk: number, modifiers: number, commands?: string[]) =>
+        send('Input.dispatchKeyEvent', { type, key: k, code, windowsVirtualKeyCode: vk, modifiers, ...(commands ? { commands } : {}) })
+      if (options.clear) {
+        await key('keyDown', 'a', 'KeyA', 65, 2, ['selectAll'])
+        await key('keyUp', 'a', 'KeyA', 65, 0)
+        await key('keyDown', 'Backspace', 'Backspace', 8, 0)
+        await key('keyUp', 'Backspace', 'Backspace', 8, 0)
+      }
+      await send('Input.insertText', { text })
     },
     async type(text, options) {
       /*
@@ -484,6 +514,7 @@ export function createActionWorld(deps: {
     }
   }
 }
+
 
 
 

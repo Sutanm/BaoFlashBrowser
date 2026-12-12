@@ -30,6 +30,8 @@ export interface ActionWorld {
   probe(targetId: string, frameId?: string): Promise<ActionabilityInput | null>
   click(point: { x: number; y: number }, options: { button: 'left' | 'right' | 'middle'; clickCount: number }): Promise<void>
   type(text: string, options: { clear: boolean }): Promise<void>
+  /** OOPIF 专用：文本送进该帧自己的会话（含子会话鼠标点击取焦点）。 */
+  typeInFrame?(frameId: string, targetId: string, text: string, options: { clear: boolean; point?: { x: number; y: number } }): Promise<void>
   key(keys: string): Promise<void>
   scroll(point: { x: number; y: number } | undefined, deltaX: number, deltaY: number): Promise<void>
   /** 聚焦目标节点（page.type 用）。返回是否成功；失败时实现方会自己降级。 */
@@ -157,9 +159,36 @@ export async function runPageAction(
        * **OOPIF 自己的会话**——那需要给 A2 的"禁 Input.*"裁决开一个受限例外。
        */
       if (state.oopif === true) {
-        const receipt = failed('frame-unsupported', startedAt, world.now(), checks.skipped, checks.passed)
-        receipt.frameFailure = 'oopif-keyboard-unsupported'
-        return receipt
+        /*
+         * OOPIF 键盘：全部走该帧自己的会话。
+         * 关键是用**子会话的鼠标事件**在**帧内坐标**上点击——
+         * 主会话的 sendInputEvent 可能只命中 <iframe>，焦点留在父帧。
+         */
+        const oopifText = typeof params.text === 'string' ? params.text : ''
+        const oopifClear = params.clear !== false
+        const local = state.localRect
+        if (options.frameId === undefined || options.targetId === undefined || world.typeInFrame === undefined) {
+          const receipt = failed('frame-unsupported', startedAt, world.now(), checks.skipped, checks.passed)
+          receipt.frameFailure = 'oopif-keyboard-unsupported'
+          return receipt
+        }
+        try {
+          await world.typeInFrame(options.frameId, options.targetId, oopifText, {
+            clear: oopifClear,
+            ...(local ? { point: { x: local[0] + local[2] / 2, y: local[1] + local[3] / 2 } } : {})
+          })
+        } catch (error) {
+          const receipt = failed('frame-unsupported', startedAt, world.now(), checks.skipped, checks.passed)
+          receipt.frameFailure = 'oopif-keyboard-failed: ' + String((error as Error)?.message ?? error)
+          return receipt
+        }
+        return {
+          effective: true,
+          elapsedMs: Math.max(0, Math.round(world.now() - startedAt)),
+          skippedChecks: checks.skipped,
+          passedChecks: checks.passed,
+          point
+        }
       }
       /*
        * 先真点一下目标再输入。
@@ -237,6 +266,7 @@ async function runWithoutTarget(
     passedChecks: []
   }
 }
+
 
 
 

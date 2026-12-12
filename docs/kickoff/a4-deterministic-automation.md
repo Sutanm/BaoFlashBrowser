@@ -409,7 +409,7 @@ smoke 里对动画元素**只断言回执结构**，并写明"第二刀补上后
 
 | # | 局限 | 影响 |
 | --- | --- | --- |
-| 7 | ~~跨站点子帧（OOPIF）不支持动作~~ | **点击已打通**（§10.11）；**键盘仍不通**，三条通道都试过且失败可证（§10.15） |
+| 7 | ~~跨站点子帧（OOPIF）~~ | **点击与键盘都已打通**（§10.11 / §10.16）：键盘必须走子会话的鼠标点击 + `Input.*`；遮挡判定如实跳过 |
 | 8 | 只有四个动作：`click` / `type` / `key` / `scroll` | 没有 `hover` / `drag` / `select` / `check` / `upload` |
 | 9 | ~~无输入法/组合输入~~ | **已改**（§10.7）：走 `insertText` + 编辑命令；**未验证**与用户正在输入法组合时的相互影响 |
 | 10 | `key` 只发 `keyDown`/`keyUp`，不发 `char` | 对"按一下产生一个字符"的场景可能无效（该用 `type`） |
@@ -872,4 +872,50 @@ OOPIF 的 page.type → frame-unsupported + oopif-keyboard-unsupported（无副�
 | OOPIF 点击 | ✅ 可用（§10.11） |
 | OOPIF 键盘 | ❌ 三条通道都不行；**失败可被证明**（`postMessage`） |
 | 产品行为 | 明确拒绝，不假装成功 |
+
+
+### 10.16 OOPIF 键盘：打通了（2026-12-12）
+
+§10.15 留下的那个假设是对的：**问题在"点击"这一步没把 frame 级焦点交给 OOPIF**。
+
+#### 关键差别
+
+| 点击方式 | 结果 |
+| --- | --- |
+| 主会话 `sendInputEvent`（顶层坐标） | 可能只命中 `<iframe>` 元素，**焦点留在父帧** |
+| **子会话 `Input.dispatchMouseEvent`（帧内坐标）** | **该帧渲染进程自己收到点击并取得焦点** |
+
+改了这一处之后，配合子会话的 `DOM.focus` + `Input.insertText`，
+文字**真的落进了**跨站点 iframe 的输入框。
+
+#### 验证（不是看 `effective`，是看内层收到了什么）
+
+smoke `tests/smoke/a4-oopif-type.test.cjs`：外层 `127.0.0.1`、内层 `localhost`
+（不同 host ⇒ 真 OOPIF），内层在 `input` 事件里 `postMessage` 回传值：
+
+```
+effective: true
+skippedChecks: ['receives-events']
+innerValue: 'hello-oopif'     ← 关键断言
+```
+
+**这条断言盯的是"文字真的进去了"**，而不是回执自己的说法——因为这一路
+已经有两次"回执说成功、其实没进去"（§10.13、§10.15）。
+
+#### 落地形态
+
+| 项 | 内容 |
+| --- | --- |
+| 允许集 | 只开三个方法：`Input.insertText` / `Input.dispatchKeyEvent` / `Input.dispatchMouseEvent` |
+| hub 强制 | `requiresChildSession`：这三个方法**不带子会话 target 一律拒绝**（`child-session-required`） |
+| 其它 Input | 仍然禁止（`Input.synthesizeScrollGesture` 有测试钉住） |
+| OOPIF `page.type` | 子会话鼠标点击取焦 → `DOM.focus` → 全选删除 → `insertText` |
+| 回执 | `skippedChecks` 里如实记着 `receives-events`（OOPIF 的遮挡判定做不到） |
+
+#### 仍未做
+
+| 项 | 说明 |
+| --- | --- |
+| OOPIF 内的遮挡/裁剪判定 | 命中测试在子会话不可用（`command-failed`） |
+| OOPIF 的 `page.key` 等其它动作 | 只有 `page.type` 走了这条通道 |
 

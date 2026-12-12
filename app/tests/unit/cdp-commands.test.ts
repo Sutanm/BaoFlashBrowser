@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allowedMethods, checkParams, classifyMethod } from '../../src/main/cdp-commands'
+import { allowedMethods, checkParams, classifyMethod, requiresChildSession } from '../../src/main/cdp-commands'
 
 /**
  * 方法分类表（契约 H11 / §3.1）。
@@ -36,11 +36,19 @@ describe('CDP 方法分类', () => {
     if (result.kind === 'forbidden') expect(result.reason).toContain('H9')
   })
 
-  it('四类"第四条执行通道"都被禁：Runtime / Input / Emulation / Target', () => {
-    for (const method of ['Runtime.evaluate', 'Input.dispatchMouseEvent',
-      'Emulation.setPageScaleFactor', 'Target.attachToTarget']) {
+  it('第四条执行通道仍被禁：Runtime / Emulation / Target', () => {
+    for (const method of ['Runtime.evaluate', 'Emulation.setPageScaleFactor', 'Target.attachToTarget']) {
       expect(classifyMethod(method).kind, method).toBe('forbidden')
     }
+  })
+
+  it('Input 只对 OOPIF 开三个方法的例外，且必须带子会话', () => {
+    for (const method of ['Input.insertText', 'Input.dispatchKeyEvent', 'Input.dispatchMouseEvent']) {
+      expect(classifyMethod(method).kind, method).toBe('allowed')
+      expect(requiresChildSession(method), method).toBe(true)
+    }
+    // 其它 Input 方法一概不放行——例外必须最小
+    expect(classifyMethod('Input.synthesizeScrollGesture').kind).toBe('forbidden')
   })
 
   it('Page 的写与截图被禁，但观察类放行', () => {
@@ -113,4 +121,6 @@ describe('方法参数约束（H19 / H25）', () => {
     expect(checkParams('Page.getLayoutMetrics', { anything: 1 })).toBeUndefined()
   })
 })
+
+
 

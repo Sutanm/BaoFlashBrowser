@@ -73,6 +73,8 @@ export interface ActionabilityInput {
   /** AX 的 value（文本输入框的内容）。page.type 用它做**效果验证**：
    *  输完再读一次，值没变就是没生效——这正是 OOPIF 那次没能发现的失败。 */
   value?: string
+  /** OOPIF 的**帧内**矩形：子会话的鼠标事件要用帧内坐标，不能用顶层坐标。 */
+  localRect?: readonly [number, number, number, number]
   /**
    * 明确跳过的检查（不是"通过"，是"做不到"）。
    *
@@ -156,5 +158,6 @@ function passes(check: ActionabilityCheck, input: ActionabilityInput): boolean {
       return input.receivesEvents === true
   }
 }
+
 
 

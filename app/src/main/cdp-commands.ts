@@ -45,6 +45,11 @@ const ALLOWED = new Map<string, { methodClass: MethodClass; domain?: CdpDomain; 
   // 聚焦指定节点：page.type 用它保证输入落到目标上，而不是依赖调用方先点一下。
   ['DOM.focus', { methodClass: 'observe', domain: 'DOM' }],
   // 动画状态：用来判 stable（元素是否还在动）。事件驱动，按 backendNodeId 定位动画目标。
+  // **受限例外（A4）**：OOPIF 的键盘/指针输入必须发到该帧自己的会话；
+  // hub 强制 child-session-required，主会话使用一律拒绝。
+  ['Input.insertText', { methodClass: 'observe' }],
+  ['Input.dispatchKeyEvent', { methodClass: 'observe' }],
+  ['Input.dispatchMouseEvent', { methodClass: 'observe' }],
   ['Animation.enable', { methodClass: 'observe', domain: 'Animation' }],
   ['Animation.disable', { methodClass: 'observe', domain: 'Animation' }],
   // 取 iframe 元素在父帧里的权威几何：子帧坐标换到顶层要用它（R2：每层取权威值，不累加自算）
@@ -100,6 +105,12 @@ export function checkParams(method: string, params: Record<string, unknown> = {}
   return undefined
 }
 
+const CHILD_SESSION_ONLY = new Set(['Input.insertText', 'Input.dispatchKeyEvent', 'Input.dispatchMouseEvent'])
+
+export function requiresChildSession(method: string): boolean {
+  return CHILD_SESSION_ONLY.has(method)
+}
+
 export function classifyMethod(method: string): Classification {
   const allowed = ALLOWED.get(method)
   if (allowed) {
@@ -120,6 +131,7 @@ export function classifyMethod(method: string): Classification {
 export function allowedMethods(): string[] {
   return [...ALLOWED.keys()].sort()
 }
+
 
 
 
