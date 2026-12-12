@@ -399,7 +399,7 @@ smoke 里对动画元素**只断言回执结构**，并写明"第二刀补上后
 | # | 局限 | 现状 |
 | --- | --- | --- |
 | 4 | `stable` 对**合成器动画**不可靠 | transform 动画跑在合成器上，主线程 `getContentQuads` 未必反映；靠 CDP `Animation` 域才能判准（第二刀） |
-| 5 | 子帧内 `receives-events` **无法判定** | `DOM.getNodeForLocation` 只在根文档解析；如实写进 `skippedChecks` |
+| 5 | ~~子帧内 `receives-events` 无法判定~~ | **已证伪（2026-12-12）**：`DOM.getNodeForLocation` 对同源子帧内的点**能**返回内部节点（`frameId` 是子帧）。之前那次判定失败是双重偏移 bug 造成的，已修并去掉 `skipChecks` |
 | 6 | `inert` 依赖 AX `ignoredReasons` | 若某内核不提供该原因，会退回"不判"（当前 156 实测可用） |
 
 #### C. 覆盖不到的场景
@@ -422,3 +422,44 @@ smoke 里对动画元素**只断言回执结构**，并写明"第二刀补上后
 
 > 教训：**反遗漏测试要覆盖"声明与实现一致"，不能只覆盖"声明之间自洽"。**
 > 前者才防得住"给 UI 一个改了没用的输入框、一个永远不会出现的失败码"。
+
+
+## 11. 局限的可行性调查（2026-12-12）
+
+逐条查"到底是做不到，还是代价大"，先本地实测，再联网核对。
+
+### 11.1 本地实测（`app/.tmp/a3-real/limits-probe.cjs`）
+
+| 探针 | 结果 | 结论 |
+| --- | --- | --- |
+| `Animation.enable` | `unknown-method` | **是我们白名单没登记**，不是 CDP 不支持 |
+| `getNodeForLocation` 打同源子帧内的点 | `backendNodeId` 是内部节点，`frameId` 是子帧 | **子帧命中测试本来就能用** |
+| `webContents.insertText` | 存在 | 输入法/中文有便宜的正路 |
+| `Animation.source.backendNodeId` | 协议里有 | `stable` 可按**节点**判动画 |
+
+### 11.2 联网核对（三条关键）
+
+| 来源 | 结论 | 对我们的意义 |
+| --- | --- | --- |
+| [Playwright actionability 拆解](https://iqilian.com/learn/pw-actionability-jiedu/) | `stable` 的实现是"**连续两个动画帧里 bounding box 不变**"，跑在**页面注入脚本**里（`requestAnimationFrame` + `getBoundingClientRect`），阈值 `_stableRafCount` | 我们的思路没错，**错在执行位置**：CDP 的 `getContentQuads` 走主线程，合成器动画看不到 |
+| [Claude in Chrome #85779](https://github.com/anthropics/claude-code/issues/85779) | OOPIF 里**点击可以到，键盘输入根本到不了** | OOPIF 的 pointer 通道比键盘通道成熟；两者要分别评估 |
+| [pydoll Shadow DOM 架构](https://github.com/autoscrawl-labs/pydoll/blob/07f4d9a934c6c1bd4e68a63da0ce7ce902ecb27e/docs/zh/deep-dive/architecture/shadow-dom.md) | OOPIF 的正规做法是**把 CDP 命令路由到该帧的会话**（含 `Input.dispatchMouseEvent`），坐标相对该帧视口 | 与我们的 `children()` 路由思路一致；键盘另需焦点处理 |
+
+补充：orca 的 [`fix(browser): refuse agent fill and focus while the user composes with an IME`](https://github.com/stablyai/orca/pull/44331)
+说明**我们的 `page.type` 清空策略（Ctrl+A + Backspace）在用户正在输入法组合时会把未提交的音节吞掉**——
+这是产品级风险，不只是技术局限。
+
+### 11.3 结论：没有一条是"不能实现"
+
+| # | 局限 | 判定 | 正路 | 代价 |
+| --- | --- | --- | --- | --- |
+| 4 | `stable` 判不出合成器动画 | **能，位置错** | 挪到页面侧按 rAF 比两帧（同 Playwright），或登记 `Animation` 域按 `source.backendNodeId` 判 | 中：前者要 Element↔TargetRef 桥；后者要事件状态机 |
+| 5 | 子帧 `receives-events` | **本来就能** | 无需做——原判定是被偏移 bug 误伤 | 0 |
+| 6 | `inert` 依赖 AX 原因 | 能 | 保持；AX 不给原因时降级为"不判"并记录 | 0 |
+| 7 | OOPIF 动作 | **能，代价中** | pointer：顶层坐标 + 浏览器路由（待实测）；键盘：路由到子会话 + 焦点 | 中 |
+| 9 | 输入法/中文 | **能，便宜** | `webContents.insertText`；清空前检查是否有正在进行的组合 | 小 |
+| 10 | `key` 不发 `char` | 能 | 补 `char` 事件 | 很小 |
+| 11 | `scroll` 固定坐标 | 能 | 用目标中心或视口中心作为滚轮坐标 | 很小 |
+| 3 | `no-effect` | 能 | 比较动作前后状态（`observe` 两次 + diff） | 中，属第二刀 |
+
+> **一句话**：这 12 条局限里，只有 `stable` 与 OOPIF 键盘是"要先补基础设施"，其余是工作量问题，没有一条是原理上做不到。

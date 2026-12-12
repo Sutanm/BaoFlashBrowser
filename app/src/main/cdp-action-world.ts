@@ -254,12 +254,6 @@ export function createActionWorld(deps: {
       visibility: 'visible',
       animating,
       receivesEvents,
-      /*
-       * 子帧目标无法判 receives-events：`DOM.getNodeForLocation` **只在根文档里解析**，
-       * 同一个 session 也看不到 iframe 内部（命中会停在 `<iframe>` 元素上）。
-       * 与其报一个假的 not-receiving，不如如实标成跳过 —— 回执里看得见。
-       */
-      ...(frameId === undefined ? {} : { skipChecks: ['receives-events'] as const }),
       disabled,
       editable,
       inert: inertFromAxChain(chain)
