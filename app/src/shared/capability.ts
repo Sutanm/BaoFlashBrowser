@@ -31,6 +31,14 @@ export const ACTOR_KINDS: readonly ActorKind[] = ['human-ui', 'agent', 'workflow
 /** 指代的产出者（架构 §6.5）。人机共用同一地址空间，必须能回答「谁指的」。 */
 export type TargetProducer = 'human-ui' | 'agent' | 'workflow' | 'system'
 
+/** Versioned, JSON-safe recipe. V1 locates an exact ID in an explicitly scoped top document. */
+export interface DurableTargetSpec {
+  version: 1
+  kind: 'dom'
+  origin: string
+  locator: { by: 'id'; value: string }
+}
+
 export const TARGET_PRODUCERS: readonly TargetProducer[] = ['human-ui', 'agent', 'workflow', 'system']
 
 /**

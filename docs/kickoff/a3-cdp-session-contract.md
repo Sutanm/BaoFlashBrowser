@@ -2289,3 +2289,34 @@ smoke 也加了同样的等长/同序/身份断言。
 | 1 | `page.observe` 还没登记进 `CapabilityAction`——合同的注释写着"只登记真的要做"，可以登记了，但还需要执行器 |
 | 2 | **没有点击/输入能力消费这些引用**：A3 只产出了地址，还没有"按地址动作"的一侧（属 A4） |
 | 3 | 短引用的**存活期**没有显式管理（什么时候该整批失效、失效后如何重取） |
+
+## 42. 退出条件复验（2026-12-12）
+
+第 41.4 节是当时的实现快照。当前 `page.observe` 走主进程能力分发，短引用的批次和生命周期已建立。退出证据按 [A3 立项 §9.3](a3-page-map.md#93-退出证据) 核对，实测入口与结果见 [A3 验收记录](../reports/2026-12-12-a3-acceptance.md)。
+
+### 42.1 地址重查与持久配方
+
+短引用先过 `validateTargetRef`，再从所属 CDP target 读取节点和最新 quad。命中必须落在同一帧，并匹配原始 `backendNodeId` 或解析到该节点的 AX 祖先。不同节点占据同个框时，返回显式失效。子 target 分离记为 `frame-gone`，标签代际变化时优先沿用契约的失效码。
+
+持久配方 v1 支持 HTTP(S) 顶层文档的指定 origin 与精确元素 ID。它可保存为 JSON，跨导航时重新查完整顶层快照，唯一匹配且通过实时重查后产出新短引用。重复 ID 返回 `ambiguous`。v1 的字段限定为 `version`、`kind`、`origin` 和 `locator`。帧路径与其他定位策略需要独立版本定义。
+
+### 42.2 坐标与覆盖
+
+Page Map 对外矩形携带 `space` 和 `values`。子帧视口矩形还要求 `frameId`。主帧矩形使用顶层 CSS 视口坐标。文档、帧内视口、顶层视口、视图 DIP 和物理像素使用显式转换。往返在保留浮点的条件下检查，CSS 域容差为 `1e-7`，DIP 与物理像素域为 `1e-6`。命中点或像素输出的量化边界沿用 [A3 立项 §4.2](a3-page-map.md#42-两级容差分别定义)。
+
+closed shadow root 的节点由 CDP 快照采集，地图给出 `closedShadowNodes` 和页面 JS 降级警告。Canvas 与 Flash 描述为 `not-structurable` surface。同页的普通 DOM 控件仍按 Page Map 规则进入地图。回归使用本地 fixture，Flash 测试要求插件实际加载成功后断言。
+
+### 42.3 换内核基线
+
+在 `app` 下运行 `node scripts/check-a3-kernel.cjs`。执行器构建应用层，并直接使用 `ELECTRON_EXEC_PATH` 指向的内核。默认取 `.runtime/win-x64/electron.exe`。
+
+| Electron 45.6.1 / Chromium 156.0.8078.129 | 本地结果 | 能力不可用时的影响 |
+| --- | --- | --- |
+| `DOMSnapshot.captureSnapshot`，含 `bounds`、`paintOrders` 和 `styles` | 可用 | 缺失布局、遮挡与 surface 证据，Page Map 验收失败。 |
+| `DOM.getNodeForLocation` | 可用 | 指针可达性未知，节点重查显式失效。 |
+| `DOM.getContentQuads` | 可用 | 无法取得实时目标几何，节点重查显式失效。 |
+| `DOM.getFrameOwner` | 可用 | 保留帧内矩形，省略无法验证的顶层矩形。 |
+| `Accessibility.getAXNodeAndAncestors` | 可用 | 候选缺少 AX 身份，无法确认目标。 |
+| Hub `Target.setAutoAttach`，跨站 iframe 子 target | 可用 | 当前 target 可观察，跨进程子帧无法寻址。 |
+
+`Target` 的附加过程由 CDP Hub 持有。基线以真实跨进程子 target 能被自动发现和探测为判据。

@@ -55,7 +55,7 @@ import { isTabGroupColor, tabGroupName } from '../shared/tab-groups'
 import type { TabGroup } from '../shared/tab-groups'
 import { nextZoomLevel, zoomLevelOfFactor } from '../shared/zoom'
 import type { ZoomDirection } from '../shared/zoom'
-import { captureTabPage, controllers, invalidatePageObservations, invokePageObservation, observeTabPageMap, openTabCdpSession, readTabFrameTree, refreshAllWindows, validateObservedTarget } from './browser-window/controllers'
+import { captureTabPage, controllers, invalidatePageObservations, invokePageObservation, observeTabPageMap, openTabCdpSession, readTabFrameTree, recheckObservedTarget, refreshAllWindows, resolveDurablePageTarget, validateObservedTarget } from './browser-window/controllers'
 import { CdpHubError } from './cdp-hub'
 import { createEngineSwitch } from './browser-window/engine-switch'
 import { createWindowFavicons, faviconForUrl, faviconProjection } from './browser-window/favicons'
@@ -4123,6 +4123,8 @@ if (!app.isPackaged) {
   /** A3：在真页面上跑一次完整观察，产出 Page Map（端到端验证用）。 */
   globals.__baoObservePageMap = invokePageObservation
   globals.__baoValidateObservedTarget = validateObservedTarget
+  globals.__baoRecheckObservedTarget = recheckObservedTarget
+  globals.__baoResolveDurablePageTarget = resolveDurablePageTarget
   /**
    * 拖动期跟随会话（拖出 / 实时拖出共用）。没有会话时为 `null`。
    *

@@ -2,6 +2,10 @@ import type { WindowController } from './types'
 import type { WebContents } from 'electron'
 import { CdpHubError, openCdpSession } from '../cdp-hub'
 import { observePageMap } from '../cdp-observe'
+import { recheckPageAddress } from '../cdp-address'
+import { parseDurableTargetSpec } from '../cdp-durable-address'
+import { findSnapshotElementIds } from '../cdp-snapshot-candidates'
+import type { CapabilityDecision } from '../capability-contract'
 import { makeObservationId, toTargetRefs } from '../capability-page-map'
 import type { ObservationIdentity } from '../capability-page-map'
 import { DEFAULT_PROFILE_ID, capabilityFailureText } from '../../shared/capability'
@@ -157,8 +161,8 @@ function hasFrame(tree: FrameTree | undefined, frameId: string): boolean {
 }
 
 /** Check a minted short reference against the current document and live frame tree. */
-export async function validateObservedTarget(ref: TargetRef) {
-  const check = (frameExists: boolean) => validateTargetRef(ref, {
+function checkObservedTarget(ref: TargetRef, frameExists: boolean): CapabilityDecision {
+  return validateTargetRef(ref, {
     tab: (tabId) => {
       const snapshot = tabRegistry.snapshot(tabId)
       return snapshot && { ...snapshot, loading: false, flashContent: false }
@@ -173,6 +177,10 @@ export async function validateObservedTarget(ref: TargetRef) {
         batch.targets.has(pageMapTargetKey(target.targetId, target.frameId))
     }
   })
+}
+
+export async function validateObservedTarget(ref: TargetRef) {
+  const check = (frameExists: boolean) => checkObservedTarget(ref, frameExists)
   const initial = check(true)
   if (!initial.ok) return initial
   let session
@@ -187,6 +195,60 @@ export async function validateObservedTarget(ref: TargetRef) {
   } catch {
     const current = check(false)
     return current.ok ? { ok: false as const, code: 'observation-stale' as const, message: capabilityFailureText['observation-stale'] } : current
+  } finally {
+    await session?.close()
+  }
+}
+
+/** Check a fresh hit against the registered reference before returning its original identity. */
+export async function recheckObservedTarget(ref: TargetRef) {
+  const initial = checkObservedTarget(ref, true)
+  if (!initial.ok) return initial
+  let session
+  try {
+    session = await openTabCdpSession(ref.tabId)
+    const { frameTree } = await session.getFrameTree() as { frameTree?: FrameTree }
+    const afterFrameTree = checkObservedTarget(ref, true)
+    if (!afterFrameTree.ok) return afterFrameTree
+    const frameId = ref.frameId ?? frameTree?.frame?.id
+    const child = ref.frameId === undefined ? undefined : session.children().find(target => target.targetId === ref.frameId)
+    if (!frameId || (!child && !hasFrame(frameTree, frameId))) return { ok: false as const, code: 'frame-gone' as const }
+    const result = await recheckPageAddress(session, Number(ref.targetId), frameId, child)
+    const current = checkObservedTarget(ref, true)
+    return current.ok ? result : current
+  } catch {
+    const current = checkObservedTarget(ref, true)
+    return current.ok ? { ok: false as const, code: 'not-resolved' as const } : current
+  } finally {
+    await session?.close()
+  }
+}
+
+/** Re-read a persisted recipe and return a new short reference in the current document. */
+export async function resolveDurablePageTarget(tabId: number, recipe: unknown, producedBy: TargetProducer = 'agent') {
+  const spec = parseDurableTargetSpec(recipe)
+  if (!spec) return { ok: false as const, code: 'invalid-target' as const }
+  let session
+  try {
+    const { contents, identity } = resolveTabPage(tabId)
+    if (URL.parse(contents.getURL())?.origin !== spec.origin) return { ok: false as const, code: 'not-resolved' as const }
+    const observation = await invokePageObservation(tabId, { producedBy })
+    currentDocument(identity)
+    session = await openCdpSession(contents, identity)
+    const snapshot = await session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] })
+    currentDocument(identity)
+    const matches = findSnapshotElementIds(snapshot, spec.locator.value)
+    if (matches.length > 1) return { ok: false as const, code: 'ambiguous' as const }
+    const ref = matches.length === 1 ? observation.refs.find(candidate =>
+      candidate.frameId === undefined && candidate.targetId === String(matches[0])) : undefined
+    if (!ref) return { ok: false as const, code: 'not-resolved' as const }
+    const checked = await recheckObservedTarget(ref)
+    return checked.ok ? { ok: true as const, ref } : checked
+  } catch (error) {
+    if (error instanceof CdpHubError && (error.code === 'binding-stale' || error.code === 'navigation-stale')) {
+      return { ok: false as const, code: error.code }
+    }
+    return { ok: false as const, code: 'not-resolved' as const }
   } finally {
     await session?.close()
   }

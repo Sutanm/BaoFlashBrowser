@@ -149,13 +149,13 @@ describe('组装与去重（H28 / H30）', () => {
     const plans = [plan(0, [120, 340, 30, 20])]
     const targetGeometry = new Map<string, TargetGeometry>([[pageMapTargetKey(226), { rect: [100, 330, 80, 40] }]])
     const map = assemblePageMap(plans, [hit(0, 226)], { targetGeometry })
-    expect(map.entries[0].rect).toEqual([100, 330, 80, 40])
+    expect(map.entries[0].rect.values).toEqual([100, 330, 80, 40])
   })
 
   it('H24：拿不到目标几何时退回候选框，不丢条目', () => {
     const plans = [plan(0, [120, 340, 30, 20])]
     const map = assemblePageMap(plans, [hit(0, 226, { matchedCandidate: true })])
-    expect(map.entries[0].rect).toEqual([120, 340, 30, 20])
+    expect(map.entries[0].rect.values).toEqual([120, 340, 30, 20])
   })
 
   it('保留不同帧的同号目标，各自使用解析后目标的几何', () => {
@@ -169,9 +169,9 @@ describe('组装与去重（H28 / H30）', () => {
     ])
     const map = assemblePageMap(plans, [hit(0, 7), hit(1, 7, { matchedCandidate: false })], { targetGeometry })
     expect(map.collapsed).toBe(0)
-    expect(map.entries.map(({ frameId, rect, topRect }) => ({ frameId, rect, topRect }))).toEqual([
-      { frameId: undefined, rect: [0, 0, 20, 20], topRect: undefined },
-      { frameId: 'oopif', rect: [5, 5, 30, 30], topRect: [100, 200, 30, 30] }
+    expect(map.entries.map(({ frameId, rect, topRect }) => ({ frameId, space: rect.space, rect: rect.values, topRect: topRect?.values }))).toEqual([
+      { frameId: undefined, space: 'top-viewport', rect: [0, 0, 20, 20], topRect: undefined },
+      { frameId: 'oopif', space: 'frame-viewport', rect: [5, 5, 30, 30], topRect: [100, 200, 30, 30] }
     ])
     expect(toDsl(map)).toContain('#oopif:7')
     expect(assemblePageMap(plans, [hit(0, 7), hit(1, 7, { matchedCandidate: false })]).entries).toHaveLength(1)

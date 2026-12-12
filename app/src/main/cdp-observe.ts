@@ -15,10 +15,11 @@ import type { AxLikeNode } from './cdp-ax-target'
 import { assemblePageMap, pageMapTargetKey, planProbes, toDsl } from './cdp-page-map'
 import type { MapCandidate, PageMap, ProbePlan, ProbeResolution, Rect, TargetGeometry } from './cdp-page-map'
 import { buildObservationScript, CANDIDATE_LIMIT, parseObservationResult } from './cdp-observation-scripts'
-import { extractCandidates, extractNodeBounds, extractOcclusionNodes, INTERACTIVE_TAGS } from './cdp-snapshot-candidates'
+import { extractCandidates, extractNodeBounds, extractOcclusionNodes, extractSnapshotCoverage, INTERACTIVE_TAGS } from './cdp-snapshot-candidates'
 import { computeFrameOffsets } from './cdp-frame-offsets'
 import { findOccluded } from './cdp-occlusion'
 import type { ObservationScriptError } from './cdp-observation-scripts'
+import { checkedRoundTrip, frameToTop, topToFrame } from './cdp-coordinates'
 
 /** 编排需要的最小 CDP 面（便于用假实现测试）。 */
 export interface ObservationPort {
@@ -186,6 +187,7 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     targetOption
   )
   const snapshotMs = now() - snapshotStarted
+  const coverage = extractSnapshotCoverage(snapshot, target?.targetId)
 
   const { documents, strings } = snapshot as { documents?: { frameId?: number }[]; strings?: string[] }
   const documentCount = documents?.length ?? 0
@@ -307,6 +309,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
         { computedStyles: [], includePaintOrder: false },
         { target: child })
       childBounds.set(child, extractNodeBounds(subSnap, viewportResult.viewport.devicePixelRatio))
+      const childCoverage = extractSnapshotCoverage(subSnap, child.targetId)
+      coverage.closedShadowNodes += childCoverage.closedShadowNodes
+      coverage.surfaces.push(...childCoverage.surfaces)
       const subExtracted = extractCandidates(subSnap, {
         viewport: {
           /*
@@ -584,12 +589,14 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
         const geometry = targetGeometry.get(key)
         if (!offset || !geometry || verified.has(key)) continue
         verified.add(key)
-        const [left, top, width, height] = geometry.rect
-        const topRect: Rect = [left + offset.x, top + offset.y, width, height]
         try {
+          const origin = [offset.x, offset.y] as const
+          const topRect = checkedRoundTrip({ space: 'frame-viewport', frameId, values: geometry.rect },
+            rect => frameToTop(rect, origin), rect => topToFrame(rect, frameId, origin)).values
+          const [left, top, width, height] = topRect
           const hit = await port.send<{ backendNodeId?: number; frameId?: string }>(
             'DOM.getNodeForLocation',
-            { x: Math.round(topRect[0] + width / 2), y: Math.round(topRect[1] + height / 2) },
+            { x: Math.round(left + width / 2), y: Math.round(top + height / 2) },
             targetOption
           )
           if (hit.backendNodeId === resolution.target && hit.frameId === frameId) {
@@ -647,6 +654,9 @@ export async function observePageMap(deps: ObserveDeps): Promise<ObserveResult> 
     }
   })
   if (oopifDropped.length > 0) map.warnings.push(`oopif-unresolved: ${oopifDropped.length}`)
+  map.coverage = coverage
+  if (coverage.closedShadowNodes > 0) map.warnings.push(`page-js-degraded: closed-shadow-root (${coverage.closedShadowNodes} DOM nodes)`)
+  if (coverage.surfaces.length > 0) map.warnings.push(`not-structurable: ${coverage.surfaces.length} canvas/flash surfaces`)
   return {
     map,
     dsl: toDsl(map),

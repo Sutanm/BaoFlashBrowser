@@ -18,7 +18,8 @@ function entry(over: Partial<PageMapEntry> = {}): PageMapEntry {
     target: 1234,
     role: 'button',
     name: '提交',
-    rect: [10, 20, 100, 30],
+    rect: over.frameId === undefined ? { space: 'top-viewport', values: [10, 20, 100, 30] }
+      : { space: 'frame-viewport', frameId: over.frameId, values: [10, 20, 100, 30] },
     collapsedFrom: 1,
     ...over
   } as PageMapEntry

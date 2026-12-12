@@ -15,7 +15,7 @@
  * 3. `bounds` 是**文档坐标**，视口过滤要减 `scrollX/scrollY`。
  */
 
-import type { Rect } from './cdp-page-map'
+import type { PageMap, Rect } from './cdp-page-map'
 import type { OcclusionNode } from './cdp-occlusion'
 
 export const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'])
@@ -152,6 +152,8 @@ interface RawSnapshot {
       isClickable?: { index?: number[] }
       parentIndex?: number[]
       backendNodeId?: number[]
+      shadowRootType?: { index: number[]; value: number[] }
+      attributes?: number[][]
     }
     layout?: {
       nodeIndex?: number[]
@@ -163,6 +165,56 @@ interface RawSnapshot {
 }
 
 const toFinite = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+
+export function extractSnapshotCoverage(snapshot: unknown, childFrameId?: string): NonNullable<PageMap['coverage']> {
+  const coverage: NonNullable<PageMap['coverage']> = { closedShadowNodes: 0, surfaces: [] }
+  const raw = snapshot as RawSnapshot | undefined
+  const strings = raw?.strings ?? []
+  for (const [documentIndex, doc] of (raw?.documents ?? []).entries()) {
+    const nodes = doc.nodes
+    if (!nodes) continue
+    coverage.closedShadowNodes += nodes.shadowRootType?.value.filter(value => strings[value] === 'closed').length ?? 0
+    const frameId = documentIndex === 0 ? childFrameId : doc.frameId === undefined ? undefined : strings[doc.frameId]
+    for (const index of doc.layout?.nodeIndex ?? []) {
+      const name = strings[nodes.nodeName?.[index] ?? -1]?.toUpperCase()
+      const target = nodes.backendNodeId?.[index]
+      if (target === undefined || (documentIndex > 0 && frameId === undefined)) continue
+      const surface = (kind: 'canvas' | 'flash') => ({ kind, target, frameId, reason: 'not-structurable' as const })
+      if (name === 'CANVAS') coverage.surfaces.push(surface('canvas'))
+      if (name !== 'OBJECT' && name !== 'EMBED') continue
+      const attributes = nodes.attributes?.[index] ?? []
+      for (let i = 0; i + 1 < attributes.length; i += 2) {
+        const key = strings[attributes[i]]
+        const value = strings[attributes[i + 1]] ?? ''
+        if ((key === 'type' && value.toLowerCase() === 'application/x-shockwave-flash') ||
+            ((key === 'src' || key === 'data') && /\.swf(?:[?#]|$)/i.test(value))) {
+          coverage.surfaces.push(surface('flash'))
+          break
+        }
+      }
+    }
+  }
+  return coverage
+}
+
+/** Scan the entire top document so a match stays unique even beyond the Page Map budget. */
+export function findSnapshotElementIds(snapshot: unknown, id: string): number[] {
+  const raw = snapshot as RawSnapshot | undefined
+  const strings = raw?.strings ?? []
+  const nodes = raw?.documents?.[0]?.nodes
+  if (!nodes?.attributes || !nodes.backendNodeId) return []
+  const matches: number[] = []
+  for (const [index, attributes] of nodes.attributes.entries()) {
+    for (let i = 0; i + 1 < attributes.length; i += 2) {
+      if (strings[attributes[i]] === 'id' && strings[attributes[i + 1]] === id) {
+        const backendNodeId = nodes.backendNodeId[index]
+        if (typeof backendNodeId === 'number') matches.push(backendNodeId)
+        break
+      }
+    }
+  }
+  return matches
+}
 
 /**
  * 从同一份快照里取出**所有**有布局节点的几何（`backendNodeId → rect`）。
@@ -239,6 +291,11 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
     if (!nodes || !layout || !nodes.backendNodeId || !layout.nodeIndex) continue
 
     const clickable = new Set(nodes.isClickable?.index ?? [])
+    const shadowTypes = nodes.shadowRootType
+    const shadowNodes = new Set(shadowTypes?.index.filter((_, i) => {
+      const kind = strings[shadowTypes.value[i]]
+      return kind === 'open' || kind === 'closed'
+    }))
     clickableTotal += clickable.size
     const collected = onlyDocumentIndex === null || docIndex === onlyDocumentIndex
 
@@ -252,7 +309,7 @@ export function extractCandidates(snapshot: unknown, options: ExtractOptions): E
       const nodeIdx = layout.nodeIndex[i]
       const tag = tagAt(nodeIdx)
       const childFrame = docIndex > 0 || options.childTarget
-      if (!clickable.has(nodeIdx) && !(childFrame && INTERACTIVE_TAGS.has(tag.toUpperCase()))) continue
+      if (!clickable.has(nodeIdx) && !((childFrame || shadowNodes.has(nodeIdx)) && INTERACTIVE_TAGS.has(tag.toUpperCase()))) continue
       if (!collected) { otherDocumentTotal++; dropped.otherDocument++; continue }
 
       const bounds = layout.bounds?.[i]

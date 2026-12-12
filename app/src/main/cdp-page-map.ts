@@ -9,8 +9,9 @@
  */
 
 import type { ViewportInfo } from './cdp-observation-scripts'
+import type { RectValues, SpatialRect } from './cdp-coordinates'
 
-export type Rect = [number, number, number, number]
+export type Rect = RectValues
 
 /** 观察脚本产出的候选（几何提示，不是身份）。 */
 export interface MapCandidate {
@@ -65,21 +66,22 @@ export type ProbeResolution =
     }
 
 /** Page Map 的一条。 */
-export interface PageMapEntry {
+interface PageMapTarget {
   /** 目标身份（CDP backendNodeId）。 */
   target: number
   role: string
   name: string
-  rect: Rect
   /** 被折叠到这个目标的候选数（含自己）。1 表示没有折叠。 */
   collapsedFrom: number
   /** 回退说明（H27）；正常解析为空。 */
   fallback?: 'non-interactive'
-  /** 所属子帧。带 `frameId` 时，`rect` 使用帧内坐标。 */
-  frameId?: string
-  /** 换算到**顶层视口**的矩形（子帧才有）；换算不出来时缺省。 */
-  topRect?: Rect
 }
+
+/** 主帧矩形始终是顶层视口坐标，子帧矩形必须带帧 ID。 */
+export type PageMapEntry = PageMapTarget & (
+  | { frameId?: undefined; rect: SpatialRect<'top-viewport'>; topRect?: undefined }
+  | { frameId: string; rect: SpatialRect<'frame-viewport'>; topRect?: SpatialRect<'top-viewport'> }
+)
 
 export interface TargetGeometry {
   rect: Rect
@@ -127,6 +129,11 @@ export interface PageMap {
   /** 折叠掉的总候选数（H28）。 */
   collapsed: number
   warnings: string[]
+  coverage?: {
+    /** DOM nodes inside a closed root visible only to the CDP observation channel. */
+    closedShadowNodes: number
+    surfaces: Array<{ kind: 'canvas' | 'flash'; target: number; frameId?: string; reason: 'not-structurable' }>
+  }
 }
 
 /** 解析到这些角色上时视为"命中落到了文档根"，不入图。 */
@@ -185,8 +192,8 @@ export function planProbes(candidates: MapCandidate[], viewport: ViewportInfo): 
 
 /** 排序用：先上后下、再左后右，最后按身份兜底——保证同样输入产出同样顺序。 */
 function compareEntries(a: PageMapEntry, b: PageMapEntry): number {
-  if (a.rect[1] !== b.rect[1]) return a.rect[1] - b.rect[1]
-  if (a.rect[0] !== b.rect[0]) return a.rect[0] - b.rect[0]
+  if (a.rect.values[1] !== b.rect.values[1]) return a.rect.values[1] - b.rect.values[1]
+  if (a.rect.values[0] !== b.rect.values[0]) return a.rect.values[0] - b.rect.values[0]
   if (a.target !== b.target) return a.target - b.target
   return a.role < b.role ? -1 : a.role > b.role ? 1 : 0
 }
@@ -262,16 +269,23 @@ export function assemblePageMap(
       dropped.probeFailed++
       continue
     }
-    merged.set(key, {
+    const rect = geometry?.rect ?? plan.rect
+    const entry: PageMapTarget = {
       target: resolution.target,
       role: resolution.role,
       name: resolution.name,
-      rect: geometry?.rect ?? plan.rect,
       collapsedFrom: 1,
-      ...(plan.frameId === undefined ? {} : { frameId: plan.frameId }),
-      ...(geometry?.topRect === undefined ? {} : { topRect: geometry.topRect }),
       ...(resolution.fallback === undefined ? {} : { fallback: resolution.fallback })
-    })
+    }
+    const topRect: SpatialRect<'top-viewport'> | undefined = geometry?.topRect === undefined
+      ? undefined : { space: 'top-viewport', values: geometry.topRect }
+    merged.set(key, plan.frameId === undefined
+      ? { ...entry, rect: { space: 'top-viewport', values: rect } }
+      : {
+          ...entry, frameId: plan.frameId,
+          rect: { space: 'frame-viewport', frameId: plan.frameId, values: rect },
+          ...(topRect === undefined ? {} : { topRect })
+        })
   }
 
   const ordered = [...merged.values()].sort(compareEntries)
@@ -316,7 +330,7 @@ export function toDsl(map: PageMap): string {
     //
     // 用**顶层视口坐标**（`topRect`）：Agent 要按这个坐标去点。
     // 子帧条目若换算不出来，退回帧内坐标（此时 `frameId` 已标明适用域，不违反 R1）。
-    const rect = entry.topRect ?? entry.rect
+    const rect = (entry.topRect ?? entry.rect).values
     const parts = [
       `#${entry.frameId === undefined ? entry.target : pageMapTargetKey(entry.target, entry.frameId)}`,
       entry.role || 'unknown',

@@ -60,6 +60,19 @@ test('本地 PPAPI 样本在独立测试 profile 中注册插件并保留 JS 桥
     assert.equal(facts.state, 'loaded bridge')
     assert.equal(facts.percent, 100)
 
+    const pageMap = await app.evaluate(async ({ webContents }) => {
+      const view = webContents.getAllWebContents().find(contents => contents.getURL().endsWith('/flash.html'))
+      await view.executeJavaScript(`(() => {
+        const button = document.createElement('button');
+        button.textContent = 'Flash 邻近按钮';
+        document.body.prepend(button);
+      })()`)
+      const tab = globalThis.__baoEngineDiagnostics().flatMap(window => window.tabs).find(tab => tab.viewId === view.id)
+      return (await globalThis.__baoObservePageMap(tab.id)).map
+    })
+    assert.ok(pageMap.entries.some(entry => entry.name === 'Flash 邻近按钮'))
+    assert.ok(pageMap.coverage.surfaces.some(surface => surface.kind === 'flash' && surface.reason === 'not-structurable'))
+
     // 独立测试 profile：运行数据落在本次临时目录，不触碰默认用户数据。
     const userData = await app.evaluate(({ app }) => app.getPath('userData'))
     assert.equal(resolve(userData), resolve(profilePath))

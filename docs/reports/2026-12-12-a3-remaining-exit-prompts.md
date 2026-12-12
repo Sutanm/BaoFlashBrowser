@@ -230,3 +230,7 @@ closed 影子根里的元素要能**经 CDP 通道**被寻址；经由页面 JS 
   $env:ELECTRON_EXEC_PATH = "$PWD\.runtime\win-x64\electron.exe"
   node scripts\test.cjs smoke --only=a3-page-map,a3-observation
 ```
+
+## 执行结果索引（2026-12-12）
+
+本文保留修补前的交接口径。本轮实现、坐标口径修正和逐项复验结果见 [A3 验收记录 §7](2026-12-12-a3-acceptance.md#7-a3-退出证据复验2026-12-12)。持久配方 v1 的范围见 [CDP 会话契约 §42.1](../kickoff/a3-cdp-session-contract.md#421-地址重查与持久配方)。

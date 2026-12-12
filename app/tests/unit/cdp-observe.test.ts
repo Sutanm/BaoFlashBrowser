@@ -285,7 +285,7 @@ describe('观察编排（A1：候选来自快照）', () => {
     expect(count('Accessibility.getAXNodeAndAncestors')).toBe(2)
     expect(result.map.entries).toHaveLength(2)
     // 目标几何取自快照（设备像素已除 dpr）
-    const rects = result.map.entries.map((entry) => entry.rect).sort((a, b) => a[1] - b[1])
+    const rects = result.map.entries.map((entry) => entry.rect.values).sort((a, b) => a[1] - b[1])
     expect(rects[0]).toEqual([10, 20, 100, 30])
   })
 
